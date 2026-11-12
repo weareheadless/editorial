@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from editorial.api import create_app
+from editorial.config import Settings, Token
+
+from .conftest import EVIDENCE
+
+
+def _settings(tmp_path: Path) -> Settings:
+    settings = Settings(
+        db_path=str(tmp_path / "api.db"),
+        artifact_dir=str(tmp_path / "artifacts"),
+        voice_dir=str(Path(__file__).resolve().parents[1] / "voices"),
+        candidate_file=str(tmp_path / "candidates.json"),
+        writer="fake",
+        adapters={"filesystem"},
+        tokens={"test-token": Token(token="test-token", tenant="demo", scopes={"admin"})},
+    )
+    settings.ensure_dirs()
+    return settings
+
+
+def _brief() -> dict:
+    return {
+        "tenant": "demo",
+        "destination": {"adapter": "filesystem", "domain": "example.org"},
+        "mode": "brief",
+        "locales": ["en"],
+        "topic": {
+            "question": "What changed in Tulum condo prices in 2026?",
+            "primary_keyword": "tulum condo prices 2026",
+        },
+        "evidence": {"bundle_path": str(EVIDENCE), "min_sources": 1},
+        "voice": "susi",
+        "policy": {
+            "approval": "none",
+            "publish": True,
+            "min_words": 40,
+            "fact_check_rounds": 0,
+            "on_unverified": "hold",
+        },
+        "idempotency_key": "api-test-1",
+    }
+
+
+def test_post_lifecycle_over_http(tmp_path):
+    settings = _settings(tmp_path)
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        auth = {"authorization": "Bearer test-token"}
+
+        assert client.get("/healthz").json()["ok"] is True
+        assert client.get("/v1/capabilities").status_code == 401
+
+        created = client.post("/v1/posts", json=_brief(), headers=auth)
+        assert created.status_code == 202, created.text
+        post_id = created.json()["post_id"]
+        assert created.json()["state"] == "queued"
+
+        assert client.get(f"/v1/posts/{post_id}", headers=auth).json()["state"] == "queued"
+
+        assert app.state.worker.run_once() is True
+
+        detail = client.get(f"/v1/posts/{post_id}", headers=auth).json()
+        assert detail["state"] == "published", detail
+        assert detail["artifacts"]["en"]["content_hash"].startswith("sha256:")
+        assert detail["receipts"][0]["verified"] is True
+        assert any(event["type"] == "coverage.decided" for event in detail["events"])
+
+        replay = client.post("/v1/posts", json=_brief(), headers=auth)
+        assert replay.status_code == 200
+        assert replay.json()["idempotent_replay"] is True
+        assert replay.json()["post_id"] == post_id
+
+
+def test_tenant_scope_is_enforced(tmp_path):
+    settings = _settings(tmp_path)
+    settings.tokens["other"] = Token(token="other", tenant="somebody", scopes={"read", "write"})
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/posts", json=_brief(), headers={"authorization": "Bearer other"}
+        )
+        assert response.status_code == 403
+
+
+def test_approval_route_and_illegal_transition(tmp_path):
+    settings = _settings(tmp_path)
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        auth = {"authorization": "Bearer test-token"}
+        brief = _brief()
+        brief["policy"]["approval"] = "owner"
+        brief["idempotency_key"] = "api-test-2"
+        post_id = client.post("/v1/posts", json=brief, headers=auth).json()["post_id"]
+        app.state.worker.run_once()
+
+        detail = client.get(f"/v1/posts/{post_id}", headers=auth).json()
+        assert detail["state"] == "awaiting_approval"
+
+        publish_early = client.post(f"/v1/posts/{post_id}/publish", headers=auth)
+        assert publish_early.status_code == 409
+
+        approved = client.post(
+            f"/v1/posts/{post_id}/approve",
+            json={"approved_by": "susi", "reference": "chat-1"},
+            headers=auth,
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["state"] == "published"
+
+
+def test_unknown_destination_is_reported_as_unavailable(tmp_path):
+    settings = _settings(tmp_path)
+    settings.max_attempts = 1
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        auth = {"authorization": "Bearer test-token"}
+        brief = _brief()
+        brief["idempotency_key"] = "api-test-3"
+        brief["destination"] = {"adapter": "wix_blog"}
+        post_id = client.post("/v1/posts", json=brief, headers=auth).json()["post_id"]
+        app.state.worker.run_once()
+        detail = client.get(f"/v1/posts/{post_id}", headers=auth).json()
+        assert detail["state"] == "failed"
+        assert "not implemented" in detail["error"]

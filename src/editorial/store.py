@@ -1,0 +1,369 @@
+"""SQLite persistence. One file, JSON documents, no ORM."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from .models import Artifact, Brief, Post, PostState, Receipt, utcnow
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS posts (
+    id TEXT PRIMARY KEY,
+    tenant TEXT NOT NULL,
+    state TEXT NOT NULL,
+    brief TEXT NOT NULL,
+    error TEXT NOT NULL DEFAULT '',
+    approval TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS posts_idempotency
+    ON posts(tenant, idempotency_key) WHERE idempotency_key <> '';
+CREATE INDEX IF NOT EXISTS posts_tenant_state ON posts(tenant, state);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL,
+    locale TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    content_hash TEXT NOT NULL DEFAULT '',
+    doc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(post_id, locale, revision)
+);
+CREATE INDEX IF NOT EXISTS artifacts_post ON artifacts(post_id);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    available_at TEXT NOT NULL,
+    lease_until TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS jobs_claim ON jobs(state, available_at);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}',
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_post ON events(post_id);
+
+CREATE TABLE IF NOT EXISTS receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id TEXT NOT NULL,
+    locale TEXT NOT NULL,
+    adapter TEXT NOT NULL,
+    external_id TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    revision TEXT NOT NULL DEFAULT '',
+    verified INTEGER NOT NULL DEFAULT 0,
+    doc TEXT NOT NULL DEFAULT '{}',
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS receipts_post ON receipts(post_id);
+"""
+
+
+def _iso(value: datetime | None = None) -> str:
+    return (value or utcnow()).isoformat()
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock, self._conn:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.executescript(SCHEMA)
+
+    # -- posts -----------------------------------------------------------
+    def create_post(self, post: Post, idempotency_key: str = "") -> Post:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO posts (id, tenant, state, brief, error, approval,"
+                " idempotency_key, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    post.id,
+                    post.tenant,
+                    post.state.value,
+                    post.brief.model_dump_json(),
+                    post.error,
+                    json.dumps(post.approval),
+                    idempotency_key,
+                    _iso(post.created_at),
+                    _iso(post.updated_at),
+                ),
+            )
+        return post
+
+    def find_idempotent(self, tenant: str, key: str) -> str | None:
+        if not key:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM posts WHERE tenant = ? AND idempotency_key = ?",
+                (tenant, key),
+            ).fetchone()
+        return str(row["id"]) if row else None
+
+    def get_post(self, post_id: str) -> Post | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
+            if not row:
+                return None
+            artifacts = [
+                Artifact.model_validate_json(item["doc"])
+                for item in self._conn.execute(
+                    "SELECT doc FROM artifacts WHERE post_id = ? ORDER BY revision", (post_id,)
+                ).fetchall()
+            ]
+            receipts = [
+                Receipt.model_validate_json(item["doc"])
+                for item in self._conn.execute(
+                    "SELECT doc FROM receipts WHERE post_id = ? ORDER BY id", (post_id,)
+                ).fetchall()
+            ]
+        post = Post(
+            id=row["id"],
+            tenant=row["tenant"],
+            state=PostState(row["state"]),
+            brief=Brief.model_validate_json(row["brief"]),
+            error=row["error"],
+            approval=json.loads(row["approval"] or "{}"),
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+        )
+        for artifact in artifacts:
+            post.artifacts[artifact.locale] = artifact
+        post.receipts = receipts
+        return post
+
+    def update_post(self, post: Post) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE posts SET state = ?, error = ?, approval = ?, updated_at = ?"
+                " WHERE id = ?",
+                (
+                    post.state.value,
+                    post.error,
+                    json.dumps(post.approval),
+                    _iso(),
+                    post.id,
+                ),
+            )
+
+    def list_posts(
+        self, tenant: str = "", state: str = "", limit: int = 50
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM posts WHERE 1=1"
+        args: list[Any] = []
+        if tenant:
+            query += " AND tenant = ?"
+            args.append(tenant)
+        if state:
+            query += " AND state = ?"
+            args.append(state)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        args.append(max(1, min(limit, 200)))
+        with self._lock:
+            rows = self._conn.execute(query, args).fetchall()
+        out = []
+        for row in rows:
+            out.append(
+                {
+                    "id": row["id"],
+                    "tenant": row["tenant"],
+                    "state": row["state"],
+                    "error": row["error"],
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                    "brief": json.loads(row["brief"]),
+                    "artifacts": self._artifact_summaries(row["id"]),
+                }
+            )
+        return out
+
+    def _artifact_summaries(self, post_id: str) -> dict[str, Any]:
+        rows = self._conn.execute(
+            "SELECT locale, revision, status, content_hash, doc FROM artifacts"
+            " WHERE post_id = ? ORDER BY revision",
+            (post_id,),
+        ).fetchall()
+        latest: dict[str, Any] = {}
+        for row in rows:
+            doc = json.loads(row["doc"])
+            latest[row["locale"]] = {
+                "locale": row["locale"],
+                "revision": row["revision"],
+                "status": row["status"],
+                "content_hash": row["content_hash"],
+                "title": doc.get("title", ""),
+                "slug": doc.get("slug", ""),
+            }
+        return latest
+
+    def published_index(self, tenant: str, adapter: str = "") -> list[dict[str, Any]]:
+        """Titles and slugs already live, for coverage decisions."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT p.brief, a.locale, a.doc FROM posts p"
+                " JOIN artifacts a ON a.post_id = p.id"
+                " WHERE p.tenant = ? AND p.state = ?",
+                (tenant, PostState.PUBLISHED.value),
+            ).fetchall()
+        index = []
+        for row in rows:
+            brief = json.loads(row["brief"])
+            if adapter and brief.get("destination", {}).get("adapter") != adapter:
+                continue
+            doc = json.loads(row["doc"])
+            index.append(
+                {
+                    "post_id": doc.get("post_id", ""),
+                    "locale": row["locale"],
+                    "title": doc.get("title", ""),
+                    "slug": doc.get("slug", ""),
+                    "primary_keyword": doc.get("primary_keyword", ""),
+                    "url": (doc.get("coverage") or {}).get("existing_url", ""),
+                }
+            )
+        return index
+
+    # -- artifacts -------------------------------------------------------
+    def put_artifact(self, artifact: Artifact) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO artifacts (id, post_id, locale, revision, status,"
+                " content_hash, doc, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(post_id, locale, revision) DO UPDATE SET"
+                " status = excluded.status, content_hash = excluded.content_hash,"
+                " doc = excluded.doc",
+                (
+                    artifact.id,
+                    artifact.post_id,
+                    artifact.locale,
+                    artifact.revision,
+                    artifact.status,
+                    artifact.content_hash,
+                    artifact.model_dump_json(),
+                    _iso(),
+                ),
+            )
+
+    # -- jobs ------------------------------------------------------------
+    def enqueue(self, job_id: str, post_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO jobs (id, post_id, state, attempts, available_at, lease_until)"
+                " VALUES (?, ?, 'queued', 0, ?, '')"
+                " ON CONFLICT(post_id) DO UPDATE SET state = 'queued',"
+                " available_at = excluded.available_at, lease_until = '', error = ''",
+                (job_id, post_id, _iso()),
+            )
+
+    def claim_job(self, lease_seconds: int) -> dict[str, Any] | None:
+        now = utcnow()
+        lease = _iso(now + timedelta(seconds=lease_seconds))
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE state = 'queued' AND available_at <= ?"
+                " ORDER BY available_at LIMIT 1",
+                (_iso(now),),
+            ).fetchone()
+            if not row:
+                return None
+            self._conn.execute(
+                "UPDATE jobs SET state = 'running', lease_until = ?, attempts = attempts + 1"
+                " WHERE id = ?",
+                (lease, row["id"]),
+            )
+        return {"id": row["id"], "post_id": row["post_id"], "attempts": row["attempts"] + 1}
+
+    def finish_job(self, job_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+
+    def retry_job(self, job_id: str, error: str, delay_seconds: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE jobs SET state = 'queued', error = ?, lease_until = '',"
+                " available_at = ? WHERE id = ?",
+                (error[:2000], _iso(utcnow() + timedelta(seconds=delay_seconds)), job_id),
+            )
+
+    def fail_job(self, job_id: str, error: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE jobs SET state = 'failed', error = ?, lease_until = '' WHERE id = ?",
+                (error[:2000], job_id),
+            )
+
+    def recover_leases(self) -> int:
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE jobs SET state = 'queued', lease_until = ''"
+                " WHERE state = 'running' AND lease_until <> '' AND lease_until < ?",
+                (_iso(),),
+            )
+        return cursor.rowcount
+
+    def job_for_post(self, post_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM jobs WHERE post_id = ?", (post_id,)).fetchone()
+        return dict(row) if row else None
+
+    # -- events and receipts --------------------------------------------
+    def add_event(self, post_id: str, event_type: str, data: dict[str, Any] | None = None) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO events (post_id, type, data, at) VALUES (?, ?, ?, ?)",
+                (post_id, event_type, json.dumps(data or {}), _iso()),
+            )
+
+    def events(self, post_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT type, data, at FROM events WHERE post_id = ? ORDER BY id", (post_id,)
+            ).fetchall()
+        return [
+            {"type": row["type"], "data": json.loads(row["data"]), "at": row["at"]}
+            for row in rows
+        ]
+
+    def add_receipt(self, receipt: Receipt) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO receipts (post_id, locale, adapter, external_id, url,"
+                " revision, verified, doc, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    receipt.post_id,
+                    receipt.locale,
+                    receipt.adapter,
+                    receipt.external_id,
+                    receipt.url,
+                    receipt.revision,
+                    int(receipt.verified),
+                    receipt.model_dump_json(),
+                    _iso(receipt.at),
+                ),
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

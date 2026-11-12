@@ -1,0 +1,387 @@
+"""The pipeline: research → plan → draft → verify → package → approve → publish."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from typing import Any, Callable
+
+import httpx
+
+from . import state
+from .adapters import AdapterError, Registry
+from .config import Settings
+from .models import Artifact, Brief, Coverage, Post, PostState, Topic, utcnow
+from .providers import candidates as candidate_feed
+from .providers import research as research_provider
+from .providers import verify as verifier
+from .providers.plan import decide
+from .providers.voice import Voice, load_voice
+from .providers.writer import Writer, WriterError
+from .store import Store
+
+
+class Hold(RuntimeError):
+    """An editorial outcome, not a service failure."""
+
+
+class Timeout(RuntimeError):
+    pass
+
+
+class Orchestrator:
+    def __init__(
+        self,
+        *,
+        store: Store,
+        settings: Settings,
+        writer: Writer,
+        adapters: Registry,
+        candidate_source: candidate_feed.CandidateSource | None = None,
+        on_event: Callable[[str, str, dict[str, Any]], None] | None = None,
+    ):
+        self.store = store
+        self.settings = settings
+        self.writer = writer
+        self.adapters = adapters
+        self.candidate_source = candidate_source or candidate_feed.NoCandidates()
+        self.on_event = on_event
+
+    # -- helpers ---------------------------------------------------------
+    def _event(self, post: Post, event_type: str, **data: Any) -> None:
+        self.store.add_event(post.id, event_type, data)
+        if self.on_event:
+            self.on_event(post.id, event_type, data)
+
+    def _move(self, post: Post, target: PostState) -> Post:
+        state.check(post.state, target)
+        post.state = target
+        post.updated_at = utcnow()
+        self.store.update_post(post)
+        self._event(post, f"state.{target.value}")
+        return post
+
+    def _voice(self, post: Post) -> Voice:
+        return load_voice(self.settings.voice_dir, post.brief.voice)
+
+    def _pick(self, post: Post) -> Topic:
+        candidates = self.candidate_source.candidates(post.tenant, limit=10)
+        if not candidates:
+            raise Hold("mode=pick found no candidates for this tenant")
+        chosen = candidates[0]
+        self._event(post, "candidate.chosen", id=chosen.id, question=chosen.question)
+        if chosen.evidence.source_urls and not post.brief.evidence.source_urls:
+            post.brief.evidence.source_urls = list(chosen.evidence.source_urls)
+        return Topic(
+            question=chosen.question,
+            angle=chosen.angle,
+            primary_keyword=chosen.primary_keyword,
+            cluster=chosen.cluster,
+        )
+
+    def _unique_slug(self, post: Post, artifact: Artifact) -> str:
+        taken = {
+            str(row.get("slug") or "")
+            for row in self.store.published_index(post.tenant, post.brief.destination.adapter)
+        }
+        taken |= {
+            str(item["slug"])
+            for other in self.store.list_posts(post.tenant, limit=200)
+            if other["id"] != post.id
+            for item in [other["artifacts"].get(artifact.locale)]
+            if item and item.get("slug")
+        }
+        base = artifact.slug or "post"
+        candidate = base
+        suffix = 2
+        while candidate in taken:
+            candidate = f"{base}-{suffix}"
+            suffix += 1
+        return candidate
+
+    # -- pipeline --------------------------------------------------------
+    def run(self, post_id: str) -> Post:
+        post = self.store.get_post(post_id)
+        if post is None:
+            raise KeyError(post_id)
+        if post.state.terminal:
+            return post
+        started = time.monotonic()
+        deadline = started + post.brief.policy.deadline_seconds
+
+        def guard() -> None:
+            if time.monotonic() > deadline:
+                raise Timeout(
+                    f"the editorial deadline of {post.brief.policy.deadline_seconds}s was exceeded"
+                )
+
+        try:
+            self._move(post, PostState.RESEARCHING)
+            if post.brief.mode == "pick":
+                post.brief.topic = self._pick(post)
+            guard()
+            sources, errors = research_provider.gather(post.brief)
+            self._event(
+                post,
+                "research.done",
+                sources=[{"id": s.id, "url": s.url, "title": s.title} for s in sources],
+                errors=errors,
+            )
+            if len(sources) < max(1, post.brief.evidence.min_sources):
+                raise Hold(
+                    f"only {len(sources)} readable source(s); "
+                    f"the brief requires {post.brief.evidence.min_sources}"
+                )
+
+            self._move(post, PostState.PLANNING)
+            coverage = decide(
+                post.brief,
+                index=self.store.published_index(post.tenant, post.brief.destination.adapter),
+                locale=post.brief.locales[0],
+            )
+            self._event(post, "coverage.decided", **coverage.model_dump())
+            if coverage.disposition == "no_publish":
+                raise Hold(coverage.rationale)
+            if post.brief.format == "page_update" and coverage.disposition != "update_existing":
+                raise Hold("format=page_update needs an existing target or a close match")
+            guard()
+
+            self._move(post, PostState.DRAFTING)
+            voice = self._voice(post)
+            for locale in post.brief.locales:
+                guard()
+                if post.state != PostState.DRAFTING:
+                    self._move(post, PostState.DRAFTING)
+                artifact = self.writer.write(
+                    brief=post.brief,
+                    voice=voice,
+                    locale=locale,
+                    sources=sources,
+                    coverage=coverage,
+                )
+                artifact.post_id = post.id
+                artifact.id = f"art_{post.id}_{locale}"
+                artifact.editorial.update(
+                    {
+                        "question": post.brief.topic.question,
+                        "angle": post.brief.topic.angle,
+                        "started_at": utcnow().isoformat(),
+                    }
+                )
+                self._move(post, PostState.VERIFYING)
+                artifact = self._verify_loop(post, artifact, voice)
+
+                if artifact.word_count() < int(post.brief.policy.min_words * 0.6):
+                    raise Hold(
+                        f"{locale} draft is {artifact.word_count()} words, below the "
+                        f"{post.brief.policy.min_words} requested"
+                    )
+                artifact.slug = self._unique_slug(post, artifact)
+                artifact.content_hash = artifact.fingerprint()
+                artifact.status = "verified"
+                artifact.editorial["finished_at"] = utcnow().isoformat()
+                artifact.coverage = coverage
+                artifact.meta_title = artifact.meta_title or artifact.title
+                artifact.meta_description = artifact.meta_description or artifact.excerpt
+                self.store.put_artifact(artifact)
+                post.artifacts[locale] = artifact
+                self._event(
+                    post,
+                    "artifact.verified",
+                    locale=locale,
+                    revision=artifact.revision,
+                    content_hash=artifact.content_hash,
+                    claims=len(artifact.claims),
+                    words=artifact.word_count(),
+                )
+
+            if post.brief.policy.publish:
+                if post.brief.policy.approval == "owner":
+                    self._move(post, PostState.AWAITING_APPROVAL)
+                    self._event(post, "approval.requested", policy="owner")
+                else:
+                    self.publish(post.id)
+            else:
+                self._move(post, PostState.READY)
+            return self.store.get_post(post.id) or post
+
+        except Hold as exc:
+            post.error = str(exc)
+            self._move(post, PostState.HELD)
+            post.error = str(exc)
+            self.store.update_post(post)
+            self._event(post, "held", reason=str(exc))
+            return post
+        except (Timeout, WriterError, AdapterError, research_provider.ResearchError) as exc:
+            return self._fail(post, str(exc))
+        except Exception as exc:  # noqa: BLE001 - one bad post must not stop the worker
+            return self._fail(post, f"{type(exc).__name__}: {exc}")
+
+    def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice) -> Artifact:
+        rounds = max(0, post.brief.policy.fact_check_rounds)
+        issues = verifier.verify(artifact)
+        self._event(
+            post,
+            "verification.pass",
+            locale=artifact.locale,
+            round=0,
+            issues=len(issues),
+            unsupported=[claim.text[:120] for claim in verifier.unsupported(artifact)],
+        )
+        attempt = 0
+        while issues and attempt < rounds:
+            attempt += 1
+            artifact = self.writer.write(
+                brief=post.brief,
+                voice=voice,
+                locale=artifact.locale,
+                sources=artifact.sources,
+                coverage=artifact.coverage,
+                previous=artifact,
+                issues=issues,
+            )
+            artifact.post_id = post.id
+            artifact.id = f"art_{post.id}_{artifact.locale}"
+            artifact.revision += 1
+            issues = verifier.verify(artifact)
+            self._event(
+                post,
+                "verification.pass",
+                locale=artifact.locale,
+                round=attempt,
+                issues=len(issues),
+                unsupported=[claim.text[:120] for claim in verifier.unsupported(artifact)],
+            )
+        if issues:
+            if post.brief.policy.on_unverified == "hold":
+                raise Hold(
+                    f"{artifact.locale} still has {len(issues)} unsupported claim(s) "
+                    f"after {attempt} correction round(s)"
+                )
+            removed = verifier.strip(artifact)
+            remaining = verifier.verify(artifact)
+            self._event(
+                post,
+                "verification.stripped",
+                locale=artifact.locale,
+                removed=[claim.text[:120] for claim in removed],
+                remaining=len(remaining),
+            )
+            if remaining:
+                raise Hold(
+                    f"{artifact.locale} still has {len(remaining)} unsupported claim(s) "
+                    "after stripping"
+                )
+        return artifact
+
+    def _fail(self, post: Post, reason: str) -> Post:
+        post.error = reason[:2000]
+        if state.can(post.state, PostState.FAILED):
+            self._move(post, PostState.FAILED)
+        else:
+            post.state = PostState.FAILED
+            post.updated_at = utcnow()
+            self.store.update_post(post)
+        self._event(post, "failed", reason=reason[:2000])
+        return post
+
+    # -- explicit actions ------------------------------------------------
+    def approve(self, post_id: str, *, approved_by: str, reference: str = "") -> Post:
+        post = self.store.get_post(post_id)
+        if post is None:
+            raise KeyError(post_id)
+        if post.state != PostState.AWAITING_APPROVAL:
+            raise state.TransitionError(
+                f"post {post_id} is {post.state.value}, not awaiting_approval"
+            )
+        post.approval = {
+            "approved_by": approved_by,
+            "reference": reference,
+            "approved_at": utcnow().isoformat(),
+        }
+        post.updated_at = utcnow()
+        self.store.update_post(post)
+        self._event(post, "approved", approved_by=approved_by, reference=reference)
+        post.state = PostState.READY
+        self.store.update_post(post)
+        return self.publish(post_id)
+
+    def publish(self, post_id: str) -> Post:
+        post = self.store.get_post(post_id)
+        if post is None:
+            raise KeyError(post_id)
+        if post.state not in {PostState.READY, PostState.VERIFYING, PostState.PUBLISHING}:
+            raise state.TransitionError(f"post {post_id} is {post.state.value}, not ready to publish")
+        if not post.artifacts:
+            raise state.TransitionError(f"post {post_id} has no verified artifact")
+        if post.state != PostState.PUBLISHING:
+            self._move(post, PostState.PUBLISHING)
+        adapter = self.adapters.get(post.brief.destination.adapter)
+        try:
+            for locale in post.brief.locales:
+                artifact = post.artifacts[locale]
+                result = adapter.publish(
+                    post=post, artifact=artifact, destination=post.brief.destination
+                )
+                self.store.add_receipt(result)
+                post.receipts.append(result)
+                artifact.status = "published"
+                self.store.put_artifact(artifact)
+                self._event(
+                    post,
+                    "published",
+                    locale=locale,
+                    adapter=result.adapter,
+                    url=result.url,
+                    external_id=result.external_id,
+                    verified=result.verified,
+                    revision=result.revision,
+                )
+        except AdapterError as exc:
+            return self._fail(post, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(post, f"publish failed: {type(exc).__name__}: {exc}")
+        self._move(post, PostState.PUBLISHED)
+        self._callback(post)
+        return self.store.get_post(post.id) or post
+
+    def cancel(self, post_id: str, reason: str = "") -> Post:
+        post = self.store.get_post(post_id)
+        if post is None:
+            raise KeyError(post_id)
+        if post.state.terminal:
+            return post
+        self._move(post, PostState.CANCELLED)
+        self._event(post, "cancelled", reason=reason)
+        return post
+
+    def retry(self, post_id: str, reason: str = "") -> Post:
+        post = self.store.get_post(post_id)
+        if post is None:
+            raise KeyError(post_id)
+        if post.state not in {PostState.FAILED, PostState.HELD}:
+            raise state.TransitionError(
+                f"only failed or held posts can be retried, not {post.state.value}"
+            )
+        post.state = PostState.QUEUED
+        post.error = ""
+        post.updated_at = utcnow()
+        self.store.update_post(post)
+        job = self.store.job_for_post(post.id)
+        job_id = str(job["id"]) if job else f"job_{uuid.uuid4().hex[:12]}"
+        self.store.enqueue(job_id, post.id)
+        self._event(post, "requeued", reason=reason)
+        return post
+
+    def _callback(self, post: Post) -> None:
+        url = post.brief.callback_url
+        if not url:
+            return
+        try:
+            httpx.post(
+                url,
+                json={"event": "post.published", "post": post.model_dump(mode="json")},
+                timeout=self.settings.callback_timeout_seconds,
+            )
+        except httpx.HTTPError as exc:
+            self._event(post, "callback.failed", url=url, error=str(exc))

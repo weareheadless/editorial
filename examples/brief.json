@@ -1,0 +1,32 @@
+{
+  "tenant": "demo",
+  "destination": {
+    "adapter": "filesystem",
+    "site_id": "demo-site",
+    "domain": "example.org"
+  },
+  "mode": "brief",
+  "format": "article",
+  "locales": ["en", "es"],
+  "topic": {
+    "question": "What changed in Tulum condo prices in 2026?",
+    "angle": "The price correction is real, but the rental case has not improved.",
+    "primary_keyword": "tulum condo prices 2026",
+    "cluster": "tulum-prices"
+  },
+  "evidence": {
+    "bundle_path": "examples/evidence.json",
+    "min_sources": 1
+  },
+  "voice": "susi",
+  "target": { "mode": "new" },
+  "policy": {
+    "approval": "none",
+    "publish": true,
+    "min_words": 60,
+    "fact_check_rounds": 1,
+    "on_unverified": "hold",
+    "deadline_seconds": 300
+  },
+  "idempotency_key": "demo-tulum-2026-11-12"
+}

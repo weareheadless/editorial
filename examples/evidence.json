@@ -1,0 +1,20 @@
+{
+  "sources": [
+    {
+      "id": "src_demo_1",
+      "url": "https://example.org/demo/tulum-prices",
+      "title": "Demo Wire: Tulum price correction",
+      "publisher": "Demo Wire",
+      "published_at": "2026-11-09",
+      "text": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. Sales roughly halved over the same period. Gross rental yields reported by owners sit between 0 and 5 percent, while monthly condominium fees run about 29 percent above the comparison market. The dataset covers completed units only and excludes pre-construction contracts that were never delivered."
+    },
+    {
+      "id": "src_demo_2",
+      "url": "https://example.org/demo/tulum-supply",
+      "title": "Demo Wire: Tulum supply and registration",
+      "publisher": "Demo Wire",
+      "published_at": "2026-11-08",
+      "text": "No new tourism registrations were recorded for Tulum after August 2026. About 96 percent of registered units are already completed. The registry does not include projects that are still marketing lots, so the measure understates supply that is not yet legally sellable. Buyers should verify a project's registration before treating a listed price as a market price."
+    }
+  ]
+}

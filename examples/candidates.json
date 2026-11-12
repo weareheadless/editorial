@@ -1,0 +1,14 @@
+{
+  "candidates": [
+    {
+      "id": "cand_demo_1",
+      "tenant": "demo",
+      "question": "Does the Quintana Roo slowdown change the Tulum entry case?",
+      "angle": "The slowdown is documented; the entry case still rests on unverified rental income.",
+      "primary_keyword": "quintana roo real estate slowdown 2026",
+      "cluster": "tulum-prices",
+      "source": "file",
+      "score": 0.81
+    }
+  ]
+}
