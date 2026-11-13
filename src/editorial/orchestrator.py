@@ -5,13 +5,14 @@ from __future__ import annotations
 import time
 import uuid
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import httpx
 
 from . import state
 from .adapters import AdapterError, Registry
 from .config import Settings
-from .models import Artifact, Brief, Coverage, Post, PostState, Topic, utcnow
+from .models import Artifact, Brief, Coverage, Post, PostState, Topic, slugify, utcnow
 from .providers import candidates as candidate_feed
 from .providers import images as image_provider
 from .providers import research as research_provider
@@ -81,6 +82,12 @@ class Orchestrator:
         )
 
     def _unique_slug(self, post: Post, artifact: Artifact) -> str:
+        # A brief that names the URL fixes the slug: the destination already
+        # knows where the page lives, and a retry must not drift to "-2".
+        target = urlparse(post.brief.target.url.strip())
+        fixed = slugify(target.path.rstrip("/").rsplit("/", 1)[-1]) if target.path else ""
+        if fixed:
+            return fixed
         taken = {
             str(row.get("slug") or "")
             for row in self.store.published_index(post.tenant, post.brief.destination.adapter)

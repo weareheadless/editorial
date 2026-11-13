@@ -126,3 +126,24 @@ def test_owner_approval_gates_publication(store, orchestrator):
     assert approved.state == PostState.PUBLISHED
     assert approved.approval["approved_by"] == "susi"
     assert approved.receipts[0].verified
+
+
+def test_a_named_target_url_fixes_the_slug():
+    from editorial.models import Artifact, Brief, Post, PostState
+    from editorial.orchestrator import Orchestrator
+
+    post = Post(
+        id="post_1",
+        tenant="t",
+        state=PostState.DRAFTING,
+        brief=Brief(
+            tenant="t",
+            topic={"question": "q", "primary_keyword": "k"},
+            target={"mode": "new", "url": "https://example.com/post/le-vrai-slug"},
+        ),
+    )
+    artifact = Artifact(title="A", slug="another-slug", body_markdown="x")
+    # Only the slug decision is exercised; the store is not consulted when the
+    # brief names the URL.
+    orchestrator = Orchestrator.__new__(Orchestrator)
+    assert orchestrator._unique_slug(post, artifact) == "le-vrai-slug"
