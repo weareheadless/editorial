@@ -14,7 +14,7 @@ post. No caller reads the database and no adapter decides editorial policy.
 | `locales` | One artifact per locale, published as a set. | A post is only `published` when every locale has a receipt. |
 | `topic` | `question`, `angle`, `primary_keyword`, `cluster`, `notes`. | The question or keyword is mandatory in `brief` mode. |
 | `evidence` | `source_urls`, `bundle_path`, `min_sources`. | A post cannot be drafted from fewer readable sources than `min_sources`. |
-| `voice` | Name of a JSON profile in `voices/`. | Voice is data; the same tenant can have several. |
+| `voice` | Name of a JSON profile in `voices/`. | Voice is data; the same tenant can have several. The profile's `identity` is who is speaking: the article is written as the site, first person, never about it in the third person. |
 | `target` | `mode` (`new`/`update`/`auto`), `url`, `external_id`. | `update` requires identity; the artifact keeps the URL. |
 | `policy` | approval, publish, length, fact-check rounds, hold/strip, budget, deadline. | Every value is applied, not advisory. |
 | `idempotency_key` | Caller-generated. | The same key returns the same post, even under a race. |
@@ -28,6 +28,13 @@ An artifact is the unit one destination consumes. It carries:
   `meta_description`, `primary_keyword`, `tags`, `category`, `quote_pull`;
 - `sources[]` with `id`, `url`, `final_url`, `publisher`, `published_at`,
   `sha256` and the exact `passages` used;
+- `assets[]` with `id`, `role` (`cover` or `inline`), `source`, `url`, `width`,
+  `height`, `alt`, `credit`, `credit_url`, `photo_url`, `query` and, for inline
+  images, `anchor` (the heading it follows). The body carries an invisible
+  `<!-- image: img_2 -->` marker as its own block under that heading, so a
+  connector places the picture without guessing. Images are chosen once, here,
+  and are destination-neutral: Wix imports the files, Payload uploads the same
+  URLs;
 - `claims[]` with the `quote` each claim rests on, its `source_id`, and a
   verdict of `supported`, `unsupported` or `removed`;
 - `coverage` with `new` / `update_existing` / `no_publish`, the closest existing

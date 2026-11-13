@@ -13,6 +13,7 @@ from .adapters import AdapterError, Registry
 from .config import Settings
 from .models import Artifact, Brief, Coverage, Post, PostState, Topic, utcnow
 from .providers import candidates as candidate_feed
+from .providers import images as image_provider
 from .providers import research as research_provider
 from .providers import verify as verifier
 from .providers.plan import decide
@@ -170,6 +171,32 @@ class Orchestrator:
                 )
                 self._move(post, PostState.VERIFYING)
                 artifact = self._verify_loop(post, artifact, voice)
+
+                # Pictures are chosen once, here, so every connector renders the
+                # same piece. Markers in the body point at the asset list.
+                body, assets = image_provider.plan_images(
+                    brief=post.brief,
+                    locale=locale,
+                    body=artifact.body_markdown,
+                    tenant=post.tenant,
+                    seed=f"{post.id}:{artifact.revision}",
+                )
+                if body != artifact.body_markdown:
+                    artifact.body_markdown = body
+                artifact.assets = assets
+                if assets:
+                    artifact.editorial["images"] = {
+                        "source": "unsplash",
+                        "count": len(assets),
+                        "inline": sum(1 for asset in assets if asset.get("role") == "inline"),
+                    }
+                    self._event(
+                        post,
+                        "artifact.images",
+                        locale=locale,
+                        count=len(assets),
+                        ids=[asset.get("id") for asset in assets],
+                    )
 
                 if artifact.word_count() < int(post.brief.policy.min_words * 0.6):
                     raise Hold(

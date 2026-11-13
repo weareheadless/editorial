@@ -211,6 +211,7 @@ class Artifact(BaseModel):
             "sources": [
                 {"id": s.id, "url": s.url, "sha256": s.sha256} for s in self.sources
             ],
+            "assets": self.assets,
         }
         canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False)
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()

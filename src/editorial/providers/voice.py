@@ -14,6 +14,10 @@ class Voice:
     guidance: str
     banned: list[str]
     locale_guidance: dict[str, str]
+    # Who is speaking. A site writes as itself, never about itself: without
+    # this the model narrates the business in the third person, which reads
+    # like an external review of the client.
+    identity: str = ""
 
     def for_locale(self, locale: str) -> str:
         return self.locale_guidance.get(locale, "") or self.guidance
@@ -53,4 +57,5 @@ def load_voice(directory: str, voice_id: str) -> Voice:
             for locale, value in locales.items()
             if isinstance(value, dict)
         },
+        identity=str(data.get("identity") or "").strip(),
     )

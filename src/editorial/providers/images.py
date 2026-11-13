@@ -1,0 +1,261 @@
+"""Images are part of the article, not of the destination.
+
+A draft leaves here with a cover and inline pictures already chosen, described
+and attributed, so every connector renders the same piece: Wix imports the
+files into its media library, Payload uploads the same URLs into its own. The
+body carries an invisible marker per inline image; the asset list is the only
+place the image data lives.
+
+Unsplash is the only source today: it needs no account per site, its licence
+allows use and the attribution is part of the contract.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import random
+import re
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+
+from ..models import Brief
+
+API = "https://api.unsplash.com"
+MARKER = "<!-- image: {id} -->"
+
+
+def _access_key() -> str:
+    return (os.environ.get("UNSPLASH_ACCESS_KEY") or "").strip()
+
+
+def enabled() -> bool:
+    choice = (os.environ.get("EDITORIAL_IMAGES") or "").strip().lower()
+    if choice == "none":
+        return False
+    if choice == "unsplash":
+        return bool(_access_key())
+    return bool(_access_key())
+
+
+def _max_images() -> int:
+    try:
+        value = int(os.environ.get("EDITORIAL_IMAGES_MAX") or "3")
+    except ValueError:
+        value = 3
+    return max(0, min(value, 5))
+
+
+def _with_utm(value: str, tenant: str) -> str:
+    if not value:
+        return value
+    separator = "&" if "?" in value else "?"
+    return f"{value}{separator}{urlencode({'utm_source': tenant, 'utm_medium': 'referral'})}"
+
+
+def _credit(photographer: str, locale: str) -> str:
+    return (
+        f"Photo de {photographer} sur Unsplash"
+        if locale.startswith("fr")
+        else f"Photo by {photographer} on Unsplash"
+    )
+
+
+def _search(query: str) -> list[dict[str, Any]]:
+    key = _access_key()
+    if not key:
+        return []
+    try:
+        response = httpx.get(
+            f"{API}/search/photos",
+            params={
+                "query": query[:180],
+                "orientation": "landscape",
+                "per_page": "20",
+                "content_filter": "high",
+            },
+            headers={"Authorization": f"Client-ID {key}"},
+            timeout=20.0,
+        )
+        if response.status_code != 200:
+            return []
+        rows = response.json().get("results") or []
+    except (httpx.HTTPError, ValueError):
+        return []
+    return [
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and not row.get("sponsorship")
+        and row.get("id")
+        and (row.get("urls") or {}).get("regular")
+        and (row.get("links") or {}).get("download_location")
+        and (row.get("user") or {}).get("name")
+    ]
+
+
+def _pick(rows: list[dict[str, Any]], seed: str, used: set[str]) -> dict[str, Any] | None:
+    pool = [row for row in rows if str(row.get("id")) not in used]
+    if not pool:
+        pool = rows
+    if not pool:
+        return None
+    top = pool[:8]
+    return random.Random(seed).choice(top)
+
+
+def _download(photo: dict[str, Any]) -> None:
+    """Unsplash counts a download when the app calls this endpoint."""
+    location = (photo.get("links") or {}).get("download_location")
+    if not location:
+        return
+    try:
+        httpx.get(
+            location,
+            params={"client_id": _access_key()},
+            timeout=10.0,
+        )
+    except httpx.HTTPError:
+        pass
+
+
+def _asset(
+    *,
+    asset_id: str,
+    role: str,
+    photo: dict[str, Any],
+    query: str,
+    locale: str,
+    tenant: str,
+    anchor: str = "",
+) -> dict[str, Any]:
+    user = photo.get("user") or {}
+    photographer = str(user.get("name") or "Unsplash contributor")
+    asset = {
+        "id": asset_id,
+        "role": role,
+        "source": "unsplash",
+        "photo_id": str(photo.get("id") or ""),
+        "url": str((photo.get("urls") or {}).get("regular") or ""),
+        "width": int(photo.get("width") or 1600),
+        "height": int(photo.get("height") or 1067),
+        "alt": str(photo.get("alt_description") or photo.get("description") or query)[:300],
+        "caption": "",
+        "credit": _credit(photographer, locale),
+        "credit_url": _with_utm(str((user.get("links") or {}).get("html") or ""), tenant),
+        "photo_url": _with_utm(str((photo.get("links") or {}).get("html") or ""), tenant),
+        "query": query,
+        "anchor": anchor,
+    }
+    return asset
+
+
+def _h2_headings(body: str) -> list[str]:
+    return [
+        match.group(1).strip()
+        for match in re.finditer(r"^##\s+(.+)$", body, flags=re.MULTILINE)
+    ]
+
+
+def _query_for(heading: str, keyword: str) -> str:
+    cleaned = re.sub(r"^[ÉE]tape\s+\d+\s*[—:-]\s*", "", heading)
+    cleaned = re.sub(r"[^\w\s'’-]", " ", cleaned)
+    words = [word for word in cleaned.split() if len(word) > 2][:4]
+    base = " ".join(words).strip()
+    return f"{keyword} {base}".strip() or keyword
+
+
+def _insert_markers(body: str, anchors: dict[str, str]) -> str:
+    """Put each marker directly under its heading, as its own block."""
+    if not anchors:
+        return body
+    lines = body.split("\n")
+    out: list[str] = []
+    for line in lines:
+        out.append(line)
+        match = re.match(r"^##\s+(.+)$", line)
+        if not match:
+            continue
+        heading = match.group(1).strip()
+        asset_id = anchors.get(heading)
+        if not asset_id:
+            continue
+        out.append("")
+        out.append(MARKER.format(id=asset_id))
+    return "\n".join(out)
+
+
+def plan_images(
+    *,
+    brief: Brief,
+    locale: str,
+    body: str,
+    tenant: str,
+    seed: str = "",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Choose a cover and inline pictures, and mark where they belong.
+
+    Returns the body with markers and the asset list. When images are disabled
+    or Unsplash returns nothing, the body is returned untouched: an article
+    without pictures is still a complete article.
+    """
+    total = _max_images()
+    if total == 0 or not enabled():
+        return body, []
+
+    keyword = (brief.topic.primary_keyword or brief.topic.question or brief.topic.cluster).strip()
+    if not keyword:
+        return body, []
+
+    used: set[str] = set()
+    assets: list[dict[str, Any]] = []
+
+    cover = _pick(_search(keyword), f"{seed}:cover:{keyword}", used)
+    if cover is not None:
+        used.add(str(cover.get("id")))
+        assets.append(
+            _asset(
+                asset_id="img_1",
+                role="cover",
+                photo=cover,
+                query=keyword,
+                locale=locale,
+                tenant=tenant,
+            )
+        )
+        _download(cover)
+
+    anchors: dict[str, str] = {}
+    headings = _h2_headings(body)
+    inline_slots = max(0, total - len(assets))
+    if headings and inline_slots:
+        # Spread the pictures through the piece rather than stacking them at the
+        # top: the first section, then evenly spaced sections after it.
+        step = max(1, len(headings) // inline_slots)
+        chosen = headings[::step][:inline_slots]
+        for index, heading in enumerate(chosen, start=len(assets) + 1):
+            query = _query_for(heading, keyword)
+            photo = _pick(_search(query), f"{seed}:{heading}:{query}", used)
+            if photo is None:
+                continue
+            used.add(str(photo.get("id")))
+            asset_id = f"img_{index}"
+            anchors[heading] = asset_id
+            assets.append(
+                _asset(
+                    asset_id=asset_id,
+                    role="inline",
+                    photo=photo,
+                    query=query,
+                    locale=locale,
+                    tenant=tenant,
+                    anchor=heading,
+                )
+            )
+            _download(photo)
+
+    if not anchors:
+        return body, assets
+    return _insert_markers(body, anchors), assets
