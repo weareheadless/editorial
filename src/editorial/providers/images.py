@@ -124,20 +124,33 @@ def _relevance(row: dict[str, Any]) -> str:
     ).lower()
 
 
+# Words a photo description shares with almost any query. Overlapping on one
+# of them says nothing about relevance ("a workshop" matched a blacksmith).
+GENERIC = {
+    "person", "people", "man", "woman", "room", "workshop", "sitting",
+    "standing", "holding", "indoor", "indoors", "closeup", "close",
+}
+
+
 def _pick(rows: list[dict[str, Any]], seed: str, used: set[str], query: str = "") -> dict[str, Any] | None:
     pool = [row for row in rows if str(row.get("id")) not in used]
     if not pool:
         pool = rows
     if not pool:
         return None
-    wanted = {word for word in re.split(r"\W+", query.lower()) if len(word) > 3}
+    wanted = {
+        word
+        for word in re.split(r"\W+", query.lower())
+        if len(word) > 3 and word not in GENERIC
+    }
     if wanted:
         relevant = [row for row in pool if wanted & set(re.split(r"\W+", _relevance(row)))]
         if relevant:
             pool = relevant
-    # Search already ranks by relevance; randomising across the top eight is
-    # how a French upholstery guide got a plastic beach chair.
-    return random.Random(seed).choice(pool[:3])
+    # Search ranks by relevance; the top two keep that signal while still
+    # varying between posts. Randomising across eight is how a French
+    # upholstery guide got a plastic beach chair.
+    return random.Random(seed).choice(pool[:2])
 
 
 def _download(photo: dict[str, Any]) -> None:
