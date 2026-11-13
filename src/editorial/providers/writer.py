@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Protocol
 
 import httpx
@@ -405,24 +406,36 @@ class OpenAIWriter:
                 {"role": "user", "content": user},
             ],
         }
-        try:
-            response = httpx.post(
-                f"{self.base_url}/chat/completions",
-                json=payload,
-                timeout=self.timeout,
-                headers={"Authorization": f"Bearer {self.api_key}"},
-            )
-            response.raise_for_status()
-            data = response.json()
-        except httpx.HTTPError as exc:
-            raise WriterError(f"writer request failed: {exc}") from exc
-        except ValueError as exc:
-            raise WriterError("writer returned a non-JSON response") from exc
-        try:
-            content = data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise WriterError("writer response has no message content") from exc
-        return _json_object(str(content))
+        last: Exception | None = None
+        # A long rewrite over several sources is where an upstream connection
+        # drops. One drop must not fail a post that has already been researched.
+        for attempt in range(3):
+            try:
+                response = httpx.post(
+                    f"{self.base_url}/chat/completions",
+                    json=payload,
+                    timeout=self.timeout,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                )
+                if response.status_code in {429, 500, 502, 503, 504}:
+                    raise httpx.HTTPStatusError(
+                        f"upstream returned {response.status_code}",
+                        request=response.request,
+                        response=response,
+                    )
+                response.raise_for_status()
+                data = response.json()
+                content = data["choices"][0]["message"]["content"]
+                return _json_object(str(content))
+            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+                last = exc
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+        if isinstance(last, (KeyError, IndexError, TypeError)):
+            raise WriterError("writer response has no message content") from last
+        if isinstance(last, ValueError):
+            raise WriterError("writer returned a non-JSON response") from last
+        raise WriterError(f"writer request failed after retries: {last}") from last
 
     def review(
         self,
