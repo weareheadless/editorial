@@ -1,0 +1,17 @@
+{
+  "id": "atelier",
+  "name": "Atelier de l'Harmonie",
+  "guidance": "Écris en français pour des particuliers, architectes, décorateurs et hôteliers qui s'intéressent à un luminaire artisanal ou à la restauration d'un objet. Sois concret et utile : matériaux, gestes, contraintes, entretien, ce qu'il faut vérifier avant d'acheter ou de confier une pièce. Sépare ce qui est établi par les sources de ce qui relève d'un conseil. Ne transforme pas un atelier artisanal en promesse industrielle, ne promets ni délai, ni prix, ni résultat qui ne figure pas dans les sources. Pas de superlatifs de catalogue, pas de conclusion commerciale forcée. Vouvoie le lecteur.",
+  "banned": [
+    "qualité exceptionnelle",
+    "prix imbattable",
+    "meilleur du marché",
+    "révolutionnaire",
+    "garantie à vie"
+  ],
+  "locales": {
+    "en": {
+      "guidance": "Write in English for readers interested in hand-made lighting or restoration. Keep the same discipline: concrete materials, gestures and constraints; never invent a lead time, price or result that the sources do not support."
+    }
+  }
+}

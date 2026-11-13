@@ -91,6 +91,8 @@ def _user_prompt(
         f"Target length: {brief.policy.min_words}-{brief.policy.max_words} words.",
         f"Coverage decision: {coverage.disposition}. {coverage.rationale}",
     ]
+    if brief.topic.notes:
+        parts.append(f"Editorial notes: {brief.topic.notes}")
     if issues_block:
         parts.append(issues_block)
     if previous is not None:
