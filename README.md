@@ -46,9 +46,13 @@ content hashing, approval, publish receipts, filesystem and webhook adapters,
 HTTP + MCP surfaces, candidate feed.
 
 Deliberately not implemented yet: Payload, Wix Blog, Worker/D1 and Lemmy
-adapters (listed as unavailable in `/v1/capabilities`), image generation, cost
+adapters (listed as unavailable in `/v1/capabilities`), generated images, cost
 accounting per model call, and a CrawlSEO candidate source. Those are adapters
 and providers, not changes to the contract.
+
+Images are not generated: the writer picks a cover and inline Unsplash photos,
+stores them in `assets` with alt text and credit, and marks their placement in
+the body. Every destination connector renders the same pictures.
 
 ## Contract in one screen
 
