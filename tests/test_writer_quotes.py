@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+import pytest
+
+from editorial.models import Artifact, Source
+from editorial.providers.verify import verify
+from editorial.providers.writer import WriterHold, _verified_quotes
+
+TEXT = (
+    "Le kit contient un cercle nu et un cercle à jeton avec pieds en epoxy blanc. "
+    "Le tissu est collé sur une feuille de PVC rigide appelée polyphane, puis fixé "
+    "sur les cercles métalliques. Le montage annoncé prend moins d'une heure."
+)
+
+
+def source(source_id: str = "src_1") -> Source:
+    return Source(id=source_id, url="https://example.org/kit", text=TEXT)
+
+
+def test_only_quotes_found_verbatim_survive():
+    payload = {
+        "quotes": [
+            {
+                "source_id": "src_1",
+                "quote": "Le tissu est collé sur une feuille de PVC rigide appelée polyphane, puis fixé sur les cercles métalliques.",
+            },
+            {
+                "source_id": "src_1",
+                "quote": "Le kit comprend aussi la colle et une notice illustrée.",
+            },
+        ]
+    }
+    verified = _verified_quotes(payload, [source()])
+    assert len(verified) == 1
+    assert verified[0].verdict == "supported"
+    assert "polyphane" in verified[0].quote
+
+
+def test_a_quote_from_the_wrong_source_is_rejected():
+    payload = {
+        "quotes": [
+            {
+                "source_id": "src_2",
+                "quote": "Le tissu est collé sur une feuille de PVC rigide appelée polyphane, puis fixé sur les cercles métalliques.",
+            }
+        ]
+    }
+    with pytest.raises(WriterHold):
+        _verified_quotes(payload, [source("src_1")])
+
+
+def test_no_quotes_at_all_is_an_editorial_hold_not_a_draft():
+    with pytest.raises(WriterHold):
+        _verified_quotes({"quotes": []}, [source()])
+
+
+def test_a_draft_without_claims_fails_verification():
+    artifact = Artifact(title="A title", body_markdown="Un texte sans preuve.", slug="a-title")
+    assert verify(artifact) == ["the draft states no verifiable claim"]

@@ -18,6 +18,8 @@ def verify(artifact: Artifact) -> list[str]:
     """Mark every claim, returning the issues a writer must fix."""
     by_id = {source.id: source for source in artifact.sources}
     issues: list[str] = []
+    if not artifact.claims:
+        return ["the draft states no verifiable claim"]
     for claim in artifact.claims:
         if claim.verdict == "removed":
             continue

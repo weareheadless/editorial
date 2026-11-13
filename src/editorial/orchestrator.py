@@ -17,7 +17,7 @@ from .providers import research as research_provider
 from .providers import verify as verifier
 from .providers.plan import decide
 from .providers.voice import Voice, load_voice
-from .providers.writer import Writer, WriterError
+from .providers.writer import Writer, WriterError, WriterHold
 from .store import Store
 
 
@@ -206,12 +206,9 @@ class Orchestrator:
             return self.store.get_post(post.id) or post
 
         except Hold as exc:
-            post.error = str(exc)
-            self._move(post, PostState.HELD)
-            post.error = str(exc)
-            self.store.update_post(post)
-            self._event(post, "held", reason=str(exc))
-            return post
+            return self._hold(post, str(exc))
+        except WriterHold as exc:
+            return self._hold(post, str(exc))
         except (Timeout, WriterError, AdapterError, research_provider.ResearchError) as exc:
             return self._fail(post, str(exc))
         except Exception as exc:  # noqa: BLE001 - one bad post must not stop the worker
@@ -273,6 +270,14 @@ class Orchestrator:
                     "after stripping"
                 )
         return artifact
+
+    def _hold(self, post: Post, reason: str) -> Post:
+        post.error = reason[:2000]
+        self._move(post, PostState.HELD)
+        post.error = reason[:2000]
+        self.store.update_post(post)
+        self._event(post, "held", reason=reason[:2000])
+        return post
 
     def _fail(self, post: Post, reason: str) -> Post:
         post.error = reason[:2000]
