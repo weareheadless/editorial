@@ -140,7 +140,12 @@ def _write_prompt(
         "If the quotes do not answer part of the question, leave that part out.\n\n"
         "Return JSON with keys: title, dek, slug, body_markdown, outline (array), "
         "excerpt, meta_title, meta_description, quote_pull, tags (array), category, "
-        "claims (array of {text, quote_id})."
+        "claims (array of {text, quote_id}), image_queries (array of "
+        "{heading, query}). Give one image_queries entry with an empty heading for "
+        "the cover, and one per `##` section. Each query is 2-4 concrete English "
+        "nouns describing a photograph that belongs in that section (for example "
+        "\"upholstery workshop\" or \"vintage armchair fabric\"); no brand names, "
+        "no sentences."
     )
     return "\n\n".join(parts)
 
@@ -250,6 +255,15 @@ def _artifact_from_payload(
             )
     if not claims:
         raise WriterHold("the draft cites no verified quote, so it has no evidence")
+    image_queries: dict[str, str] = {}
+    for row in data.get("image_queries") or []:
+        if not isinstance(row, dict):
+            continue
+        query = str(row.get("query") or "").strip()[:120]
+        if not query:
+            continue
+        heading = str(row.get("heading") or "").strip()[:160]
+        image_queries[heading] = query
     outline = [str(item)[:160] for item in data.get("outline") or [] if str(item).strip()][:12]
     tags = [str(item)[:40] for item in data.get("tags") or [] if str(item).strip()][:8]
     return Artifact(
@@ -269,7 +283,12 @@ def _artifact_from_payload(
         sources=sources,
         claims=claims,
         coverage=coverage,
-        editorial={"model": model, "writer": "llm", "quote_first": True},
+        editorial={
+            "model": model,
+            "writer": "llm",
+            "quote_first": True,
+            "image_queries": image_queries,
+        },
     )
 
 

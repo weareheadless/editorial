@@ -180,6 +180,7 @@ class Orchestrator:
                     body=artifact.body_markdown,
                     tenant=post.tenant,
                     seed=f"{post.id}:{artifact.revision}",
+                    queries=artifact.editorial.get("image_queries") or {},
                 )
                 if body != artifact.body_markdown:
                     artifact.body_markdown = body

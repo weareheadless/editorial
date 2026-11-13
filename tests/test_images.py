@@ -77,6 +77,25 @@ def test_a_cover_and_spread_inline_markers():
         assert asset["url"].startswith("https://images.unsplash.com/")
 
 
+def test_the_writers_english_queries_win(monkeypatch):
+    seen: list[str] = []
+
+    def search(query: str):
+        seen.append(query)
+        return [photo(f"q{len(seen)}_{index}") for index in range(3)]
+
+    monkeypatch.setattr(images, "_search", search)
+    images.plan_images(
+        brief=brief(),
+        locale="fr",
+        body=BODY,
+        tenant="atelier-harmonie",
+        queries={"": "upholstery workshop", "Dégarnissage": "armchair upholstery"},
+    )
+    assert seen[0] == "upholstery workshop"
+    assert "armchair upholstery" in seen
+
+
 def test_the_body_is_untouched_when_images_are_off(monkeypatch):
     monkeypatch.setenv("EDITORIAL_IMAGES", "none")
     body, assets = images.plan_images(

@@ -113,12 +113,28 @@ def search_query(keyword: str) -> str:
     return " ".join(words[:4]).strip() or (keyword or "").strip()
 
 
-def _pick(rows: list[dict[str, Any]], seed: str, used: set[str]) -> dict[str, Any] | None:
+def _relevance(row: dict[str, Any]) -> str:
+    return " ".join(
+        str(value or "")
+        for value in (
+            row.get("alt_description"),
+            row.get("description"),
+            " ".join(str(tag.get("title") or "") for tag in row.get("tags") or [] if isinstance(tag, dict)),
+        )
+    ).lower()
+
+
+def _pick(rows: list[dict[str, Any]], seed: str, used: set[str], query: str = "") -> dict[str, Any] | None:
     pool = [row for row in rows if str(row.get("id")) not in used]
     if not pool:
         pool = rows
     if not pool:
         return None
+    wanted = {word for word in re.split(r"\W+", query.lower()) if len(word) > 3}
+    if wanted:
+        relevant = [row for row in pool if wanted & set(re.split(r"\W+", _relevance(row)))]
+        if relevant:
+            pool = relevant
     # Search already ranks by relevance; randomising across the top eight is
     # how a French upholstery guide got a plastic beach chair.
     return random.Random(seed).choice(pool[:3])
@@ -210,6 +226,7 @@ def plan_images(
     body: str,
     tenant: str,
     seed: str = "",
+    queries: dict[str, str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Choose a cover and inline pictures, and mark where they belong.
 
@@ -229,7 +246,9 @@ def plan_images(
     used: set[str] = set()
     assets: list[dict[str, Any]] = []
 
-    cover = _pick(_search(keyword), f"{seed}:cover:{keyword}", used)
+    queries = queries or {}
+    cover_query = (queries.get("") or "").strip() or keyword
+    cover = _pick(_search(cover_query), f"{seed}:cover:{cover_query}", used, cover_query)
     if cover is not None:
         used.add(str(cover.get("id")))
         assets.append(
@@ -237,7 +256,7 @@ def plan_images(
                 asset_id="img_1",
                 role="cover",
                 photo=cover,
-                query=keyword,
+                query=cover_query,
                 locale=locale,
                 tenant=tenant,
             )
@@ -253,8 +272,8 @@ def plan_images(
         step = max(1, len(headings) // inline_slots)
         chosen = headings[::step][:inline_slots]
         for index, heading in enumerate(chosen, start=len(assets) + 1):
-            query = _query_for(heading, keyword)
-            photo = _pick(_search(query), f"{seed}:{heading}:{query}", used)
+            query = (queries.get(heading) or "").strip() or _query_for(heading, keyword)
+            photo = _pick(_search(query), f"{seed}:{heading}:{query}", used, query)
             if photo is None:
                 continue
             used.add(str(photo.get("id")))
