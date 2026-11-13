@@ -34,7 +34,17 @@ class Writer(Protocol):
         coverage: Coverage,
         previous: Artifact | None = None,
         issues: list[str] | None = None,
+        refresh_quotes: bool = False,
     ) -> Artifact: ...
+
+    def review(
+        self,
+        *,
+        brief: Brief,
+        voice: Voice,
+        locale: str,
+        artifact: Artifact,
+    ) -> list[str]: ...
 
 
 def _source_catalogue(sources: list[Source], budget: int = 16000) -> str:
@@ -74,10 +84,11 @@ def _extract_prompt(brief: Brief, sources: list[Source]) -> str:
     return (
         f"Question: {brief.topic.question}\n"
         f"Angle: {brief.topic.angle}\n\n"
-        "Copy 8 to 14 sentences VERBATIM from the sources below. A quote must be "
+        "Copy 16 to 28 sentences VERBATIM from the sources below. A quote must be "
         "copied character for character: do not correct spelling, punctuation, "
-        "accents or spacing. Prefer sentences that state a fact useful to the "
-        "question. Skip marketing slogans and navigation text.\n\n"
+        "accents or spacing. Prefer sentences that give a gesture, a tool, a "
+        "material, a measurement, a condition or a mistake to avoid — the detail "
+        "a how-to needs. Skip marketing slogans and navigation text.\n\n"
         "Return JSON: {\"quotes\":[{\"source_id\":\"...\",\"quote\":\"...\"}]}\n\n"
         f"Sources:\n{_source_catalogue(sources)}"
     )
@@ -116,8 +127,31 @@ def _write_prompt(
         "Structure the body with Markdown headings: one `##` per section. Never use "
         "a bold line as a section heading.",
         f"Target length: {brief.policy.min_words}-{brief.policy.max_words} words.",
+        "Do not summarise the steps: teach them. A how-to section states the gesture, "
+        "the tool or material it needs, how the reader checks the result, and the "
+        "mistake to avoid. Use 120-180 words per step and never fewer than 90. "
+        "Concrete detail comes from the quotes; never pad with adjectives.",
         f"Coverage decision: {coverage.disposition}. {coverage.rationale}",
     ]
+    if brief.business.audience:
+        parts.append(f"Who this is for: {brief.business.audience}.")
+    if brief.business.topics:
+        parts.append("Subjects this site covers: " + "; ".join(brief.business.topics[:8]) + ".")
+    if brief.business.location:
+        parts.append(f"The business is in {brief.business.location}.")
+    if brief.requirements.action:
+        parts.append(
+            "The brief's instruction is binding. Every element it names must appear in "
+            f"the draft, in the order it makes sense: {brief.requirements.action}"
+        )
+    if brief.requirements.why_now:
+        parts.append(f"Why this matters now: {brief.requirements.why_now}")
+    if brief.requirements.must_link:
+        parts.append(
+            "Use these internal links as Markdown links: "
+            + ", ".join(brief.requirements.must_link)
+            + "."
+        )
     if brief.topic.notes:
         parts.append(f"Editorial notes: {brief.topic.notes}")
     if issues:
@@ -148,6 +182,37 @@ def _write_prompt(
         "no sentences."
     )
     return "\n\n".join(parts)
+
+
+def _review_prompt(brief: Brief, artifact: Artifact) -> str:
+    requirements = brief.requirements
+    links = ", ".join(requirements.must_link) or "none"
+    audience = brief.business.audience or "the site's readers"
+    subjects = "; ".join(brief.business.topics[:8]) or "not recorded"
+    instruction = (
+        requirements.action
+        or brief.topic.angle
+        or brief.topic.question
+    )
+    return (
+        "You are the commissioning editor. Compare the draft with the brief. The "
+        "instruction is binding: a guide must actually teach each step it names "
+        "(the gesture, the tool or material, how to check the result, the mistake to "
+        "avoid), not merely list the steps.\n\n"
+        f"Instruction: {instruction}\n"
+        f"Why now: {requirements.why_now}\n"
+        f"Audience: {audience}\n"
+        f"Site subjects: {subjects}\n"
+        f"Required internal links: {links}\n"
+        f"Target length: {brief.policy.min_words}-{brief.policy.max_words} words\n\n"
+        "Pictures are added after this draft; do not list missing pictures.\n\n"
+        f"Draft:\n{artifact.body_markdown[:20000]}\n\n"
+        "List every explicit instruction the draft does not meet: a named step or "
+        "element that is missing, a step that is named but not taught, a required "
+        "link or callout that is absent, or copy written for the wrong reader. Be "
+        "specific and demanding; do not praise. If every instruction is met, return "
+        'an empty list. Return JSON: {"gaps": ["..."]}.'
+    )
 
 
 def _json_object(raw: str) -> dict[str, Any]:
@@ -192,6 +257,26 @@ def _verified_quotes(data: dict[str, Any], sources: list[Source]) -> list[Claim]
             f"{rejected} candidate quote(s) were rejected"
         )
     return verified
+
+
+def thin_sections(body: str, minimum: int = 90) -> list[tuple[str, int]]:
+    """Sections too short to teach the step they announce."""
+    rows: list[tuple[str, int]] = []
+    heading = ""
+    words = 0
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            if heading and words < minimum:
+                rows.append((heading, words))
+            heading = stripped[3:].strip()
+            words = 0
+            continue
+        if heading and stripped and not stripped.startswith("<!--"):
+            words += len(re.findall(r"[A-Za-zÀ-ÿ0-9'’-]+", stripped))
+    if heading and words < minimum:
+        rows.append((heading, words))
+    return rows
 
 
 def normalize_headings(body: str) -> str:
@@ -339,6 +424,22 @@ class OpenAIWriter:
             raise WriterError("writer response has no message content") from exc
         return _json_object(str(content))
 
+    def review(
+        self,
+        *,
+        brief: Brief,
+        voice: Voice,
+        locale: str,
+        artifact: Artifact,
+    ) -> list[str]:
+        data = self._call(_system_prompt(voice, locale), _review_prompt(brief, artifact))
+        gaps = [
+            str(item).strip()[:300]
+            for item in data.get("gaps") or []
+            if str(item).strip()
+        ]
+        return gaps[:12]
+
     def _extract(self, brief: Brief, sources: list[Source], voice: Voice, locale: str) -> list[Claim]:
         data = self._call(_system_prompt(voice, locale), _extract_prompt(brief, sources))
         return _verified_quotes(data, sources)
@@ -353,6 +454,7 @@ class OpenAIWriter:
         coverage: Coverage,
         previous: Artifact | None = None,
         issues: list[str] | None = None,
+        refresh_quotes: bool = False,
     ) -> Artifact:
         quotes = (
             [
@@ -360,7 +462,7 @@ class OpenAIWriter:
                 for claim in previous.claims
                 if claim.verdict in {"supported", "pending"} and claim.quote
             ]
-            if previous is not None
+            if previous is not None and not refresh_quotes
             else self._extract(brief, sources, voice, locale)
         )
         if not quotes:
@@ -391,6 +493,9 @@ class FakeWriter:
 
     name = "fake"
 
+    def review(self, **kwargs) -> list[str]:
+        return []
+
     def write(
         self,
         *,
@@ -401,6 +506,7 @@ class FakeWriter:
         coverage: Coverage,
         previous: Artifact | None = None,
         issues: list[str] | None = None,
+        refresh_quotes: bool = False,
     ) -> Artifact:
         if not sources:
             raise WriterError("no sources to write from")

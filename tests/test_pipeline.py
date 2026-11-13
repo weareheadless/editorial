@@ -147,3 +147,28 @@ def test_a_named_target_url_fixes_the_slug():
     # brief names the URL.
     orchestrator = Orchestrator.__new__(Orchestrator)
     assert orchestrator._unique_slug(post, artifact) == "le-vrai-slug"
+
+
+def test_a_brief_gap_forces_one_rewrite(store, orchestrator):
+    class ReviewerWriter(FakeWriter):
+        def __init__(self):
+            self.issues: list[list[str]] = []
+
+        def review(self, **kwargs):
+            return ["The guide names the steps but never teaches them."]
+
+        def write(self, **kwargs):
+            self.issues.append(list(kwargs.get("issues") or []))
+            return super().write(**kwargs)
+
+    writer = ReviewerWriter()
+    orchestrator.writer = writer
+    brief = make_brief(
+        requirements={"action": "Écrire un guide pas à pas avec la liste des matériaux."},
+        business={"audience": "Particuliers et décorateurs"},
+        policy={"approval": "none", "publish": False, "min_words": 40, "fact_check_rounds": 0},
+    )
+    result = orchestrator.run(new_post(store, brief).id)
+    assert result.state in {PostState.READY, PostState.HELD}
+    assert len(writer.issues) == 2
+    assert any("never teaches them" in issue for issue in writer.issues[1])

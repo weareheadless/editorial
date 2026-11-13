@@ -73,6 +73,31 @@ class Topic(BaseModel):
     notes: str = ""
 
 
+class Business(BaseModel):
+    """What CrawlSEO already knows about this site.
+
+    The writer must not be told the business exists; it must use this to write
+    for the right reader, in the right subject area. All fields are optional so
+    a new tenant can start without a profile.
+    """
+
+    name: str = ""
+    domain: str = ""
+    audience: str = ""
+    topics: list[str] = Field(default_factory=list)
+    services: list[str] = Field(default_factory=list)
+    location: str = ""
+    locale: str = ""
+
+
+class Requirements(BaseModel):
+    """The opportunity's instruction, treated as a spec rather than a mood."""
+
+    action: str = ""
+    why_now: str = ""
+    must_link: list[str] = Field(default_factory=list)
+
+
 class EvidenceInput(BaseModel):
     source_urls: list[str] = Field(default_factory=list)
     bundle_path: str = ""
@@ -104,6 +129,8 @@ class Brief(BaseModel):
     format: Literal["article", "page_update", "metadata"] = "article"
     locales: list[str] = Field(default_factory=lambda: ["en"])
     topic: Topic = Field(default_factory=Topic)
+    business: Business = Field(default_factory=Business)
+    requirements: Requirements = Field(default_factory=Requirements)
     evidence: EvidenceInput = Field(default_factory=EvidenceInput)
     voice: str = "default"
     target: Target = Field(default_factory=Target)

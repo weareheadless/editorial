@@ -13,6 +13,8 @@ post. No caller reads the database and no adapter decides editorial policy.
 | `format` | `article`, `page_update`, `metadata`. | `page_update` requires an existing target or a close coverage match. |
 | `locales` | One artifact per locale, published as a set. | A post is only `published` when every locale has a receipt. |
 | `topic` | `question`, `angle`, `primary_keyword`, `cluster`, `notes`. | The question or keyword is mandatory in `brief` mode. |
+| `business` | `name`, `domain`, `audience`, `topics`, `services`, `location`, `locale`. | What the caller already knows about the site. The writer uses it to write for the right reader; empty fields are simply unknown. |
+| `requirements` | `action`, `why_now`, `must_link[]`. | The caller's instruction is a spec: every named step and element must appear, and `must_link` paths must be linked. The draft is reviewed against it before it can ship. |
 | `evidence` | `source_urls`, `bundle_path`, `min_sources`. | A post cannot be drafted from fewer readable sources than `min_sources`. |
 | `voice` | Name of a JSON profile in `voices/`. | Voice is data; the same tenant can have several. The profile's `identity` is who is speaking: the article is written as the site, first person, never about it in the third person. |
 | `target` | `mode` (`new`/`update`/`auto`), `url`, `external_id`. | `update` requires identity; the artifact keeps the URL. |

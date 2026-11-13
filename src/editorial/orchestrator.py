@@ -19,7 +19,7 @@ from .providers import research as research_provider
 from .providers import verify as verifier
 from .providers.plan import decide
 from .providers.voice import Voice, load_voice
-from .providers.writer import Writer, WriterError, WriterHold
+from .providers.writer import Writer, WriterError, WriterHold, thin_sections
 from .store import Store
 
 
@@ -178,6 +178,74 @@ class Orchestrator:
                 )
                 self._move(post, PostState.VERIFYING)
                 artifact = self._verify_loop(post, artifact, voice)
+
+                # The opportunity's instruction is a spec, not a mood. A review
+                # against the brief catches a guide that lists its steps without
+                # teaching them, and the same pass deepens thin sections.
+                review_gaps: list[str] = []
+                if post.brief.format == "article" and (
+                    post.brief.requirements.action or post.brief.business.audience
+                ):
+                    review_gaps = self.writer.review(
+                        brief=post.brief,
+                        voice=voice,
+                        locale=locale,
+                        artifact=artifact,
+                    )
+                    for link in post.brief.requirements.must_link:
+                        if link not in artifact.body_markdown:
+                            review_gaps.append(f"The required link {link} is missing.")
+                    self._event(
+                        post,
+                        "artifact.review",
+                        locale=locale,
+                        gaps=len(review_gaps),
+                        sample=review_gaps[:5],
+                    )
+
+                thin = thin_sections(artifact.body_markdown, 90)
+                target_words = int(post.brief.policy.min_words * 0.9)
+                under_target = artifact.word_count() < target_words
+                # A brief gap is always worth a rewrite. Depth only applies to
+                # a real article; a short fixture is not a thin guide.
+                needs_rewrite = bool(review_gaps) or (
+                    post.brief.policy.min_words >= 200 and (under_target or bool(thin))
+                )
+                if needs_rewrite:
+                    issues = list(review_gaps)
+                    if under_target:
+                        issues.append(
+                            f"The draft has {artifact.word_count()} words; the brief asks for "
+                            f"at least {post.brief.policy.min_words}. Teach each step instead of "
+                            "summarising it."
+                        )
+                    issues.extend(
+                        f"Section « {heading} » has {words} words: deepen it with the "
+                        "gesture, the tool, how to check the result and the mistake to avoid."
+                        for heading, words in thin[:12]
+                    )
+                    artifact = self.writer.write(
+                        brief=post.brief,
+                        voice=voice,
+                        locale=locale,
+                        sources=artifact.sources,
+                        coverage=coverage,
+                        previous=artifact,
+                        issues=issues,
+                        refresh_quotes=True,
+                    )
+                    artifact.post_id = post.id
+                    artifact.id = f"art_{post.id}_{locale}"
+                    artifact.revision += 1
+                    artifact = self._verify_loop(post, artifact, voice)
+                    self._event(
+                        post,
+                        "artifact.depth",
+                        locale=locale,
+                        words=artifact.word_count(),
+                        thin=len(thin),
+                        review_gaps=len(review_gaps),
+                    )
 
                 # Pictures are chosen once, here, so every connector renders the
                 # same piece. Markers in the body point at the asset list.
