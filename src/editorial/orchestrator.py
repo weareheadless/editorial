@@ -19,7 +19,13 @@ from .providers import research as research_provider
 from .providers import verify as verifier
 from .providers.plan import decide
 from .providers.voice import Voice, load_voice
-from .providers.writer import Writer, WriterError, WriterHold, thin_sections
+from .providers.writer import (
+    Writer,
+    WriterError,
+    WriterHold,
+    restrict_internal_links,
+    thin_sections,
+)
 from .store import Store
 
 
@@ -245,6 +251,20 @@ class Orchestrator:
                         words=artifact.word_count(),
                         thin=len(thin),
                         review_gaps=len(review_gaps),
+                    )
+
+                # The caller's paths are the only internal ones that exist on
+                # the site. An invented one would ship a broken link.
+                body, removed_links = restrict_internal_links(
+                    artifact.body_markdown, post.brief.requirements.must_link
+                )
+                if removed_links:
+                    artifact.body_markdown = body
+                    self._event(
+                        post,
+                        "artifact.links",
+                        locale=locale,
+                        removed=removed_links[:6],
                     )
 
                 # Pictures are chosen once, here, so every connector renders the

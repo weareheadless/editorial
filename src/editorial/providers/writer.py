@@ -149,7 +149,8 @@ def _write_prompt(
         parts.append(f"Why this matters now: {brief.requirements.why_now}")
     if brief.requirements.must_link:
         parts.append(
-            "Use these internal links as Markdown links: "
+            "Use only these internal paths as Markdown links; never invent a URL, "
+        "because an unknown path is a 404 on a real site: "
             + ", ".join(brief.requirements.must_link)
             + "."
         )
@@ -210,8 +211,9 @@ def _review_prompt(brief: Brief, artifact: Artifact) -> str:
         f"Draft:\n{artifact.body_markdown[:20000]}\n\n"
         "List every explicit instruction the draft does not meet: a named step or "
         "element that is missing, a step that is named but not taught, a required "
-        "link or callout that is absent, or copy written for the wrong reader. Be "
-        "specific and demanding; do not praise. If every instruction is met, return "
+        "link or callout that is absent, copy written for the wrong reader, or copy "
+        "that argues against the piece's own purpose (a guide that tells the reader "
+        "to hire someone instead). Be specific and demanding; do not praise. If every instruction is met, return "
         'an empty list. Return JSON: {"gaps": ["..."]}.'
     )
 
@@ -258,6 +260,29 @@ def _verified_quotes(data: dict[str, Any], sources: list[Source]) -> list[Claim]
             f"{rejected} candidate quote(s) were rejected"
         )
     return verified
+
+
+def restrict_internal_links(body: str, allowed: list[str]) -> tuple[str, list[str]]:
+    """Keep only the internal links the caller supplied.
+
+    A writer asked to link "l'atelier tapisserie en Normandie" will happily
+    invent `/atelier-tapisserie-normandie`, and publish a 404 on the site. The
+    caller knows which paths exist; anything else keeps its words and loses its
+    target. External links are left alone: they are citations.
+    """
+    allowed_paths = {link.rstrip("/") for link in allowed if link}
+    removed: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        text, target = match.group(1), match.group(2)
+        if not target.startswith("/") or target.startswith("//"):
+            return match.group(0)
+        if target.rstrip("/") in allowed_paths:
+            return match.group(0)
+        removed.append(target)
+        return text
+
+    return re.sub(r"\[([^\]]+)\]\((/[^)\s]+)\)", replace, body), removed
 
 
 def thin_sections(body: str, minimum: int = 90) -> list[tuple[str, int]]:

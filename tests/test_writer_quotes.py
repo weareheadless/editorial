@@ -57,3 +57,19 @@ def test_no_quotes_at_all_is_an_editorial_hold_not_a_draft():
 def test_a_draft_without_claims_fails_verification():
     artifact = Artifact(title="A title", body_markdown="Un texte sans preuve.", slug="a-title")
     assert verify(artifact) == ["the draft states no verifiable claim"]
+
+
+def test_only_the_callers_internal_paths_survive():
+    from editorial.providers.writer import restrict_internal_links
+
+    body = (
+        "Dans [notre atelier](/atelier-tapisserie-normandie) nous pratiquons ces gestes. "
+        "Pour un projet, [demandez un devis](/devis). "
+        "Le crin vient de [la source](https://example.org/crin)."
+    )
+    cleaned, removed = restrict_internal_links(body, ["/devis"])
+    assert removed == ["/atelier-tapisserie-normandie"]
+    assert "[notre atelier]" not in cleaned
+    assert "notre atelier" in cleaned
+    assert "(/devis)" in cleaned
+    assert "(https://example.org/crin)" in cleaned
