@@ -96,14 +96,32 @@ def _search(query: str) -> list[dict[str, Any]]:
     ]
 
 
+STOPWORDS = {
+    "comment", "pourquoi", "quoi", "quel", "quelle", "quels", "quelles",
+    "soi", "meme", "même", "avec", "pour", "dans", "sur", "une", "des",
+    "les", "est", "que", "qui", "son", "sa", "ses", "vos", "votre",
+}
+
+
+def search_query(keyword: str) -> str:
+    """A short visual query: interview wording makes Unsplash return junk."""
+    words = [
+        word
+        for word in re.split(r"[^\wà-ÿ'’-]+", (keyword or "").lower())
+        if len(word) > 2 and word not in STOPWORDS
+    ]
+    return " ".join(words[:4]).strip() or (keyword or "").strip()
+
+
 def _pick(rows: list[dict[str, Any]], seed: str, used: set[str]) -> dict[str, Any] | None:
     pool = [row for row in rows if str(row.get("id")) not in used]
     if not pool:
         pool = rows
     if not pool:
         return None
-    top = pool[:8]
-    return random.Random(seed).choice(top)
+    # Search already ranks by relevance; randomising across the top eight is
+    # how a French upholstery guide got a plastic beach chair.
+    return random.Random(seed).choice(pool[:3])
 
 
 def _download(photo: dict[str, Any]) -> None:
@@ -161,10 +179,8 @@ def _h2_headings(body: str) -> list[str]:
 
 def _query_for(heading: str, keyword: str) -> str:
     cleaned = re.sub(r"^[ÉE]tape\s+\d+\s*[—:-]\s*", "", heading)
-    cleaned = re.sub(r"[^\w\s'’-]", " ", cleaned)
-    words = [word for word in cleaned.split() if len(word) > 2][:4]
-    base = " ".join(words).strip()
-    return f"{keyword} {base}".strip() or keyword
+    base = search_query(cleaned)
+    return f"{search_query(keyword)} {base}".strip()
 
 
 def _insert_markers(body: str, anchors: dict[str, str]) -> str:
@@ -206,6 +222,7 @@ def plan_images(
         return body, []
 
     keyword = (brief.topic.primary_keyword or brief.topic.question or brief.topic.cluster).strip()
+    keyword = search_query(keyword) or keyword
     if not keyword:
         return body, []
 

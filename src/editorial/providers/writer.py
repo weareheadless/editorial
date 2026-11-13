@@ -113,6 +113,8 @@ def _write_prompt(
         f"Format: {brief.format}",
         "Write as the site itself, addressing its reader directly; never describe "
         "the site in the third person.",
+        "Structure the body with Markdown headings: one `##` per section. Never use "
+        "a bold line as a section heading.",
         f"Target length: {brief.policy.min_words}-{brief.policy.max_words} words.",
         f"Coverage decision: {coverage.disposition}. {coverage.rationale}",
     ]
@@ -187,6 +189,31 @@ def _verified_quotes(data: dict[str, Any], sources: list[Source]) -> list[Claim]
     return verified
 
 
+def normalize_headings(body: str) -> str:
+    """Turn standalone bold lines into real H2s when the draft skipped headings.
+
+    The delivery connectors build headings from Markdown; a bold paragraph is
+    just a bold paragraph, and the post reads as an undifferentiated block. This
+    is a repair, not a style: the prompt still asks for `##`.
+    """
+    lines = body.split("\n")
+    headings = sum(1 for line in lines if line.strip().startswith("## "))
+    bold = [
+        index
+        for index, line in enumerate(lines)
+        if line.strip().startswith("**")
+        and line.strip().endswith("**")
+        and len(line.strip()) <= 90
+        and line.strip().count("**") == 2
+    ]
+    if headings >= 2 or len(bold) < 2:
+        return body
+    for index in bold:
+        text = lines[index].strip()[2:-2].strip().rstrip(":")
+        lines[index] = f"## {text}"
+    return "\n".join(lines)
+
+
 def _artifact_from_payload(
     data: dict[str, Any],
     *,
@@ -203,6 +230,7 @@ def _artifact_from_payload(
         raise WriterError("draft has no usable title")
     if len(body) < 120:
         raise WriterError("draft body is too short to review")
+    body = normalize_headings(body)
     source_ids = {source.id for source in sources}
     claims: list[Claim] = []
     for row in data.get("claims") or []:

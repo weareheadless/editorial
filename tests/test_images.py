@@ -5,7 +5,7 @@ import pytest
 from editorial.models import Brief
 from editorial.providers import images
 from editorial.providers.voice import load_voice
-from editorial.providers.writer import _system_prompt
+from editorial.providers.writer import _system_prompt, normalize_headings
 
 
 def photo(photo_id: str, photographer: str = "Camille Martin") -> dict:
@@ -93,6 +93,35 @@ def test_no_headings_still_leaves_a_cover(monkeypatch):
     )
     assert body == "Un seul paragraphe, sans intertitre."
     assert [asset["role"] for asset in assets] == ["cover"]
+
+
+def test_bold_pseudo_headings_become_real_sections():
+    body = """**Introduction**
+
+Un paragraphe.
+
+**Étape 1 : le dégarnissage**
+
+Un autre paragraphe.
+
+**Étape 2 : le sanglage**
+
+Encore un.
+"""
+    normalized = normalize_headings(body)
+    assert "## Introduction" in normalized
+    assert "## Étape 1 : le dégarnissage" in normalized
+    assert "**Introduction**" not in normalized
+
+
+def test_real_headings_are_left_alone():
+    body = "## Déjà un titre\n\n**Un mot en gras** dans une phrase.\n\n## Un autre\n\nTexte."
+    assert normalize_headings(body) == body
+
+
+def test_the_search_query_drops_interview_wording():
+    assert images.search_query("comment retapisser un fauteuil soi même") == "retapisser fauteuil"
+    assert images.search_query("Étape 1 — Le dégarnissage") == "étape dégarnissage"
 
 
 def test_voice_identity_is_carried_into_the_system_prompt(tmp_path):
