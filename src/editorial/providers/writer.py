@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from ..models import Artifact, Brief, Claim, Coverage, Plan, Source, Verdict, slugify
+from ..models import SHAPES, Artifact, Brief, Claim, Coverage, Plan, Source, Verdict, slugify
 from .verify import normalize
 from .voice import Voice
 

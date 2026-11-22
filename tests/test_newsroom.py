@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from editorial.models import Artifact, Brief, Business, Plan, PostState, Verdict
+from editorial.models import Artifact, Brief, Plan, PostState, SHAPES, Verdict
 from editorial.orchestrator import Refused
 from editorial.providers.voice import BUILTIN, derive_voice
 from editorial.providers.writer import (
@@ -186,6 +186,21 @@ def test_the_review_judges_against_the_commission():
 
 
 # -- refusing ---------------------------------------------------------------
+
+
+def test_the_commission_accepts_only_the_four_shapes_it_can_write():
+    """A shape name that is not in the contract must not crash the desk.
+
+    The writer and the model layer ship together, so a missing import shows up
+    only when a real commission runs — after the money is spent and outside the
+    unit tests that check prompt text.
+    """
+    from editorial.providers.writer import _shape
+
+    for shape in SHAPES:
+        assert _shape(shape) == shape
+    assert _shape("a_press_release") == "piece"
+    assert _shape("") == "piece"
 
 
 def test_every_refusal_reason_is_named_and_only_one_is_retryable():
