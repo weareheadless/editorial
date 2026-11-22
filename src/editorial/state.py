@@ -5,9 +5,14 @@ from __future__ import annotations
 from .models import PostState
 
 ALLOWED: dict[PostState, set[PostState]] = {
-    PostState.QUEUED: {PostState.RESEARCHING, PostState.CANCELLED, PostState.HELD, PostState.FAILED},
-    PostState.RESEARCHING: {PostState.PLANNING, PostState.HELD, PostState.FAILED, PostState.CANCELLED},
-    PostState.PLANNING: {PostState.DRAFTING, PostState.HELD, PostState.FAILED, PostState.CANCELLED},
+    PostState.QUEUED: {PostState.PLANNING, PostState.CANCELLED, PostState.HELD, PostState.FAILED},
+    # Planning before research, because both planning decisions — "should this
+    # site publish this at all" and "is this an update of something it already
+    # published" — need no sources. Research is the expensive step, and paying
+    # for it before deciding whether the piece should exist is how a refused
+    # subject still cost a full pass.
+    PostState.PLANNING: {PostState.RESEARCHING, PostState.DRAFTING, PostState.HELD, PostState.FAILED, PostState.CANCELLED},
+    PostState.RESEARCHING: {PostState.DRAFTING, PostState.HELD, PostState.FAILED, PostState.CANCELLED},
     PostState.DRAFTING: {PostState.VERIFYING, PostState.HELD, PostState.FAILED, PostState.CANCELLED},
     PostState.VERIFYING: {
         PostState.DRAFTING,

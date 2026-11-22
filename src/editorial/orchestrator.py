@@ -12,14 +12,14 @@ import httpx
 from . import state
 from .adapters import AdapterError, Registry
 from .config import Settings
-from .models import Artifact, Brief, Coverage, Post, PostState, Topic, slugify, utcnow
+from .models import Artifact, Brief, Coverage, Plan, Post, PostState, Topic, Verdict, slugify, utcnow
 from .providers import candidates as candidate_feed
 from .providers import images as image_provider
 from .providers import research as research_provider
 from .providers import verify as verifier
 from .providers.plan import decide
 from .providers.research import DeepSeekDiscovery
-from .providers.voice import Voice, load_voice
+from .providers.voice import Voice, derive_voice, load_voice
 from .providers.writer import (
     Writer,
     WriterError,
@@ -32,6 +32,25 @@ from .store import Store
 
 class Hold(RuntimeError):
     """An editorial outcome, not a service failure."""
+
+
+class Refused(Hold):
+    """A piece this site should not publish, with the reason and the stage.
+
+    Refusal is a publication decision, so it carries a typed reason: the caller
+    can tell "we have no standing to cover this" from "the sources are not there
+    yet", and only the second is worth another research pass. It is a ``Hold``
+    so the existing held path — cancel the binding, report the reason, never
+    retry unchanged — keeps working unchanged.
+    """
+
+    def __init__(self, verdict: Verdict, *, stage: str) -> None:
+        self.verdict = verdict
+        self.stage = stage
+        super().__init__(
+            f"declined at {stage} ({verdict.reason}): "
+            f"{verdict.rationale or 'no reason given'}"
+        )
 
 
 class Timeout(RuntimeError):
@@ -73,7 +92,16 @@ class Orchestrator:
         return post
 
     def _voice(self, post: Post) -> Voice:
-        return load_voice(self.settings.voice_dir, post.brief.voice)
+        """A named profile when the caller has one, the site's own voice otherwise.
+
+        A tenant is not asked to author a voice file. Its voice is what it says
+        about itself, so a brief that names no profile gets a voice composed from
+        its own facts; only a real publication with an editor's point of view
+        keeps a file on disk.
+        """
+        if post.brief.voice and post.brief.voice != "default":
+            return load_voice(self.settings.voice_dir, post.brief.voice)
+        return derive_voice(post.brief)
 
     def _pick(self, post: Post) -> Topic:
         candidates = self.candidate_source.candidates(post.tenant, limit=10)
@@ -134,10 +162,27 @@ class Orchestrator:
                 )
 
         try:
-            self._move(post, PostState.RESEARCHING)
+            # Plan and commission before spending anything on research.
+            self._move(post, PostState.PLANNING)
             if post.brief.mode == "pick":
                 post.brief.topic = self._pick(post)
             guard()
+            voice = self._voice(post)
+            coverage = decide(
+                post.brief,
+                index=self.store.published_index(post.tenant, post.brief.destination.adapter),
+                locale=post.brief.locales[0],
+            )
+            self._event(post, "coverage.decided", **coverage.model_dump())
+            if coverage.disposition == "no_publish":
+                raise Hold(coverage.rationale)
+            if post.brief.format == "page_update" and coverage.disposition != "update_existing":
+                raise Hold("format=page_update needs an existing target or a close match")
+
+            plan = self._commission(post, voice)
+            guard()
+
+            self._move(post, PostState.RESEARCHING)
             sources, errors = research_provider.gather(post.brief, discovery=self.discovery)
             self._event(
                 post,
@@ -150,22 +195,9 @@ class Orchestrator:
                     f"only {len(sources)} readable source(s); "
                     f"the brief requires {post.brief.evidence.min_sources}"
                 )
-
-            self._move(post, PostState.PLANNING)
-            coverage = decide(
-                post.brief,
-                index=self.store.published_index(post.tenant, post.brief.destination.adapter),
-                locale=post.brief.locales[0],
-            )
-            self._event(post, "coverage.decided", **coverage.model_dump())
-            if coverage.disposition == "no_publish":
-                raise Hold(coverage.rationale)
-            if post.brief.format == "page_update" and coverage.disposition != "update_existing":
-                raise Hold("format=page_update needs an existing target or a close match")
             guard()
 
             self._move(post, PostState.DRAFTING)
-            voice = self._voice(post)
             for locale in post.brief.locales:
                 guard()
                 if post.state != PostState.DRAFTING:
@@ -176,6 +208,7 @@ class Orchestrator:
                     locale=locale,
                     sources=sources,
                     coverage=coverage,
+                    plan=plan,
                 )
                 artifact.post_id = post.id
                 artifact.id = f"art_{post.id}_{locale}"
@@ -187,11 +220,11 @@ class Orchestrator:
                     }
                 )
                 self._move(post, PostState.VERIFYING)
-                artifact = self._verify_loop(post, artifact, voice)
+                artifact = self._verify_loop(post, artifact, voice, plan)
 
                 # The opportunity's instruction is a spec, not a mood. A review
-                # against the brief catches a guide that lists its steps without
-                # teaching them, and the same pass deepens thin sections.
+                # against the commission catches a piece that touches its
+                # subject without delivering what it was assigned.
                 review_gaps: list[str] = []
                 if post.brief.format == "article" and (
                     post.brief.requirements.action or post.brief.business.audience
@@ -201,6 +234,7 @@ class Orchestrator:
                         voice=voice,
                         locale=locale,
                         artifact=artifact,
+                        plan=plan,
                     )
                     for link in post.brief.requirements.must_link:
                         if link not in artifact.body_markdown:
@@ -230,8 +264,8 @@ class Orchestrator:
                             "summarising it."
                         )
                     issues.extend(
-                        f"Section « {heading} » has {words} words: deepen it with the "
-                        "gesture, the tool, how to check the result and the mistake to avoid."
+                        f"Section « {heading} » has {words} words: develop it rather than "
+                        "announcing it."
                         for heading, words in thin[:12]
                     )
                     artifact = self.writer.write(
@@ -240,6 +274,7 @@ class Orchestrator:
                         locale=locale,
                         sources=artifact.sources,
                         coverage=coverage,
+                        plan=plan,
                         previous=artifact,
                         issues=issues,
                         refresh_quotes=True,
@@ -247,7 +282,7 @@ class Orchestrator:
                     artifact.post_id = post.id
                     artifact.id = f"art_{post.id}_{locale}"
                     artifact.revision += 1
-                    artifact = self._verify_loop(post, artifact, voice)
+                    artifact = self._verify_loop(post, artifact, voice, plan)
                     self._event(
                         post,
                         "artifact.depth",
@@ -303,6 +338,41 @@ class Orchestrator:
                         f"{locale} draft is {artifact.word_count()} words, below the "
                         f"{post.brief.policy.min_words} requested"
                     )
+
+                # The editor-in-chief. Every mechanical check has passed by now:
+                # the quotes are verbatim, the shape conforms, the length is met.
+                # This is the only stage that can say no to a competent article
+                # that is not worth publishing, and without it such an article
+                # always ran. Only an article faces this: a requested metadata or
+                # page change has no publication judgement to make.
+                verdict = Verdict()
+                if post.brief.format == "article":
+                    verdict = self.writer.verdict(
+                        brief=post.brief,
+                        voice=voice,
+                        locale=locale,
+                        artifact=artifact,
+                        plan=plan,
+                    )
+                self._event(
+                    post,
+                    "artifact.verdict",
+                    locale=locale,
+                    decision=verdict.decision,
+                    reason=verdict.reason,
+                    rationale=verdict.rationale[:300],
+                )
+                if verdict.refused:
+                    # The draft is retained before it is refused, so the owner and
+                    # the operator can read what was declined rather than only
+                    # being told that something was.
+                    artifact.status = "held"
+                    artifact.editorial["refusal"] = verdict.model_dump()
+                    artifact.editorial["finished_at"] = utcnow().isoformat()
+                    self.store.put_artifact(artifact)
+                    post.artifacts[locale] = artifact
+                    raise Refused(verdict, stage=f"verdict/{locale}")
+
                 artifact.slug = self._unique_slug(post, artifact)
                 artifact.content_hash = artifact.fingerprint()
                 artifact.status = "verified"
@@ -332,6 +402,8 @@ class Orchestrator:
                 self._move(post, PostState.READY)
             return self.store.get_post(post.id) or post
 
+        except Refused as exc:
+            return self._hold(post, str(exc), refusal=exc.verdict, stage=exc.stage)
         except Hold as exc:
             return self._hold(post, str(exc))
         except WriterHold as exc:
@@ -341,7 +413,40 @@ class Orchestrator:
         except Exception as exc:  # noqa: BLE001 - one bad post must not stop the worker
             return self._fail(post, f"{type(exc).__name__}: {exc}")
 
-    def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice) -> Artifact:
+    def _commission(self, post: Post, voice: Voice) -> Plan | None:
+        """Ask the assignment editor before any research is bought.
+
+        Cheap refusal is the whole point of doing this first: a subject this
+        site has no standing to publish is declined in one call, instead of
+        after a research pass and a draft that then has to be thrown away.
+
+        Only an article is commissioned. A metadata rewrite or an edit to an
+        existing page is not a piece that runs or does not run: the owner asked
+        for it, and there is no publication judgement to make about whether it
+        should exist.
+        """
+        if post.brief.format != "article":
+            return None
+        plan: Plan | None = None
+        for locale in post.brief.locales[:1]:
+            plan, verdict = self.writer.commission(
+                brief=post.brief, voice=voice, locale=locale
+            )
+            self._event(
+                post,
+                "commission.decided",
+                locale=locale,
+                decision=verdict.decision,
+                reason=verdict.reason,
+                rationale=verdict.rationale[:300],
+                shape=plan.shape if plan is not None else "",
+                thesis=(plan.thesis if plan is not None else "")[:300],
+            )
+            if verdict.refused or plan is None:
+                raise Refused(verdict, stage=f"commission/{locale}")
+        return plan
+
+    def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice, plan: Plan | None = None) -> Artifact:
         rounds = max(0, post.brief.policy.fact_check_rounds)
         issues = verifier.verify(artifact)
         self._event(
@@ -361,6 +466,7 @@ class Orchestrator:
                 locale=artifact.locale,
                 sources=artifact.sources,
                 coverage=artifact.coverage,
+                plan=plan,
                 previous=artifact,
                 issues=issues,
             )
@@ -398,12 +504,24 @@ class Orchestrator:
                 )
         return artifact
 
-    def _hold(self, post: Post, reason: str) -> Post:
+    def _hold(
+        self,
+        post: Post,
+        reason: str,
+        *,
+        refusal: Verdict | None = None,
+        stage: str = "",
+    ) -> Post:
         post.error = reason[:2000]
+        if refusal is not None:
+            # The typed reason travels in the post, not just in its prose, so the
+            # caller can tell a standing problem from a research gap. The prose
+            # stays as the human-readable summary.
+            post.refusal = {**refusal.model_dump(), "stage": stage}
         self._move(post, PostState.HELD)
         post.error = reason[:2000]
         self.store.update_post(post)
-        self._event(post, "held", reason=reason[:2000])
+        self._event(post, "held", reason=reason[:2000], refusal=post.refusal or {})
         return post
 
     def _fail(self, post: Post, reason: str) -> Post:

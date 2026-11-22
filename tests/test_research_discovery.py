@@ -12,6 +12,7 @@ import pytest
 from editorial.models import PostState
 from editorial.providers import research, verify
 from editorial.providers.research import DeepSeekDiscovery, ResearchError
+from editorial.providers.writer import FakeWriter
 
 from .conftest import make_brief, new_post
 
@@ -229,17 +230,13 @@ def test_the_researcher_cites_before_it_merely_saw():
 def test_a_quote_the_page_did_not_contain_is_refused(store, orchestrator):
     """The fetched text is the floor: a fluent sentence is not evidence."""
 
-    class SummarisingWriter:
+    class SummarisingWriter(FakeWriter):
         name = "summarising"
-
-        def review(self, **kwargs):
-            return []
 
         def write(self, *, brief, sources, coverage, locale, **kwargs):
             from editorial.models import Claim
-            from editorial.providers.writer import FakeWriter
 
-            artifact = FakeWriter().write(
+            artifact = super().write(
                 brief=brief,
                 voice=None,
                 locale=locale,
@@ -268,17 +265,13 @@ def test_a_quote_the_page_did_not_contain_is_refused(store, orchestrator):
 
 
 def test_the_verifier_accepts_a_quote_the_fetched_page_contained(store, orchestrator):
-    class QuotingWriter:
+    class QuotingWriter(FakeWriter):
         name = "quoting"
-
-        def review(self, **kwargs):
-            return []
 
         def write(self, *, brief, sources, coverage, locale, **kwargs):
             from editorial.models import Claim
-            from editorial.providers.writer import FakeWriter
 
-            artifact = FakeWriter().write(
+            artifact = super().write(
                 brief=brief,
                 voice=None,
                 locale=locale,

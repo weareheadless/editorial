@@ -84,6 +84,15 @@ def _iso(value: datetime | None = None) -> str:
     return (value or utcnow()).isoformat()
 
 
+# Columns added after the first release. SQLite has no ADD COLUMN IF NOT EXISTS,
+# and the schema block above runs on every start, so these are applied by
+# inspecting the live table first. A refusal must survive a restart: it is the
+# only record of why a piece was declined, and it is what the caller acts on.
+COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("posts", "refusal", "TEXT NOT NULL DEFAULT '{}'"),
+)
+
+
 class Store:
     def __init__(self, path: str | Path):
         self.path = str(path)
@@ -94,6 +103,15 @@ class Store:
         with self._lock, self._conn:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
+            for table, column, declaration in COLUMNS:
+                present = {
+                    str(row["name"])
+                    for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                if column not in present:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+                    )
 
     # -- posts -----------------------------------------------------------
     def create_post(self, post: Post, idempotency_key: str = "") -> Post:
@@ -149,6 +167,7 @@ class Store:
             state=PostState(row["state"]),
             brief=Brief.model_validate_json(row["brief"]),
             error=row["error"],
+            refusal=json.loads(row["refusal"] or "{}"),
             approval=json.loads(row["approval"] or "{}"),
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
@@ -161,11 +180,12 @@ class Store:
     def update_post(self, post: Post) -> None:
         with self._lock, self._conn:
             self._conn.execute(
-                "UPDATE posts SET state = ?, error = ?, approval = ?, updated_at = ?"
+                "UPDATE posts SET state = ?, error = ?, refusal = ?, approval = ?, updated_at = ?"
                 " WHERE id = ?",
                 (
                     post.state.value,
                     post.error,
+                    json.dumps(post.refusal),
                     json.dumps(post.approval),
                     _iso(),
                     post.id,

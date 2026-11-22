@@ -13,11 +13,11 @@ from pydantic import BaseModel
 from . import state
 from .adapters import AdapterError, AdapterUnavailable, Registry
 from .config import Settings, Token
-from .models import Brief, Post, PostState
+from .models import SHAPES, Brief, Post, PostState
 from .orchestrator import Orchestrator
 from .providers import candidates as candidate_feed
 from .providers.research import build_discovery
-from .providers.writer import build_writer
+from .providers.writer import REFUSAL_REASONS, build_writer
 from .store import Store
 from .worker import Worker
 
@@ -137,8 +137,14 @@ def create_app(
             "writers": [settings.writer],
             "voices": voices or ["default"],
             "formats": ["article", "page_update", "metadata"],
+            "shapes": list(SHAPES),
             "approval": ["none", "auto", "owner"],
             "evidence": ["url", "bundle"],
+            "refusal": {
+                "stages": ["commission", "verdict"],
+                "reasons": sorted(REFUSAL_REASONS),
+                "retryable": ["evidence_insufficient"],
+            },
             "research": {
                 "discovery": "deepseek" if settings.deepseek_api_key else "none",
                 "reader": "page text only; quotes verified literally",

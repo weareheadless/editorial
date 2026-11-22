@@ -74,11 +74,21 @@ class Topic(BaseModel):
 
 
 class Business(BaseModel):
-    """What CrawlSEO already knows about this site.
+    """What the caller knows about this site, and where the voice came from.
 
     The writer must not be told the business exists; it must use this to write
     for the right reader, in the right subject area. All fields are optional so
     a new tenant can start without a profile.
+
+    ``identity`` and ``voice_sample`` are the voice itself, not a description of
+    it. A generic house style applied to every tenant produced an article that
+    read like a trade journal about a local studio, so the writer is given the
+    site's own words instead of adjectives about them.
+
+    ``voice_basis`` says which source produced the voice, because silence is not
+    evidence: ``customer_context`` and ``site_copy`` are recorded facts, and
+    ``none`` is the writer being told it has no house style to imitate. A writer
+    that cannot tell those apart invents a personality and calls it consistency.
     """
 
     name: str = ""
@@ -88,6 +98,9 @@ class Business(BaseModel):
     services: list[str] = Field(default_factory=list)
     location: str = ""
     locale: str = ""
+    identity: str = ""
+    voice_sample: str = ""
+    voice_basis: Literal["customer_context", "site_copy", "none"] = "none"
 
 
 class Requirements(BaseModel):
@@ -96,6 +109,62 @@ class Requirements(BaseModel):
     action: str = ""
     why_now: str = ""
     must_link: list[str] = Field(default_factory=list)
+
+
+# How a piece is built. The writer used to be told one shape for every article,
+# which is why a local studio's piece came back as eleven identical "Step N"
+# sections. Shape is a commissioning decision about this subject, not a format
+# the caller declares once and every tenant inherits.
+SHAPES = ("how_to", "explainer", "list", "piece")
+
+
+class Plan(BaseModel):
+    """What the piece is, decided before anyone spends money researching it.
+
+    A commission is the assignment editor's answer to "should we run this, and
+    as what". The thesis is the sentence the reader should be able to repeat
+    afterwards; without one the article is a summary of its sources, which is
+    exactly the failure this stage exists to catch.
+    """
+
+    shape: Literal["how_to", "explainer", "list", "piece"] = "piece"
+    thesis: str = ""
+    reader_value: str = ""
+    sections: list[str] = Field(default_factory=list)
+    why_this_site: str = ""
+
+    @property
+    def usable(self) -> bool:
+        return bool(self.thesis.strip())
+
+
+class Verdict(BaseModel):
+    """The editor-in-chief's decision on a finished draft.
+
+    ``refuse`` is a publication decision, not a failure: a well-written,
+    well-quoted article that says nothing worth reading is the common case this
+    has to catch. Only ``evidence_insufficient`` is worth another research pass;
+    the rest would produce the same judgement for the same money.
+    """
+
+    decision: Literal["accept", "refuse"] = "accept"
+    reason: Literal[
+        "accepted",
+        "out_of_beat",
+        "unsupported_by_business",
+        "no_distinct_value",
+        "no_thesis",
+        "evidence_insufficient",
+    ] = "accepted"
+    rationale: str = ""
+
+    @property
+    def refused(self) -> bool:
+        return self.decision == "refuse"
+
+    @property
+    def retryable(self) -> bool:
+        return self.refused and self.reason == "evidence_insufficient"
 
 
 class EvidenceInput(BaseModel):
@@ -308,6 +377,9 @@ class Post(BaseModel):
     artifacts: dict[str, Artifact] = Field(default_factory=dict)
     receipts: list[Receipt] = Field(default_factory=list)
     error: str = ""
+    # A typed refusal: which stage declined the piece and why. Empty unless the
+    # post was held by an editorial decision rather than an outage.
+    refusal: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     approval: dict[str, Any] = Field(default_factory=dict)
@@ -323,6 +395,7 @@ class Post(BaseModel):
             "title": (next(iter(self.artifacts.values())).title if self.artifacts else ""),
             "locales": list(self.artifacts),
             "destination": self.brief.destination.adapter,
+            "refusal": dict(self.refusal),
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
             "error": self.error,
