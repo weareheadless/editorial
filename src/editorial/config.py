@@ -34,6 +34,13 @@ class Token:
     token: str
     tenant: str
     scopes: set[str] = field(default_factory=lambda: {"read", "write"})
+    # Tenants this token may name in a brief. A host connection is scoped to
+    # *which tenants* it may serve, not to extra powers: naming a tenant must
+    # never also hand out publish or approve, which is what `admin` did.
+    tenants: frozenset[str] = frozenset()
+
+    def may_name(self, tenant: str) -> bool:
+        return tenant == self.tenant or "*" in self.tenants or tenant in self.tenants
 
 
 @dataclass
@@ -73,10 +80,14 @@ class Settings:
             for token, value in parsed.items():
                 if not isinstance(value, dict) or not value.get("tenant"):
                     raise ValueError("each EDITORIAL_TOKENS entry needs a tenant")
+                named = value.get("tenants")
+                if named is not None and not isinstance(named, list):
+                    raise ValueError("an EDITORIAL_TOKENS entry's tenants must be a list")
                 tokens[token] = Token(
                     token=token,
                     tenant=str(value["tenant"]),
                     scopes=set(value.get("scopes") or ["read", "write"]),
+                    tenants=frozenset(str(item) for item in named or []),
                 )
         dev_token = os.getenv("EDITORIAL_DEV_TOKEN", "").strip()
         if dev_token:
@@ -85,7 +96,8 @@ class Settings:
                 Token(
                     token=dev_token,
                     tenant=os.getenv("EDITORIAL_DEV_TENANT", "dev"),
-                    scopes={"read", "write", "publish", "approve", "admin"},
+                    scopes={"read", "write", "publish", "approve"},
+                    tenants=frozenset({"*"}),
                 ),
             )
         adapters = {
@@ -131,4 +143,4 @@ class Settings:
         return self.tokens.get(value)
 
     def scope_for(self, token: Token, action: str) -> bool:
-        return "admin" in token.scopes or action in token.scopes
+        return action in token.scopes

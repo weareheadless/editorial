@@ -66,7 +66,7 @@ def _context() -> dict[str, Any]:
 
 def _scope(scope: str) -> None:
     context = _context()
-    if "admin" not in context["scopes"] and scope not in context["scopes"]:
+    if scope not in context["scopes"]:
         raise RuntimeError(f"this MCP server has no {scope!r} scope")
 
 

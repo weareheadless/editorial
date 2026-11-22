@@ -7,7 +7,7 @@ post. No caller reads the database and no adapter decides editorial policy.
 
 | Field | Meaning | Guarantee |
 |---|---|---|
-| `tenant` | Billing and scope owner. One token per tenant. | The service refuses a token scoped to another tenant. |
+| `tenant` | Billing and scope owner. | The service refuses a token scoped to another tenant. A host connection may name tenants it serves (`tenants`), which is a separate grant from publish or approve: naming a tenant never conveys either. |
 | `destination` | `adapter`, `site_id`, `domain`, adapter `config`. | The adapter is chosen before work starts; unavailable adapters fail fast. |
 | `mode` | `brief` or `pick`. | `pick` takes the top candidate for the tenant and records which one. |
 | `format` | `article`, `page_update`, `metadata`. | `page_update` requires an existing target or a close coverage match. |

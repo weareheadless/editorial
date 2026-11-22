@@ -19,7 +19,7 @@ def _settings(tmp_path: Path) -> Settings:
         candidate_file=str(tmp_path / "candidates.json"),
         writer="fake",
         adapters={"filesystem"},
-        tokens={"test-token": Token(token="test-token", tenant="demo", scopes={"admin"})},
+        tokens={"test-token": Token(token="test-token", tenant="demo", scopes={"read", "write", "publish", "approve"})},
     )
     settings.ensure_dirs()
     return settings
@@ -129,3 +129,60 @@ def test_unknown_destination_is_reported_as_unavailable(tmp_path):
         detail = client.get(f"/v1/posts/{post_id}", headers=auth).json()
         assert detail["state"] == "failed"
         assert "not implemented" in detail["error"]
+
+def test_a_host_connection_may_name_tenants_without_gaining_publish(tmp_path):
+    """Naming a tenant is a scope of its own, not a promotion to superuser.
+
+    site-agent holds one connection for every tenant. That used to be modelled
+    as an `admin` token, which also handed it approval and publication — powers
+    it never uses, because the payload write it authorises belongs to the
+    tenant's own release path.
+    """
+    settings = Settings(
+        db_path=str(tmp_path / "api.db"),
+        artifact_dir=str(tmp_path / "artifacts"),
+        voice_dir=str(Path(__file__).resolve().parents[1] / "voices"),
+        candidate_file=str(tmp_path / "candidates.json"),
+        writer="fake",
+        adapters={"filesystem"},
+        tokens={
+            "host-token": Token(
+                token="host-token",
+                tenant="site-agent",
+                scopes={"read", "write"},
+                tenants=frozenset({"*"}),
+            )
+        },
+    )
+    settings.ensure_dirs()
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        auth = {"authorization": "Bearer host-token"}
+        brief = _brief()
+        brief["tenant"] = "some-other-tenant"
+        brief["idempotency_key"] = "api-host-1"
+        created = client.post("/v1/posts", json=brief, headers=auth)
+        assert created.status_code == 202, created.text
+        assert created.json()["post_id"]
+        # It wrote the brief; it cannot approve or publish it.
+        post_id = created.json()["post_id"]
+        assert client.post(
+            f"/v1/posts/{post_id}/approve",
+            json={"approved_by": "someone"},
+            headers=auth,
+        ).status_code == 403
+        assert client.post(f"/v1/posts/{post_id}/publish", headers=auth).status_code == 403
+
+
+def test_a_tenant_token_still_cannot_name_another_tenant(tmp_path):
+    settings = _settings(tmp_path)
+    settings.tokens = {
+        "tenant-token": Token(token="tenant-token", tenant="demo", scopes={"read", "write"})
+    }
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        brief = _brief()
+        brief["tenant"] = "someone-else"
+        brief["idempotency_key"] = "api-cross-1"
+        response = client.post("/v1/posts", json=brief, headers={"authorization": "Bearer tenant-token"})
+        assert response.status_code == 403

@@ -44,7 +44,7 @@ def _authorize(request: Request, authorization: str | None) -> Token:
         if token is not None:
             return token
     if settings.allow_anon:
-        return Token(token="anon", tenant="dev", scopes={"admin"})
+        return Token(token="anon", tenant="dev", scopes={"read", "write", "publish", "approve"}, tenants=frozenset({"*"}))
     raise HTTPException(status_code=401, detail="missing or unknown bearer token")
 
 
@@ -60,11 +60,9 @@ def _require(scope: str):
 
 
 def _tenant(token: Token, requested: str) -> str:
-    if "admin" in token.scopes:
+    if token.may_name(requested):
         return requested
-    if token.tenant != requested:
-        raise HTTPException(status_code=403, detail="token is scoped to another tenant")
-    return requested
+    raise HTTPException(status_code=403, detail="token is scoped to another tenant")
 
 
 def _error(exc: Exception) -> JSONResponse:
