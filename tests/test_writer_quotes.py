@@ -110,3 +110,39 @@ def test_a_draft_that_ignores_its_verified_quotes_is_a_writer_failure_not_a_hold
 
     assert not isinstance(failure.value, WriterHold)
     assert "verified quote" in str(failure.value)
+
+
+def test_a_malformed_completion_is_retried_not_failed(monkeypatch):
+    """A model that answers in prose is one bad completion, not a verdict.
+
+    The retry loop caught connection and parsing errors but not the WriterError
+    raised for "no JSON object", so the most likely upstream fumble escaped
+    every attempt and failed a post that had already been researched.
+    """
+    import httpx
+
+    from editorial.providers.writer import OpenAIWriter, WriterError
+
+    responses = [
+        "I'm sorry, I can't produce that.",  # not JSON
+        '{"title": "ok"}',
+    ]
+
+    class Response:
+        status_code = 200
+        request = httpx.Request("POST", "https://example.test")
+
+        def __init__(self, content: str):
+            self._content = content
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": self._content}}]}
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: Response(responses.pop(0)))
+    writer = OpenAIWriter(base_url="https://example.test", api_key="key", model="model")
+
+    assert writer._call("system", "user") == {"title": "ok"}
+    assert not responses

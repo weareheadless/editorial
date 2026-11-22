@@ -466,7 +466,10 @@ class OpenAIWriter:
         }
         last: Exception | None = None
         # A long rewrite over several sources is where an upstream connection
-        # drops. One drop must not fail a post that has already been researched.
+        # drops, and a model asked for a JSON object sometimes returns prose.
+        # Both are one bad completion, not a judgement about the article, so
+        # they are retried. A malformed response raised outside this loop until
+        # now, which failed a fully researched post on the first fumble.
         for attempt in range(3):
             try:
                 response = httpx.post(
@@ -485,10 +488,12 @@ class OpenAIWriter:
                 data = response.json()
                 content = data["choices"][0]["message"]["content"]
                 return _json_object(str(content))
-            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            except (httpx.HTTPError, WriterError, ValueError, KeyError, IndexError, TypeError) as exc:
                 last = exc
                 if attempt < 2:
                     time.sleep(2 * (attempt + 1))
+        if isinstance(last, WriterError):
+            raise last
         if isinstance(last, (KeyError, IndexError, TypeError)):
             raise WriterError("writer response has no message content") from last
         if isinstance(last, ValueError):
