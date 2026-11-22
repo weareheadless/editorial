@@ -114,6 +114,16 @@ class Policy(BaseModel):
     max_cost_usd: float = 0.75
     deadline_seconds: int = 900
 
+    def total_deadline_seconds(self, locales: int) -> int:
+        """How long this post may run, in one place for every caller.
+
+        The work is per locale: each one is extracted, drafted, verified and
+        reviewed on its own. A flat wall clock that fits one edition holds a
+        two-edition post for half its work, so the deadline is declared per
+        locale and multiplied here rather than guessed at each call site.
+        """
+        return max(1, int(self.deadline_seconds)) * max(1, int(locales))
+
 
 class Destination(BaseModel):
     adapter: str = "filesystem"

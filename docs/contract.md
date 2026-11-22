@@ -15,10 +15,10 @@ post. No caller reads the database and no adapter decides editorial policy.
 | `topic` | `question`, `angle`, `primary_keyword`, `cluster`, `notes`. | The question or keyword is mandatory in `brief` mode. |
 | `business` | `name`, `domain`, `audience`, `topics`, `services`, `location`, `locale`. | What the caller already knows about the site. The writer uses it to write for the right reader; empty fields are simply unknown. |
 | `requirements` | `action`, `why_now`, `must_link[]`. | The caller's instruction is a spec: every named step and element must appear, and `must_link` paths must be linked. The draft is reviewed against it before it can ship. |
-| `evidence` | `source_urls`, `bundle_path`, `min_sources`. | A post cannot be drafted from fewer readable sources than `min_sources`. |
+| `evidence` | `source_urls`, `bundle_path`, `min_sources`. | A post cannot be drafted from fewer readable sources than `min_sources`. When both are empty the brief names only a topic, and the service researches it: deep search finds the pages that know the subject, Fetch returns their own text, and quotes are verified against that text. A host without a research credential fails the post rather than drafting from nothing. |
 | `voice` | Name of a JSON profile in `voices/`. | Voice is data; the same tenant can have several. The profile's `identity` is who is speaking: the article is written as the site, first person, never about it in the third person. |
 | `target` | `mode` (`new`/`update`/`auto`), `url`, `external_id`. | `update` requires identity; the artifact keeps the URL. |
-| `policy` | approval, publish, length, fact-check rounds, hold/strip, budget, deadline. | Every value is applied, not advisory. |
+| `policy` | approval, publish, length, fact-check rounds, hold/strip, budget, deadline. | Every value is applied, not advisory. `deadline_seconds` is per locale: a post in two languages gets two of them, because each edition is extracted, drafted, verified and reviewed on its own. |
 | `idempotency_key` | Caller-generated. | The same key returns the same post, even under a race. |
 | `callback_url` | Optional. | Fired after publish; failure is recorded, never retried into a duplicate publish. |
 

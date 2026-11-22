@@ -46,6 +46,9 @@ class Settings:
     candidate_file: str = "var/candidates.json"
     writer: str = "fake"
     research: str = "auto"
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-flash"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-v4-flash"
@@ -104,6 +107,9 @@ class Settings:
             candidate_file=os.getenv("EDITORIAL_CANDIDATES", "var/candidates.json"),
             writer=os.getenv("EDITORIAL_WRITER", "fake"),
             research=os.getenv("EDITORIAL_RESEARCH", "auto"),
+            deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", "").strip(),
+            deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+            deepseek_model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
             llm_base_url=os.getenv("EDITORIAL_LLM_BASE_URL", "https://api.openai.com/v1"),
             llm_api_key=os.getenv("EDITORIAL_LLM_API_KEY", ""),
             llm_model=os.getenv("EDITORIAL_LLM_MODEL", "deepseek-v4-flash"),

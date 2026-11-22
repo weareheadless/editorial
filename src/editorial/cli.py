@@ -23,6 +23,7 @@ def _settings() -> Settings:
 def _orchestrator(settings: Settings) -> tuple[Store, Orchestrator]:
     from .adapters import Registry
     from .providers import candidates as candidate_feed
+    from .providers.research import build_discovery
     from .providers.writer import build_writer
 
     store = Store(settings.db_path)
@@ -37,6 +38,7 @@ def _orchestrator(settings: Settings) -> tuple[Store, Orchestrator]:
         writer=build_writer(settings),
         adapters=registry,
         candidate_source=candidate_feed.build_candidate_source(settings),
+        discovery=build_discovery(settings),
     )
     return store, orchestrator
 

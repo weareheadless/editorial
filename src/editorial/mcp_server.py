@@ -18,6 +18,7 @@ from .config import Settings
 from .models import Brief, Post, PostState
 from .orchestrator import Orchestrator
 from .providers import candidates as candidate_feed
+from .providers.research import build_discovery
 from .providers.writer import build_writer
 from .store import Store
 
@@ -43,6 +44,7 @@ def _context() -> dict[str, Any]:
         writer=build_writer(settings),
         adapters=registry,
         candidate_source=candidate_feed.build_candidate_source(settings),
+        discovery=build_discovery(settings),
     )
     _ready.update(
         {

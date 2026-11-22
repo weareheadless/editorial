@@ -89,6 +89,29 @@ against that index and becomes `update_existing` above a threshold.
 override with `target.mode = update`, but they cannot silently create a second
 URL for the same question.
 
+## 009 — Research that nobody has done is discovery, not a second demand check
+
+**Context.** A caller can name the pages it already trusts: CrawlSEO sends the
+site's own crawled URLs, and that is the right evidence for an article that
+explains the site's own craft. An owner asking for news or trend coverage has no
+such pages. Nobody in the system had read the subject, and a keyword overview
+cannot supply a single quotable sentence about what a named artist actually wore.
+
+**Decision.** `providers/research.py` has two jobs and picks one from the brief.
+Named URLs or a bundle are read directly. A brief that names only a topic is
+researched through `DeepSeekDiscovery`: deep search (`deepseek_web_search` with
+thinking enabled) searches, opens pages and finds text across roughly twenty
+steps and returns the pages it read; each page is then fetched through the
+Fetch API and its own text stored as the source.
+
+**Consequence.** The researcher is asked for pages, never for prose, and its
+answer is never evidence. `verify.py` still checks every quote literally against
+the fetched text, so the invariant in 003 survives: no model grades its own
+facts. Fetch is used instead of editorial's own reader because several
+publishers (Grazia, Byrdie, WWD) answer a plain crawler with 403 and the Fetch
+API returns them as Markdown. One host credential covers every tenant; a tenant
+is never given a research key.
+
 ## Deliberately deferred
 
 - Image generation and alt text (artifact has `assets`, unused).
@@ -96,4 +119,4 @@ URL for the same question.
 - Translation as its own pass (locales are written independently from the same
   evidence; a translator provider is a writer swap).
 - Payload, Wix Blog, Worker/D1 and Lemmy adapters.
-- CrawlSEO as a candidate or evidence provider.
+- CrawlSEO as a candidate provider.

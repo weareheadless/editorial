@@ -11,6 +11,10 @@ from typing import Any
 
 from .models import Artifact, Brief, Post, PostState, Receipt, utcnow
 
+# How much longer than the brief's own deadline a claimed job stays leased. It
+# covers the request in flight and the final write; it is not a deadline itself.
+LEASE_MARGIN_SECONDS = 300
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS posts (
     id TEXT PRIMARY KEY,
@@ -278,16 +282,39 @@ class Store:
             )
 
     def claim_job(self, lease_seconds: int) -> dict[str, Any] | None:
+        """Claim one due job, with a lease that outlives the work it authorises.
+
+        The lease exists for one purpose: a process that died mid-run leaves a
+        job `running`, and the next process must be able to take it back. It is
+        not a second deadline. A fixed lease shorter than the brief's own
+        deadline would hand a live post to a second worker while the first was
+        still writing it — two articles, two bills, two writes to one document.
+        So the lease is derived from the post's own deadline, the same number the
+        orchestrator enforces, plus one margin for the request in flight.
+        """
         now = utcnow()
-        lease = _iso(now + timedelta(seconds=lease_seconds))
         with self._lock, self._conn:
             row = self._conn.execute(
-                "SELECT * FROM jobs WHERE state = 'queued' AND available_at <= ?"
-                " ORDER BY available_at LIMIT 1",
+                "SELECT jobs.*, posts.brief AS brief FROM jobs"
+                " JOIN posts ON posts.id = jobs.post_id"
+                " WHERE jobs.state = 'queued' AND jobs.available_at <= ?"
+                " ORDER BY jobs.available_at LIMIT 1",
                 (_iso(now),),
             ).fetchone()
             if not row:
                 return None
+            seconds = max(1, int(lease_seconds))
+            try:
+                brief = json.loads(row["brief"] or "{}")
+                policy = brief.get("policy") or {}
+                declared = int(policy.get("deadline_seconds") or 0) * max(
+                    1, len(brief.get("locales") or ["en"])
+                )
+            except (ValueError, TypeError):
+                declared = 0
+            if declared > 0:
+                seconds = declared + LEASE_MARGIN_SECONDS
+            lease = _iso(now + timedelta(seconds=seconds))
             self._conn.execute(
                 "UPDATE jobs SET state = 'running', lease_until = ?, attempts = attempts + 1"
                 " WHERE id = ?",

@@ -40,15 +40,22 @@ curl -s localhost:8790/v1/capabilities -H 'authorization: Bearer dev-token'
 ## What is real, what is not
 
 Implemented: the contract, the state machine, durable jobs with leases and
-retries, evidence fetching and bundle ingest, coverage decisions, claim
-verification with literal citations, correction rounds, hold/strip policy,
-content hashing, approval, publish receipts, filesystem and webhook adapters,
-HTTP + MCP surfaces, candidate feed.
+retries, evidence fetching and bundle ingest, topic research (DeepSeek deep
+search for the pages that know a subject, then Fetch for their own text),
+coverage decisions, claim verification with literal citations, correction
+rounds, hold/strip policy, content hashing, approval, publish receipts,
+filesystem and webhook adapters, HTTP + MCP surfaces, candidate feed.
 
 Deliberately not implemented yet: Payload, Wix Blog, Worker/D1 and Lemmy
 adapters (listed as unavailable in `/v1/capabilities`), generated images, cost
 accounting per model call, and a CrawlSEO candidate source. Those are adapters
 and providers, not changes to the contract.
+
+Research picks one of two lanes from the brief. Pages the caller names — a site's
+own crawled URLs, in CrawlSEO's case — are read directly. A brief that names only
+a topic is researched: deep search finds the pages, Fetch returns their text, and
+the verifier still checks every quote against that text. The researcher is never
+asked to write, and its answer is never evidence.
 
 Images are not generated: the writer picks a cover and inline Unsplash photos,
 stores them in `assets` with alt text and credit, and marks their placement in

@@ -5,7 +5,7 @@ caller (crawlseo / site-agent / schedule / agent via MCP)
         │  POST /v1/posts   (brief, idempotency key)
         ▼
    posts + jobs  ──  worker (lease, retry)  ──  orchestrator
-                                                ├─ research   (URLs, bundle)
+                                                ├─ research   (URLs, bundle, or deep search)
                                                 ├─ plan       (coverage)
                                                 ├─ write      (voice profile)
                                                 ├─ verify     (literal claims)
@@ -30,7 +30,7 @@ caller (crawlseo / site-agent / schedule / agent via MCP)
 | `worker.py` | Claims jobs, runs them in a thread, retries failures with backoff. |
 | `api.py` | HTTP surface and token scopes. |
 | `mcp_server.py` | The same operations as MCP tools for agents. |
-| `providers/research.py` | Fetch public pages or read an evidence bundle; refuse private hosts. |
+| `providers/research.py` | Read the pages a caller names, or research a topic (DeepSeek deep search + Fetch); refuse private hosts. |
 | `providers/plan.py` | New vs update vs no-publish. |
 | `providers/writer.py` | OpenAI-compatible writer plus a deterministic fake. |
 | `providers/verify.py` | Literal claim checking, correction support, strip policy. |

@@ -18,6 +18,7 @@ from .providers import images as image_provider
 from .providers import research as research_provider
 from .providers import verify as verifier
 from .providers.plan import decide
+from .providers.research import DeepSeekDiscovery
 from .providers.voice import Voice, load_voice
 from .providers.writer import (
     Writer,
@@ -46,6 +47,7 @@ class Orchestrator:
         writer: Writer,
         adapters: Registry,
         candidate_source: candidate_feed.CandidateSource | None = None,
+        discovery: DeepSeekDiscovery | None = None,
         on_event: Callable[[str, str, dict[str, Any]], None] | None = None,
     ):
         self.store = store
@@ -53,6 +55,7 @@ class Orchestrator:
         self.writer = writer
         self.adapters = adapters
         self.candidate_source = candidate_source or candidate_feed.NoCandidates()
+        self.discovery = discovery
         self.on_event = on_event
 
     # -- helpers ---------------------------------------------------------
@@ -121,12 +124,13 @@ class Orchestrator:
         if post.state.terminal:
             return post
         started = time.monotonic()
-        deadline = started + post.brief.policy.deadline_seconds
+        budget = post.brief.policy.total_deadline_seconds(len(post.brief.locales))
+        deadline = started + budget
 
         def guard() -> None:
             if time.monotonic() > deadline:
                 raise Timeout(
-                    f"the editorial deadline of {post.brief.policy.deadline_seconds}s was exceeded"
+                    f"the editorial deadline of {budget}s was exceeded"
                 )
 
         try:
@@ -134,7 +138,7 @@ class Orchestrator:
             if post.brief.mode == "pick":
                 post.brief.topic = self._pick(post)
             guard()
-            sources, errors = research_provider.gather(post.brief)
+            sources, errors = research_provider.gather(post.brief, discovery=self.discovery)
             self._event(
                 post,
                 "research.done",

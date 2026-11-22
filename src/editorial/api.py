@@ -16,6 +16,7 @@ from .config import Settings, Token
 from .models import Brief, Post, PostState
 from .orchestrator import Orchestrator
 from .providers import candidates as candidate_feed
+from .providers.research import build_discovery
 from .providers.writer import build_writer
 from .store import Store
 from .worker import Worker
@@ -98,6 +99,7 @@ def create_app(
         writer=build_writer(settings),
         adapters=registry,
         candidate_source=candidate_feed.build_candidate_source(settings),
+        discovery=build_discovery(settings),
     )
     worker = Worker(store=store, settings=settings, orchestrator=orchestrator)
 
@@ -139,6 +141,10 @@ def create_app(
             "formats": ["article", "page_update", "metadata"],
             "approval": ["none", "auto", "owner"],
             "evidence": ["url", "bundle"],
+            "research": {
+                "discovery": "deepseek" if settings.deepseek_api_key else "none",
+                "reader": "page text only; quotes verified literally",
+            },
             "candidates": ["file"],
         }
 
