@@ -365,7 +365,15 @@ def _artifact_from_payload(
                 )
             )
     if not claims:
-        raise WriterHold("the draft cites no verified quote, so it has no evidence")
+        # The quotes were verified before the draft was written, so the evidence
+        # exists. What failed is the draft's own citation of it — a writer
+        # defect, not an editorial judgement about the subject. Reporting this
+        # as a hold told the owner the evidence was insufficient and made a
+        # transient writer failure look like a decision about the piece.
+        raise WriterError(
+            "the draft cited none of the "
+            f"{len(quotes)} verified quote(s) it was given, so it has no evidence"
+        )
     image_queries: dict[str, str] = {}
     for row in data.get("image_queries") or []:
         if not isinstance(row, dict):

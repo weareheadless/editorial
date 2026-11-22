@@ -73,3 +73,40 @@ def test_only_the_callers_internal_paths_survive():
     assert "notre atelier" in cleaned
     assert "(/devis)" in cleaned
     assert "(https://example.org/crin)" in cleaned
+
+
+def test_a_draft_that_ignores_its_verified_quotes_is_a_writer_failure_not_a_hold():
+    """Insufficient evidence and a careless draft are different outcomes.
+
+    The evidence was already extracted and verified before the writer ran. A
+    draft that cites none of it is a writer defect worth retrying; calling it a
+    hold told the owner the subject could not be supported, which was untrue.
+    """
+    import pytest
+
+    from editorial.models import Brief, Coverage, Source
+    from editorial.providers.writer import WriterError, WriterHold, _artifact_from_payload
+
+    source = Source(id="src_1", url="https://example.test/a", text="A long enough sentence to quote.")
+    quote = type("Q", (), {"quote": "A long enough sentence to quote.", "source_id": "src_1"})()
+    brief = Brief.model_validate(
+        {"tenant": "demo", "mode": "brief", "topic": {"question": "What changed in Tulum?"}}
+    )
+
+    with pytest.raises(WriterError) as failure:
+        _artifact_from_payload(
+            {
+                "title": "A usable title",
+                "body_markdown": "x" * 200,
+                "claims": [],
+            },
+            brief=brief,
+            locale="en",
+            sources=[source],
+            coverage=Coverage(),
+            quotes=[quote],
+            model="test",
+        )
+
+    assert not isinstance(failure.value, WriterHold)
+    assert "verified quote" in str(failure.value)
