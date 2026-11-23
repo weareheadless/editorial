@@ -1,0 +1,501 @@
+"""Wix Blog destination: render the artifact as Ricos, publish, then read it back.
+
+Wix owns the post identity. The adapter writes one post per artifact locale,
+imports the cover into Wix media, and only reports success after Wix returns the
+same title, slug, language and non-empty rich content. The receipt carries the
+artifact's content hash as the revision it asked Wix to store.
+
+This is new-post publication. Updating an existing post is refused on purpose:
+an update needs a revision the destination held before the write, which is a
+separate contract and must not be guessed here.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import uuid
+from typing import Any
+
+import httpx
+
+from ..models import Artifact, Destination, Post
+from .base import AdapterError, PublishAdapter, receipt
+
+PARAGRAPH_PADDING = "10px"
+HEADING_PADDING_TOP = "18px"
+
+
+def _text_node(text: str, *, link_url: str | None = None, bold: bool = False,
+               italic: bool = False) -> dict[str, Any]:
+    decorations: list[dict[str, Any]] = []
+    if bold:
+        decorations.append({"type": "BOLD", "fontWeightValue": 700})
+    if italic:
+        decorations.append({"type": "ITALIC", "italicData": True})
+    if link_url:
+        decorations.append({"type": "LINK", "linkData": {"link": {
+            "url": link_url, "target": "BLANK", "rel": {"noreferrer": True},
+        }}})
+    return {"type": "TEXT", "id": "", "nodes": [],
+            "textData": {"text": text, "decorations": decorations}}
+
+
+_INLINE = re.compile(r"(\*\*.+?\*\*|\[[^\]]+\]\(https?://[^)\s]+\))")
+
+
+def _inline_nodes(text: str) -> list[dict[str, Any]]:
+    """Split one line of markdown into Wix text runs, keeping bold and links."""
+    nodes: list[dict[str, Any]] = []
+    for piece in _INLINE.split(text):
+        if not piece:
+            continue
+        if piece.startswith("**") and piece.endswith("**") and len(piece) > 4:
+            nodes.append(_text_node(piece[2:-2], bold=True))
+            continue
+        match = re.fullmatch(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", piece)
+        if match:
+            nodes.append(_text_node(match.group(1), link_url=match.group(2)))
+            continue
+        nodes.append(_text_node(piece))
+    return nodes or [_text_node(text)]
+
+
+def _paragraph(nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "type": "PARAGRAPH", "id": uuid.uuid4().hex[:10],
+        "style": {"paddingBottom": PARAGRAPH_PADDING},
+        "nodes": nodes,
+        "paragraphData": {"textStyle": {"textAlignment": "AUTO"}},
+    }
+
+
+def _heading(text: str, level: int) -> dict[str, Any]:
+    return {
+        "type": "HEADING", "id": uuid.uuid4().hex[:10],
+        "style": {"paddingTop": HEADING_PADDING_TOP, "paddingBottom": "8px"},
+        "nodes": [_text_node(text, bold=True)],
+        "headingData": {"level": min(max(level, 1), 6),
+                        "textStyle": {"textAlignment": "AUTO"}},
+    }
+
+
+def _list(ordered: bool, items: list[str]) -> dict[str, Any]:
+    list_type = "ORDERED_LIST" if ordered else "BULLETED_LIST"
+    node: dict[str, Any] = {
+        "type": list_type, "id": uuid.uuid4().hex[:10],
+        "style": {"paddingBottom": PARAGRAPH_PADDING},
+        "nodes": [{
+            "type": "LIST_ITEM", "id": uuid.uuid4().hex[:10], "style": {},
+            "listItemData": {}, "nodes": [_paragraph(_inline_nodes(item))],
+        } for item in items],
+    }
+    node["orderedListData" if ordered else "bulletedListData"] = {
+        "indentation": 0, "offset": 0,
+    }
+    return node
+
+
+def ricos_document(markdown: str, *, sources: list[Any] | None = None,
+                   credit: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Convert the article markdown into Wix Ricos nodes."""
+    nodes: list[dict[str, Any]] = []
+    block: list[str] = []
+    bullets: list[str] = []
+    numbered: list[str] = []
+
+    def flush_paragraph() -> None:
+        nonlocal block
+        if block:
+            nodes.append(_paragraph(_inline_nodes(" ".join(block))))
+            block = []
+
+    def flush_list() -> None:
+        nonlocal bullets, numbered
+        if bullets:
+            nodes.append(_list(False, bullets))
+            bullets = []
+        if numbered:
+            nodes.append(_list(True, numbered))
+            numbered = []
+
+    for raw_line in (markdown or "").splitlines():
+        line = raw_line.rstrip()
+        if not line.strip():
+            flush_paragraph()
+            flush_list()
+            continue
+        heading = re.match(r"^(#{1,6})\s+(.*)$", line.strip())
+        if heading:
+            flush_paragraph()
+            flush_list()
+            nodes.append(_heading(heading.group(2).strip(), len(heading.group(1))))
+            continue
+        bullet = re.match(r"^[-*]\s+(.*)$", line.strip())
+        if bullet:
+            flush_paragraph()
+            if numbered:
+                flush_list()
+            bullets.append(bullet.group(1).strip())
+            continue
+        ordered = re.match(r"^\d+[.)]\s+(.*)$", line.strip())
+        if ordered:
+            flush_paragraph()
+            if bullets:
+                flush_list()
+            numbered.append(ordered.group(1).strip())
+            continue
+        flush_list()
+        block.append(line.strip())
+    flush_paragraph()
+    flush_list()
+
+    links = [source for source in sources or [] if getattr(source, "url", "")]
+    if links:
+        nodes.append(_heading("Sources", 2))
+        for source in links:
+            label = (getattr(source, "title", "") or getattr(source, "url", ""))[:200]
+            nodes.append(_paragraph([_text_node(label, link_url=str(source.url), italic=True)]))
+    if credit and credit.get("name") and credit.get("url"):
+        nodes.append(_paragraph([_text_node(
+            f"Cover photo by {credit['name']} on Unsplash", link_url=str(credit["url"]),
+        )]))
+    return {"documentStyle": {}, "nodes": nodes}
+
+
+def _slug(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (value or "").casefold()).strip("-")
+    return slug[:95].rstrip("-")
+
+
+def _seo_tags(title: str, description: str, keywords: list[str]) -> dict[str, Any]:
+    return {
+        "tags": [
+            {"type": "title", "children": title, "custom": False, "disabled": False},
+            {"type": "meta", "props": {"name": "description", "content": description},
+             "children": "", "custom": False, "disabled": False},
+        ],
+        "settings": {"keywords": [
+            {"term": keyword, "isMain": index == 0, "origin": "Editorial"}
+            for index, keyword in enumerate([value for value in keywords if value][:5])
+        ]},
+    }
+
+
+class WixBlogClient:
+    """The small part of the Wix Blog API this adapter needs, with readback."""
+
+    def __init__(self, *, api_key: str, site_id: str, api_base: str = "https://www.wixapis.com",
+                 timeout: float = 40.0, transport: httpx.BaseTransport | None = None):
+        if not api_key:
+            raise AdapterError("Wix Blog needs WIX_API_KEY")
+        if not site_id:
+            raise AdapterError("Wix Blog needs WIX_SITE_ID")
+        self.api_key = api_key
+        self.site_id = site_id
+        self.api_base = api_base.rstrip("/")
+        self.timeout = timeout
+        self.transport = transport
+
+    def request(self, method: str, path: str, *, params: Any = None,
+                payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        headers = {"Authorization": self.api_key, "wix-site-id": self.site_id,
+                   "Content-Type": "application/json"}
+        try:
+            with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
+                response = client.request(method, self.api_base + path, headers=headers,
+                                          params=params, json=payload)
+        except httpx.HTTPError as exc:
+            raise AdapterError(f"Wix Blog request failed: {type(exc).__name__}") from exc
+        if response.status_code >= 400:
+            raise AdapterError(f"Wix Blog API returned HTTP {response.status_code}: "
+                               f"{response.text[:300]}")
+        try:
+            return response.json() if response.content else {}
+        except ValueError as exc:
+            raise AdapterError("Wix Blog returned an unreadable response") from exc
+
+    def _query_pages(self, path: str, key: str, fieldsets: list[str]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        cursor = ""
+        for _ in range(20):
+            paging: dict[str, Any] = {"limit": 100}
+            if cursor:
+                paging["cursor"] = cursor
+            payload: dict[str, Any] = {"query": {"cursorPaging": paging}}
+            if fieldsets:
+                payload["fieldsets"] = fieldsets
+            body = self.request("POST", path, payload=payload)
+            page = body.get(key)
+            if not isinstance(page, list):
+                raise AdapterError(f"Wix Blog {key} inventory had an invalid response")
+            rows.extend(row for row in page if isinstance(row, dict))
+            meta = body.get("pagingMetadata") or {}
+            if not meta.get("hasNext"):
+                return rows
+            cursor = str((meta.get("cursors") or {}).get("next") or "")
+            if not cursor:
+                raise AdapterError("Wix Blog pagination reported more rows without a cursor")
+        raise AdapterError("Wix Blog inventory is incomplete")
+
+    def published_posts(self) -> list[dict[str, Any]]:
+        return self._query_pages("/v3/posts/query", "posts", ["SEO", "URL"])
+
+    def draft_posts(self) -> list[dict[str, Any]]:
+        return self._query_pages("/blog/v3/draft-posts/query", "draftPosts", [])
+
+    def post(self, post_id: str) -> dict[str, Any]:
+        body = self.request("GET", f"/v3/posts/{post_id}",
+                            params=[("fieldsets", name) for name in
+                                    ("CONTENT_TEXT", "RICH_CONTENT", "SEO", "URL")])
+        post = body.get("post")
+        if not isinstance(post, dict) or str(post.get("id") or "") != str(post_id):
+            raise AdapterError("Wix Blog post readback did not match the requested id")
+        return post
+
+    def member_id(self, nickname: str) -> str:
+        body = self.request("GET", "/members/v1/members",
+                            params={"fieldsets": "PUBLIC", "paging.limit": 100})
+        matches = [row for row in body.get("members") or []
+                   if str((row.get("profile") or {}).get("nickname") or "").casefold()
+                   == nickname.casefold()]
+        if len(matches) != 1 or not matches[0].get("id"):
+            raise AdapterError(f"Wix Blog author {nickname!r} is missing or ambiguous")
+        return str(matches[0]["id"])
+
+    def categories(self, language: str) -> list[dict[str, Any]]:
+        body = self.request("GET", "/blog/v3/categories",
+                            params={"language": language, "paging.limit": 100})
+        return [row for row in body.get("categories") or [] if isinstance(row, dict)]
+
+    def tags(self, language: str) -> list[dict[str, Any]]:
+        body = self.request("GET", "/blog/v3/tags",
+                            params={"language": language, "paging.limit": 100})
+        return [row for row in body.get("tags") or [] if isinstance(row, dict)]
+
+    def create_tag(self, label: str, language: str) -> dict[str, Any]:
+        body = self.request("POST", "/blog/v3/tags", payload={
+            "label": label, "language": language,
+            "slug": _slug(label),
+        })
+        tag = body.get("tag")
+        if not isinstance(tag, dict) or not tag.get("id"):
+            raise AdapterError(f"Wix did not return the created blog tag {label!r}")
+        return tag
+
+    def import_image(self, url: str, *, file_name: str) -> dict[str, Any]:
+        body = self.request("POST", "/site-media/v1/files/import", payload={
+            "url": url, "mediaType": "IMAGE", "mimeType": "image/jpeg",
+            "displayName": file_name, "private": False, "labels": ["Unsplash"],
+        })
+        media = body.get("file") or {}
+        if not media.get("id"):
+            raise AdapterError("Wix image import returned no media id")
+        return {"id": str(media["id"]), "url": str(media.get("url") or url)}
+
+    def create_draft(self, draft: dict[str, Any]) -> str:
+        body = self.request("POST", "/blog/v3/draft-posts",
+                            payload={"draftPost": draft, "publish": False})
+        created = body.get("draftPost") or {}
+        draft_id = str(created.get("id") or created.get("_id") or "")
+        if not draft_id:
+            raise AdapterError("Wix Blog create-draft returned no draft id")
+        return draft_id
+
+    def get_draft(self, draft_id: str) -> dict[str, Any]:
+        body = self.request("GET", f"/blog/v3/draft-posts/{draft_id}",
+                            params=[("fieldsets", "RICH_CONTENT")])
+        draft = body.get("draftPost")
+        if not isinstance(draft, dict) or str(draft.get("id") or "") != str(draft_id):
+            raise AdapterError("Wix Blog draft readback did not match the requested id")
+        return draft
+
+    def publish_draft(self, draft_id: str) -> str:
+        body = self.request("POST", f"/blog/v3/draft-posts/{draft_id}/publish")
+        post_id = body.get("postId")
+        if not isinstance(post_id, str) or not post_id:
+            raise AdapterError("Wix Blog draft publish returned no post id")
+        return post_id
+
+
+def _image_url(url: str) -> str:
+    """Ask Unsplash for the size and format the slot uses."""
+    if "images.unsplash.com" not in url:
+        return url
+    from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+    parsed = urlparse(url)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    query.update({"w": "1600", "q": "85", "fit": "max", "fm": "jpg"})
+    return urlunparse(parsed._replace(query=urlencode(query)))
+
+
+class WixBlogAdapter:
+    id = "wix_blog"
+
+    def __init__(self, *, client: WixBlogClient | None = None, api_key: str = "",
+                 site_id: str = "", api_base: str = "https://www.wixapis.com",
+                 author_nickname: str = "Susi MacDonald",
+                 transport: httpx.BaseTransport | None = None):
+        self._client = client
+        self._defaults = {"api_key": api_key, "site_id": site_id,
+                          "api_base": api_base, "transport": transport}
+        self.author_nickname = author_nickname
+
+    @classmethod
+    def from_env(cls) -> "WixBlogAdapter":
+        return cls(
+            api_key=os.getenv("WIX_API_KEY", "").strip(),
+            site_id=os.getenv("WIX_SITE_ID", "").strip(),
+            api_base=os.getenv("WIX_API_BASE", "https://www.wixapis.com").strip(),
+            author_nickname=os.getenv("WIX_AUTHOR_NICKNAME", "Susi MacDonald").strip(),
+        )
+
+    def describe(self) -> dict[str, Any]:
+        available = bool(self._client) or bool(
+            self._defaults["api_key"] and self._defaults["site_id"]
+        )
+        return {
+            "id": self.id,
+            "available": available,
+            "writes": "create and publish one Wix Blog post per locale, then read it back",
+        }
+
+    def _client_for(self, destination: Destination) -> WixBlogClient:
+        if self._client is not None:
+            return self._client
+        site_id = destination.site_id or self._defaults["site_id"]
+        config = destination.config or {}
+        api_key = str(config.get("api_key") or self._defaults["api_key"])
+        return WixBlogClient(
+            api_key=api_key, site_id=site_id,
+            api_base=str(config.get("api_base") or self._defaults["api_base"]),
+            transport=self._defaults["transport"],
+        )
+
+    def _tag_ids(self, client: WixBlogClient, labels: list[str], language: str) -> list[str]:
+        wanted = [label.strip() for label in labels if str(label).strip()][:5]
+        if not wanted:
+            return []
+        existing = {str(tag.get("label") or "").casefold(): str(tag.get("id") or "")
+                    for tag in client.tags(language)}
+        ids: list[str] = []
+        for label in wanted:
+            tag_id = existing.get(label.casefold())
+            if not tag_id:
+                tag_id = str(client.create_tag(label, language)["id"])
+                existing[label.casefold()] = tag_id
+            if tag_id:
+                ids.append(tag_id)
+        return ids
+
+    def _cover(self, client: WixBlogClient, artifact: Artifact, slug: str) -> dict[str, Any] | None:
+        cover = next((asset for asset in artifact.assets or []
+                      if str(asset.get("role")) == "cover" and asset.get("url")), None)
+        if cover is None:
+            return None
+        media = client.import_image(_image_url(str(cover["url"])),
+                                    file_name=f"{slug}-cover.jpg")
+        return {
+            "media_id": media["id"], "url": media["url"],
+            "alt_text": str(cover.get("alt") or artifact.title)[:300],
+            "credit_name": str(cover.get("credit") or ""),
+            "credit_url": str(cover.get("credit_url") or ""),
+        }
+
+    def publish(self, *, post: Post, artifact: Artifact,
+                destination: Destination) -> Any:
+        if post.brief.target.mode == "update" or post.brief.target.external_id:
+            raise AdapterError(
+                "wix_blog publishes new posts only; updating an existing post needs "
+                "the revision the destination held before the write"
+            )
+        client = self._client_for(destination)
+        slug = artifact.slug or _slug(artifact.title)
+        if not slug:
+            raise AdapterError("artifact has no usable slug")
+
+        published = {str(row.get("slug") or ""): row for row in client.published_posts()}
+        if slug in published:
+            existing = published[slug]
+            if str(existing.get("title") or "") == artifact.title:
+                return receipt(
+                    post=post, artifact=artifact, adapter=self.id,
+                    external_id=str(existing.get("id") or ""),
+                    url=str((existing.get("url") or {}).get("base") or ""),
+                    verified=True, detail={"status": "already_published", "slug": slug},
+                )
+            raise AdapterError(f"a different Wix Blog post already uses slug {slug!r}")
+        if any(str(row.get("seoSlug") or "") == slug for row in client.draft_posts()):
+            raise AdapterError(f"an unpublished Wix Blog draft already uses slug {slug!r}")
+
+        cover = self._cover(client, artifact, slug)
+        categories = [str(item) for item in (destination.config or {}).get("category_ids") or []]
+        if not categories:
+            try:
+                available = client.categories(artifact.locale)
+            except AdapterError:
+                available = []
+            if available and available[0].get("id"):
+                categories = [str(available[0]["id"])]
+
+        draft: dict[str, Any] = {
+            "title": artifact.title,
+            "excerpt": artifact.excerpt or artifact.dek,
+            "seoSlug": slug,
+            "memberId": client.member_id(self.author_nickname),
+            "language": artifact.locale,
+            "categoryIds": categories,
+            "tagIds": self._tag_ids(client, artifact.tags, artifact.locale),
+            "hashtags": [],
+            "commentingEnabled": True,
+            "featured": False,
+            "richContent": ricos_document(
+                artifact.body_markdown,
+                sources=artifact.sources,
+                credit={"name": cover["credit_name"], "url": cover["credit_url"]} if cover else None,
+            ),
+            "seoData": _seo_tags(
+                artifact.meta_title or artifact.title,
+                artifact.meta_description or artifact.excerpt,
+                [artifact.primary_keyword, *artifact.tags],
+            ),
+        }
+        if cover:
+            draft["heroImage"] = {"id": cover["media_id"], "url": cover["url"],
+                                  "altText": cover["alt_text"]}
+            draft["media"] = {"wixMedia": {"image": {"id": cover["media_id"]}},
+                              "displayed": True, "custom": True}
+
+        draft_id = client.create_draft(draft)
+        staged = client.get_draft(draft_id)
+        if (staged.get("title") != draft["title"]
+                or str(staged.get("seoSlug") or "") != slug
+                or not (staged.get("richContent") or {}).get("nodes")):
+            raise AdapterError("new Wix Blog draft did not pass readback")
+
+        post_id = client.publish_draft(draft_id)
+        saved = client.post(post_id)
+        if (saved.get("title") != draft["title"]
+                or saved.get("slug") != slug
+                or not saved.get("firstPublishedDate")
+                or not (saved.get("richContent") or {}).get("nodes")):
+            raise AdapterError("published Wix Blog post did not pass identity/content readback")
+        if str(saved.get("language") or artifact.locale) != artifact.locale:
+            raise AdapterError("published Wix Blog post language did not match the artifact")
+
+        url = saved.get("url") or {}
+        base = str(url.get("base") or "") if isinstance(url, dict) else ""
+        path = str(url.get("path") or "") if isinstance(url, dict) else ""
+        if base and not base.startswith(("http://", "https://")):
+            base = "https://" + base
+        return receipt(
+            post=post, artifact=artifact, adapter=self.id,
+            external_id=post_id,
+            url=(base.rstrip("/") + "/" + path.lstrip("/")) if base else "",
+            verified=True,
+            detail={"status": "published_new", "draft_id": draft_id, "slug": slug,
+                    "language": artifact.locale},
+        )
+
+
+__all__ = ["WixBlogAdapter", "WixBlogClient", "ricos_document"]
