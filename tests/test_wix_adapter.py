@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from editorial.adapters import AdapterError, Registry
@@ -181,6 +183,7 @@ def test_update_mode_is_refused_instead_of_overwritten():
 def test_ricos_document_keeps_bold_links_lists_and_sources():
     doc = ricos_document(
         "Text with **bold** and [a link](https://example.org/x).\n\n"
+        "<!-- image: img_2 -->\n\n"
         "## Heading\n\n1. one\n2. two\n",
         sources=[Source(id="s1", url="https://example.org/a", title="Example report")],
     )
@@ -193,6 +196,8 @@ def test_ricos_document_keeps_bold_links_lists_and_sources():
              if any(decoration["type"] == "LINK"
                     for decoration in run["textData"]["decorations"])]
     assert any(run["textData"]["text"] == "Example report" for run in links)
+    rendered = json.dumps(nodes)
+    assert "image:" not in rendered
 
 
 def test_registry_exposes_wix_blog_only_when_enabled(monkeypatch):

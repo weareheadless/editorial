@@ -96,9 +96,17 @@ def _list(ordered: bool, items: list[str]) -> dict[str, Any]:
     return node
 
 
+IMAGE_MARKER = re.compile(r"^\s*<!--\s*image:\s*[^>]*-->\s*$")
+
+
 def ricos_document(markdown: str, *, sources: list[Any] | None = None,
                    credit: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Convert the article markdown into Wix Ricos nodes."""
+    """Convert the article markdown into Wix Ricos nodes.
+
+    Inline image markers are placement labels for the destination, not prose:
+    the cover is rendered as the post hero, and a marker left in the text would
+    publish as a comment nobody should read.
+    """
     nodes: list[dict[str, Any]] = []
     block: list[str] = []
     bullets: list[str] = []
@@ -121,7 +129,7 @@ def ricos_document(markdown: str, *, sources: list[Any] | None = None,
 
     for raw_line in (markdown or "").splitlines():
         line = raw_line.rstrip()
-        if not line.strip():
+        if not line.strip() or IMAGE_MARKER.match(line):
             flush_paragraph()
             flush_list()
             continue
@@ -156,10 +164,8 @@ def ricos_document(markdown: str, *, sources: list[Any] | None = None,
         for source in links:
             label = (getattr(source, "title", "") or getattr(source, "url", ""))[:200]
             nodes.append(_paragraph([_text_node(label, link_url=str(source.url), italic=True)]))
-    if credit and credit.get("name") and credit.get("url"):
-        nodes.append(_paragraph([_text_node(
-            f"Cover photo by {credit['name']} on Unsplash", link_url=str(credit["url"]),
-        )]))
+    if credit and credit.get("text") and credit.get("url"):
+        nodes.append(_paragraph([_text_node(str(credit["text"]), link_url=str(credit["url"]))]))
     return {"documentStyle": {}, "nodes": nodes}
 
 
@@ -398,7 +404,7 @@ class WixBlogAdapter:
         return {
             "media_id": media["id"], "url": media["url"],
             "alt_text": str(cover.get("alt") or artifact.title)[:300],
-            "credit_name": str(cover.get("credit") or ""),
+            "credit_text": str(cover.get("credit") or ""),
             "credit_url": str(cover.get("credit_url") or ""),
         }
 
@@ -452,7 +458,7 @@ class WixBlogAdapter:
             "richContent": ricos_document(
                 artifact.body_markdown,
                 sources=artifact.sources,
-                credit={"name": cover["credit_name"], "url": cover["credit_url"]} if cover else None,
+                credit={"text": cover["credit_text"], "url": cover["credit_url"]} if cover else None,
             ),
             "seoData": _seo_tags(
                 artifact.meta_title or artifact.title,
