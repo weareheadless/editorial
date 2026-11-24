@@ -53,14 +53,20 @@ def cmd_run(args: argparse.Namespace) -> int:
         with open(path, encoding="utf-8") as handle:
             raw = handle.read()
     brief = Brief.model_validate_json(raw)
-    post = Post(
-        id=f"post_{uuid.uuid4().hex[:16]}",
-        tenant=brief.tenant,
-        state=PostState.QUEUED,
-        brief=brief,
-    )
-    store.create_post(post, idempotency_key=brief.idempotency_key)
-    store.enqueue(f"job_{uuid.uuid4().hex[:12]}", post.id)
+    # The API and MCP surfaces already treat the key as the identity of the
+    # brief; the command line is how cron runs, so it must too. A second run in
+    # the same week reports the existing post instead of buying another one.
+    existing_id = store.find_idempotent(brief.tenant, brief.idempotency_key)
+    post = store.get_post(existing_id) if existing_id else None
+    if post is None:
+        post = Post(
+            id=f"post_{uuid.uuid4().hex[:16]}",
+            tenant=brief.tenant,
+            state=PostState.QUEUED,
+            brief=brief,
+        )
+        store.create_post(post, idempotency_key=brief.idempotency_key)
+        store.enqueue(f"job_{uuid.uuid4().hex[:12]}", post.id)
     result = orchestrator.run(post.id)
     payload = result.model_dump(mode="json")
     payload["events"] = store.events(result.id)
