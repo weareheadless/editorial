@@ -1,0 +1,105 @@
+"""Social artifacts: the same verification contract, a different surface."""
+
+from __future__ import annotations
+
+import pytest
+
+from editorial.models import Brief, SocialBrief, SocialClaim, SocialCopy, SocialImage
+from editorial.social import build_artifact, verify
+
+
+def _brief(**social):
+    values = {
+        "copy_by_locale": {
+            "en": SocialCopy(
+                kicker="KANAI, RIVIERA MAYA",
+                headline="49 homes. From $4.5 million.",
+                subline="Mandarin Oriental opened sales this month.",
+                caption="A branded residence is a different product from a beachfront villa.",
+            )
+        },
+        "image": SocialImage(asset_id="susi-photo-6", provenance="own_photo", credit="Susana MacDonald"),
+        "representation": "represented",
+        "subject": "Kanai launch",
+        "claims": [
+            SocialClaim(
+                text="Sales opened at $4.5 million and up",
+                quote="pricing starts at $4.5 million",
+                source_url="https://robbreport.com/x",
+                source_sha256="abc",
+                verdict="supported",
+            )
+        ],
+    }
+    values.update(social)
+    return Brief(tenant="susimacdonald", format="social", social=SocialBrief(**values))
+
+
+def _codes(issues):
+    return {issue["code"] for issue in issues}
+
+
+def test_social_brief_requires_copy_per_locale():
+    with pytest.raises(ValueError, match="missing copy"):
+        Brief(tenant="t", format="social", locales=["en", "es"], social=SocialBrief())
+
+
+def test_social_brief_is_never_published_by_editorial():
+    brief = _brief()
+    brief.policy.publish = True
+    with pytest.raises(ValueError, match="never published"):
+        brief._brief_is_answerable()
+
+
+def test_clean_post_has_no_issues():
+    brief = _brief()
+    artifact = build_artifact(brief, "en", "post_1")
+    assert verify(brief, artifact, "en") == []
+    assert artifact.social is not None
+    assert artifact.social.on_image() == [
+        "KANAI, RIVIERA MAYA",
+        "49 homes. From $4.5 million.",
+        "Mandarin Oriental opened sales this month.",
+    ]
+
+
+def test_copy_drift_is_refused():
+    brief = _brief()
+    artifact = build_artifact(brief, "en", "post_1")
+    artifact.social.headline = "A different headline."
+    assert "COPY_DRIFT" in _codes(verify(brief, artifact, "en"))
+
+
+def test_unrepresented_subject_is_refused():
+    brief = _brief(representation="unrepresented")
+    artifact = build_artifact(brief, "en", "post_1")
+    assert "UNREPRESENTED" in _codes(verify(brief, artifact, "en"))
+
+
+def test_represented_without_provenance_is_refused():
+    brief = _brief(image=SocialImage(asset_id="x", provenance="none"))
+    artifact = build_artifact(brief, "en", "post_1")
+    assert "MISSING_PROVENANCE" in _codes(verify(brief, artifact, "en"))
+
+
+def test_commentary_without_a_claim_is_refused():
+    brief = _brief(representation="commentary", claims=[])
+    artifact = build_artifact(brief, "en", "post_1")
+    assert "UNGROUNDED" in _codes(verify(brief, artifact, "en"))
+
+
+def test_unsupported_claim_is_refused():
+    brief = _brief(
+        claims=[SocialClaim(text="$3.8 million entry price", verdict="unsupported")]
+    )
+    artifact = build_artifact(brief, "en", "post_1")
+    assert "CLAIM_UNSUPPORTED" in _codes(verify(brief, artifact, "en"))
+
+
+def test_artifact_fingerprint_covers_the_social_surface():
+    brief = _brief()
+    first = build_artifact(brief, "en", "post_1")
+    second = build_artifact(brief, "en", "post_1")
+    assert first.fingerprint() == second.fingerprint()
+    second.social.headline = "Another headline."
+    assert first.fingerprint() != second.fingerprint()
