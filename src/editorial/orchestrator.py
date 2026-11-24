@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from . import social as social_artifacts
 from . import state
 from .adapters import AdapterError, Registry
 from .config import Settings
@@ -162,6 +163,9 @@ class Orchestrator:
                 )
 
         try:
+            if post.brief.format == "social":
+                return self._run_social(post)
+
             # Plan and commission before spending anything on research.
             self._move(post, PostState.PLANNING)
             if post.brief.mode == "pick":
@@ -412,6 +416,43 @@ class Orchestrator:
             return self._fail(post, str(exc))
         except Exception as exc:  # noqa: BLE001 - one bad post must not stop the worker
             return self._fail(post, f"{type(exc).__name__}: {exc}")
+
+    def _run_social(self, post: Post) -> Post:
+        """A social post carries no research and no draft: verify and hold.
+
+        The copy arrived grounded; the service's job is to refuse it when the
+        claim is unsupported, the copy drifted, or the brand has no right to
+        promote the subject.
+        """
+        self._move(post, PostState.PLANNING)
+        self._move(post, PostState.DRAFTING)
+        for locale in post.brief.locales:
+            if locale not in post.brief.social.copy_by_locale:
+                raise Hold(f"{locale} has no commissioned copy")
+            artifact = social_artifacts.build_artifact(post.brief, locale, post.id)
+            issues = social_artifacts.verify(post.brief, artifact, locale)
+            if issues:
+                artifact.status = "held"
+                artifact.editorial["social_issues"] = issues
+                self.store.put_artifact(artifact)
+                post.artifacts[locale] = artifact
+                raise Hold("; ".join(f"{i['code']}: {i['detail']}" for i in issues))
+            artifact.content_hash = artifact.fingerprint()
+            artifact.status = "verified"
+            self.store.put_artifact(artifact)
+            post.artifacts[locale] = artifact
+            self._event(
+                post,
+                "artifact.verified",
+                locale=locale,
+                revision=artifact.revision,
+                content_hash=artifact.content_hash,
+                claims=len(artifact.social.claims) if artifact.social else 0,
+                surface="social",
+            )
+        self._move(post, PostState.VERIFYING)
+        self._move(post, PostState.READY)
+        return self.store.get_post(post.id) or post
 
     def _commission(self, post: Post, voice: Voice) -> Plan | None:
         """Ask the assignment editor before any research is bought.

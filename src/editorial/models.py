@@ -201,11 +201,62 @@ class Destination(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
+class SocialImage(BaseModel):
+    """The one asset a social post carries, and where it came from.
+
+    A named project must never be illustrated with a photograph of something
+    else, so provenance is a declaration the caller makes and the verifier
+    checks — not a note in a caption.
+    """
+
+    asset_id: str = ""
+    provenance: Literal["own_photo", "generic_location", "none"] = "none"
+    credit: str = ""
+    alt: str = ""
+
+
+class SocialCopy(BaseModel):
+    """The strings that may appear on the image, plus the caption."""
+
+    kicker: str = ""
+    headline: str
+    subline: str = ""
+    caption: str = ""
+
+    def on_image(self) -> list[str]:
+        return [value for value in (self.kicker, self.headline, self.subline) if value.strip()]
+
+
+class SocialClaim(BaseModel):
+    """A claim the post makes, already checked by whoever supplied the brief.
+
+    The default verdict is ``unsupported``: a claim that arrives without an
+    explicit verdict is refused rather than published on trust.
+    """
+
+    text: str
+    quote: str = ""
+    source_url: str = ""
+    source_sha256: str = ""
+    verdict: Literal["supported", "unsupported", "removed"] = "unsupported"
+
+
+class SocialBrief(BaseModel):
+    """A post instead of an article. Same verification, different surface."""
+
+    channel: Literal["facebook_page", "instagram"] = "facebook_page"
+    copy_by_locale: dict[str, SocialCopy] = Field(default_factory=dict)
+    image: SocialImage = Field(default_factory=SocialImage)
+    representation: Literal["represented", "own_service", "commentary", "unrepresented"] = "commentary"
+    subject: str = ""
+    claims: list[SocialClaim] = Field(default_factory=list)
+
+
 class Brief(BaseModel):
     tenant: str
     destination: Destination = Field(default_factory=Destination)
     mode: Literal["brief", "pick"] = "brief"
-    format: Literal["article", "page_update", "metadata"] = "article"
+    format: Literal["article", "page_update", "metadata", "social"] = "article"
     locales: list[str] = Field(default_factory=lambda: ["en"])
     topic: Topic = Field(default_factory=Topic)
     business: Business = Field(default_factory=Business)
@@ -213,6 +264,7 @@ class Brief(BaseModel):
     evidence: EvidenceInput = Field(default_factory=EvidenceInput)
     voice: str = "default"
     target: Target = Field(default_factory=Target)
+    social: SocialBrief = Field(default_factory=SocialBrief)
     policy: Policy = Field(default_factory=Policy)
     idempotency_key: str = ""
     callback_url: str = ""
@@ -240,6 +292,13 @@ class Brief(BaseModel):
 
     @model_validator(mode="after")
     def _brief_is_answerable(self) -> "Brief":
+        if self.format == "social":
+            missing = [locale for locale in self.locales if locale not in self.social.copy_by_locale]
+            if missing:
+                raise ValueError(f"format=social is missing copy for {missing}")
+            if self.policy.publish:
+                raise ValueError("format=social is never published by editorial")
+            return self
         if self.mode == "brief" and not (self.topic.question or self.topic.primary_keyword):
             raise ValueError("mode=brief needs topic.question or topic.primary_keyword")
         return self
@@ -264,6 +323,24 @@ class Claim(BaseModel):
     source_id: str = ""
     verdict: Literal["pending", "supported", "unsupported", "removed"] = "pending"
     note: str = ""
+
+
+class SocialArtifact(BaseModel):
+    """What editorial verified, before any renderer touches it."""
+
+    channel: Literal["facebook_page", "instagram"] = "facebook_page"
+    locale: str = "en"
+    kicker: str = ""
+    headline: str = ""
+    subline: str = ""
+    caption: str = ""
+    image: SocialImage = Field(default_factory=SocialImage)
+    representation: Literal["represented", "own_service", "commentary", "unrepresented"] = "commentary"
+    subject: str = ""
+    claims: list[SocialClaim] = Field(default_factory=list)
+
+    def on_image(self) -> list[str]:
+        return [value for value in (self.kicker, self.headline, self.subline) if value.strip()]
 
 
 class Coverage(BaseModel):
@@ -296,6 +373,7 @@ class Artifact(BaseModel):
     claims: list[Claim] = Field(default_factory=list)
     coverage: Coverage = Field(default_factory=Coverage)
     assets: list[dict[str, Any]] = Field(default_factory=list)
+    social: SocialArtifact | None = None
     schema_hint: dict[str, Any] = Field(default_factory=dict)
     editorial: dict[str, Any] = Field(default_factory=dict)
     content_hash: str = ""
@@ -318,6 +396,7 @@ class Artifact(BaseModel):
                 {"id": s.id, "url": s.url, "sha256": s.sha256} for s in self.sources
             ],
             "assets": self.assets,
+            "social": self.social.model_dump() if self.social else None,
         }
         canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False)
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
