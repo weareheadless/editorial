@@ -98,11 +98,20 @@ class TestParse:
         with pytest.raises(SocialCopyError):
             parse_copy('{"headline":"H"}')
 
-    def test_reads_the_cover_lines_and_caps_them(self):
+    def test_reads_the_cover_lines_with_their_sources_and_caps_them(self):
         copy = parse_copy(
-            '{"headline":"H","caption":"C","facts":["Two bedrooms from $310,000","","a", "b", "c", "d"]}'
+            '{"headline":"H","caption":"C","facts":['
+            '{"text":"Two bedrooms from $310,000","source_url":"https://a"},'
+            '{"text":"","source_url":"https://b"},'
+            '{"text":"x","source_url":"https://c"},{"text":"y","source_url":"https://d"},'
+            '{"text":"z","source_url":"https://e"}]}'
         )
-        assert copy.facts == ("Two bedrooms from $310,000", "a", "b", "c")
+        assert copy.facts == (
+            {"text": "Two bedrooms from $310,000", "source_url": "https://a"},
+            {"text": "x", "source_url": "https://c"},
+            {"text": "y", "source_url": "https://d"},
+            {"text": "z", "source_url": "https://e"},
+        )
 
     def test_refuses_prose(self):
         with pytest.raises(SocialCopyError):

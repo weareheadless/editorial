@@ -46,14 +46,16 @@ Hard rules
 - If the evidence is thin, write less rather than filling the gap: a caption of one
   sentence beats a second sentence that adds nothing.
 - facts: up to three short statements the cover could set as small cover lines,
-  each a clause a reader can check ("Two bedrooms from $310,000"). A number may
-  appear only if the evidence states it in those terms. These are optional on the
-  page, so a fact that is true but dull is worse than no fact: return an empty list
-  rather than padding it.
+  each a clause a reader can check ("Two bedrooms from $310,000"), and each with the
+  source_url of the evidence line it came from, copied exactly. A fact may state a
+  number only if that evidence line states it in those terms. These are optional on
+  the page, so a fact that is true but dull is worse than no fact: return an empty
+  list rather than padding it.
 - Write in the locale you are given.
 
 Return one JSON object and nothing else:
-{"kicker": "...", "headline": "...", "subline": "...", "caption": "...", "facts": []}"""
+{"kicker": "...", "headline": "...", "subline": "...", "caption": "...",
+ "facts": [{"text": "...", "source_url": "..."}]}"""
 
 
 class SocialCopyError(WriterError):
@@ -66,7 +68,7 @@ class SocialCopy:
     headline: str
     subline: str
     caption: str
-    facts: tuple[str, ...] = ()
+    facts: tuple[dict, ...] = ()
 
     def as_dict(self) -> dict:
         return {
@@ -74,7 +76,7 @@ class SocialCopy:
             "headline": self.headline,
             "subline": self.subline,
             "caption": self.caption,
-            "facts": list(self.facts),
+            "facts": [dict(fact) for fact in self.facts],
         }
 
 
@@ -158,7 +160,14 @@ def parse_copy(raw: str) -> SocialCopy:
         headline=str(value.get("headline") or "").strip(),
         subline=str(value.get("subline") or "").strip(),
         caption=str(value.get("caption") or "").strip(),
-        facts=tuple(str(fact).strip() for fact in raw_facts if str(fact).strip())[:4],
+        facts=tuple(
+            {
+                "text": str(fact.get("text") or "").strip(),
+                "source_url": str(fact.get("source_url") or "").strip(),
+            }
+            for fact in raw_facts
+            if isinstance(fact, dict) and str(fact.get("text") or "").strip()
+        )[:4],
     )
     if not copy.headline:
         raise SocialCopyError("the writer returned no headline")

@@ -33,6 +33,7 @@ def build_artifact(brief: Brief, locale: str, post_id: str) -> Artifact:
             subline=copy.subline,
             caption=copy.caption,
             facts=list(copy.facts),
+            page_url=brief.social.page_url,
             image=brief.social.image,
             images=list(brief.social.images),
             representation=brief.social.representation,
@@ -92,20 +93,47 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
                 "commentary needs at least one sourced claim; there is nothing to stand on",
             )
         )
+    supported = [claim for claim in social.claims if claim.verdict == "supported"]
     for fact in social.facts:
-        # A cover line is a published statement. Every figure in it has to come
-        # from a claim that was checked: the desk writes the words, the evidence
-        # writes the numbers.
+        # A cover line is a published statement, so it is held to its source: the
+        # claim it came from has to exist, and when the brief names the page the
+        # post promotes, that claim must come from that page.
+        source = fact.source_url.strip().rstrip("/")
+        if not source:
+            issues.append(
+                _issue("FACT_UNSOURCED", f"a cover line cites no page: {fact.text[:90]}")
+            )
+            continue
+        if social.page_url and source != social.page_url.strip().rstrip("/"):
+            issues.append(
+                _issue(
+                    "FACT_OFF_PAGE",
+                    f"a cover line comes from {source}, not from the page this post promotes: {fact.text[:90]}",
+                )
+            )
+            continue
+        claim_text = " ".join(
+            f"{claim.text} {claim.quote}"
+            for claim in supported
+            if claim.source_url.strip().rstrip("/") == source
+        )
+        if not claim_text:
+            issues.append(
+                _issue(
+                    "FACT_UNSOURCED",
+                    f"no supported claim comes from {source}: {fact.text[:90]}",
+                )
+            )
+            continue
+        # The figures are the part a model can invent. They must be in the claim.
         missing = [
-            number
-            for number in re.findall(r"[\d][\d,.%]*", fact)
-            if not any(number in f"{claim.text} {claim.quote}" for claim in social.claims if claim.verdict == "supported")
+            number for number in re.findall(r"[\d][\d,.%]*", fact.text) if number not in claim_text
         ]
         if missing:
             issues.append(
                 _issue(
                     "FACT_UNSUPPORTED",
-                    f"a cover line states {', '.join(missing)}, which no supported claim contains: {fact[:90]}",
+                    f"a cover line states {', '.join(missing)}, which its claim does not: {fact.text[:90]}",
                 )
             )
     for claim in social.claims:

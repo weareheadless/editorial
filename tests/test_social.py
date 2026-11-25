@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from editorial.models import Brief, SocialBrief, SocialClaim, SocialCopy, SocialImage
+from editorial.models import Brief, SocialBrief, SocialClaim, SocialCopy, SocialFact, SocialImage
 from editorial.social import build_artifact, verify
 
 
@@ -111,19 +111,23 @@ def test_a_cover_line_may_state_a_figure_the_evidence_supports():
             "en": SocialCopy(
                 headline="H",
                 caption="C.",
-                facts=["Sales opened at $4.5 million and up"],
+                facts=[SocialFact(text="Sales opened at $4.5 million and up", source_url="https://robbreport.com/x")],
             )
         }
     )
     artifact = build_artifact(brief, "en", "post_fact")
     assert verify(brief, artifact, "en") == []
-    assert artifact.social.facts == ["Sales opened at $4.5 million and up"]
+    assert [fact.text for fact in artifact.social.facts] == ["Sales opened at $4.5 million and up"]
 
 
 def test_a_cover_line_may_not_invent_a_figure():
     brief = _brief(
         copy_by_locale={
-            "en": SocialCopy(headline="H", caption="C.", facts=["From $3.2 million"])
+            "en": SocialCopy(
+                headline="H",
+                caption="C.",
+                facts=[SocialFact(text="From $3.2 million", source_url="https://robbreport.com/x")],
+            )
         }
     )
     artifact = build_artifact(brief, "en", "post_fact")
@@ -142,3 +146,65 @@ def test_two_images_keep_their_own_provenance():
     artifact = build_artifact(brief, "en", "post_two")
     assert [image.asset_id for image in artifact.social.images] == ["a", "b"]
     assert verify(brief, artifact, "en") == []
+
+
+def test_a_cover_line_from_another_page_is_refused_when_the_post_promotes_one():
+    brief = _brief(
+        page_url="https://www.susimacdonald.com/playa-del-carmen",
+        copy_by_locale={
+            "en": SocialCopy(
+                headline="H",
+                caption="C.",
+                facts=[
+                    SocialFact(
+                        text="Sales opened at $4.5 million and up",
+                        source_url="https://robbreport.com/x",
+                    )
+                ],
+            )
+        },
+    )
+    artifact = build_artifact(brief, "en", "post_page")
+    issues = verify(brief, artifact, "en")
+    assert _codes(issues) == {"FACT_OFF_PAGE"}
+    assert "robbreport" in issues[0]["detail"]
+
+
+def test_a_cover_line_from_the_promoted_page_passes():
+    brief = _brief(
+        page_url="https://www.susimacdonald.com/kanai",
+        copy_by_locale={
+            "en": SocialCopy(
+                headline="H",
+                caption="C.",
+                facts=[
+                    SocialFact(
+                        text="Sales opened at $4.5 million and up",
+                        source_url="https://www.susimacdonald.com/kanai/",
+                    )
+                ],
+            )
+        },
+        claims=[
+            SocialClaim(
+                text="Sales opened at $4.5 million and up",
+                quote="pricing starts at $4.5 million",
+                source_url="https://www.susimacdonald.com/kanai",
+                verdict="supported",
+            )
+        ],
+    )
+    artifact = build_artifact(brief, "en", "post_page_ok")
+    assert verify(brief, artifact, "en") == []
+
+
+def test_a_cover_line_with_no_source_is_refused():
+    brief = _brief(
+        copy_by_locale={
+            "en": SocialCopy(
+                headline="H", caption="C.", facts=[SocialFact(text="Title and zoning before offer")]
+            )
+        }
+    )
+    artifact = build_artifact(brief, "en", "post_unsourced")
+    assert _codes(verify(brief, artifact, "en")) == {"FACT_UNSOURCED"}

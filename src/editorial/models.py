@@ -215,6 +215,17 @@ class SocialImage(BaseModel):
     alt: str = ""
 
 
+class SocialFact(BaseModel):
+    """A short statement a cover may set, and the page it came from.
+
+    A fact is not prose: it is a claim in cover-line clothing, so it keeps the
+    source it was drawn from. A fact with no source is an assertion.
+    """
+
+    text: str
+    source_url: str = ""
+
+
 class SocialCopy(BaseModel):
     """The strings that may appear on the image, plus the caption."""
 
@@ -224,7 +235,7 @@ class SocialCopy(BaseModel):
     caption: str = ""
     # Short statements the cover may set as cover lines. Each has to be grounded
     # in a supported claim: a cover line is where a price gets invented.
-    facts: list[str] = Field(default_factory=list, max_length=4)
+    facts: list[SocialFact] = Field(default_factory=list, max_length=4)
 
     def on_image(self) -> list[str]:
         return [value for value in (self.kicker, self.headline, self.subline) if value.strip()]
@@ -255,6 +266,9 @@ class SocialBrief(BaseModel):
     image: SocialImage = Field(default_factory=SocialImage)
     representation: Literal["represented", "own_service", "commentary", "unrepresented"] = "commentary"
     subject: str = ""
+    # The page this post promotes. When set, a cover line may only state what
+    # that page says; the post is about a page, not a topic in the abstract.
+    page_url: str = ""
     claims: list[SocialClaim] = Field(default_factory=list)
 
     def all_images(self) -> list[SocialImage]:
@@ -343,7 +357,8 @@ class SocialArtifact(BaseModel):
     headline: str = ""
     subline: str = ""
     caption: str = ""
-    facts: list[str] = Field(default_factory=list)
+    facts: list[SocialFact] = Field(default_factory=list)
+    page_url: str = ""
     image: SocialImage = Field(default_factory=SocialImage)
     images: list[SocialImage] = Field(default_factory=list)
     representation: Literal["represented", "own_service", "commentary", "unrepresented"] = "commentary"
