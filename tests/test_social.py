@@ -103,3 +103,42 @@ def test_artifact_fingerprint_covers_the_social_surface():
     assert first.fingerprint() == second.fingerprint()
     second.social.headline = "Another headline."
     assert first.fingerprint() != second.fingerprint()
+
+
+def test_a_cover_line_may_state_a_figure_the_evidence_supports():
+    brief = _brief(
+        copy_by_locale={
+            "en": SocialCopy(
+                headline="H",
+                caption="C.",
+                facts=["Sales opened at $4.5 million and up"],
+            )
+        }
+    )
+    artifact = build_artifact(brief, "en", "post_fact")
+    assert verify(brief, artifact, "en") == []
+    assert artifact.social.facts == ["Sales opened at $4.5 million and up"]
+
+
+def test_a_cover_line_may_not_invent_a_figure():
+    brief = _brief(
+        copy_by_locale={
+            "en": SocialCopy(headline="H", caption="C.", facts=["From $3.2 million"])
+        }
+    )
+    artifact = build_artifact(brief, "en", "post_fact")
+    issues = verify(brief, artifact, "en")
+    assert _codes(issues) == {"FACT_UNSUPPORTED"}
+    assert "3.2" in issues[0]["detail"]
+
+
+def test_two_images_keep_their_own_provenance():
+    brief = _brief(
+        images=[
+            SocialImage(asset_id="a", provenance="own_photo"),
+            SocialImage(asset_id="b", provenance="generic_location", credit="Stock"),
+        ]
+    )
+    artifact = build_artifact(brief, "en", "post_two")
+    assert [image.asset_id for image in artifact.social.images] == ["a", "b"]
+    assert verify(brief, artifact, "en") == []

@@ -9,6 +9,8 @@ is unsupported, or whose subject the brand has no right to promote.
 
 from __future__ import annotations
 
+import re
+
 from .models import Artifact, Brief, SocialArtifact
 
 
@@ -30,7 +32,9 @@ def build_artifact(brief: Brief, locale: str, post_id: str) -> Artifact:
             headline=copy.headline,
             subline=copy.subline,
             caption=copy.caption,
+            facts=list(copy.facts),
             image=brief.social.image,
+            images=list(brief.social.images),
             representation=brief.social.representation,
             subject=brief.social.subject,
             claims=list(brief.social.claims),
@@ -73,7 +77,8 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
                 "the brand does not represent this subject; it cannot be promoted",
             )
         )
-    if social.representation == "represented" and social.image.provenance == "none":
+    images = social.images or [social.image]
+    if social.representation == "represented" and all(i.provenance == "none" for i in images):
         issues.append(
             _issue(
                 "MISSING_PROVENANCE",
@@ -87,6 +92,22 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
                 "commentary needs at least one sourced claim; there is nothing to stand on",
             )
         )
+    for fact in social.facts:
+        # A cover line is a published statement. Every figure in it has to come
+        # from a claim that was checked: the desk writes the words, the evidence
+        # writes the numbers.
+        missing = [
+            number
+            for number in re.findall(r"[\d][\d,.%]*", fact)
+            if not any(number in f"{claim.text} {claim.quote}" for claim in social.claims if claim.verdict == "supported")
+        ]
+        if missing:
+            issues.append(
+                _issue(
+                    "FACT_UNSUPPORTED",
+                    f"a cover line states {', '.join(missing)}, which no supported claim contains: {fact[:90]}",
+                )
+            )
     for claim in social.claims:
         if claim.verdict != "supported":
             issues.append(

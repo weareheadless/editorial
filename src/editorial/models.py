@@ -222,6 +222,9 @@ class SocialCopy(BaseModel):
     headline: str
     subline: str = ""
     caption: str = ""
+    # Short statements the cover may set as cover lines. Each has to be grounded
+    # in a supported claim: a cover line is where a price gets invented.
+    facts: list[str] = Field(default_factory=list, max_length=4)
 
     def on_image(self) -> list[str]:
         return [value for value in (self.kicker, self.headline, self.subline) if value.strip()]
@@ -246,10 +249,16 @@ class SocialBrief(BaseModel):
 
     channel: Literal["facebook_page", "instagram"] = "facebook_page"
     copy_by_locale: dict[str, SocialCopy] = Field(default_factory=dict)
+    # One to three images, each with its own provenance. A cover may use them
+    # together; a second image is a second source, never an illustrator's prop.
+    images: list[SocialImage] = Field(default_factory=list)
     image: SocialImage = Field(default_factory=SocialImage)
     representation: Literal["represented", "own_service", "commentary", "unrepresented"] = "commentary"
     subject: str = ""
     claims: list[SocialClaim] = Field(default_factory=list)
+
+    def all_images(self) -> list[SocialImage]:
+        return self.images or [self.image]
 
 
 class Brief(BaseModel):
@@ -334,7 +343,9 @@ class SocialArtifact(BaseModel):
     headline: str = ""
     subline: str = ""
     caption: str = ""
+    facts: list[str] = Field(default_factory=list)
     image: SocialImage = Field(default_factory=SocialImage)
+    images: list[SocialImage] = Field(default_factory=list)
     representation: Literal["represented", "own_service", "commentary", "unrepresented"] = "commentary"
     subject: str = ""
     claims: list[SocialClaim] = Field(default_factory=list)

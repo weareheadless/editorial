@@ -45,10 +45,15 @@ Hard rules
 - Do not use the brand's name in the headline; the logo is already there.
 - If the evidence is thin, write less rather than filling the gap: a caption of one
   sentence beats a second sentence that adds nothing.
+- facts: up to three short statements the cover could set as small cover lines,
+  each a clause a reader can check ("Two bedrooms from $310,000"). A number may
+  appear only if the evidence states it in those terms. These are optional on the
+  page, so a fact that is true but dull is worse than no fact: return an empty list
+  rather than padding it.
 - Write in the locale you are given.
 
 Return one JSON object and nothing else:
-{"kicker": "...", "headline": "...", "subline": "...", "caption": "..."}"""
+{"kicker": "...", "headline": "...", "subline": "...", "caption": "...", "facts": []}"""
 
 
 class SocialCopyError(WriterError):
@@ -61,13 +66,15 @@ class SocialCopy:
     headline: str
     subline: str
     caption: str
+    facts: tuple[str, ...] = ()
 
-    def as_dict(self) -> dict[str, str]:
+    def as_dict(self) -> dict:
         return {
             "kicker": self.kicker,
             "headline": self.headline,
             "subline": self.subline,
             "caption": self.caption,
+            "facts": list(self.facts),
         }
 
 
@@ -143,11 +150,15 @@ def parse_copy(raw: str) -> SocialCopy:
         value = json.loads(text[start : end + 1])
     except json.JSONDecodeError as exc:
         raise SocialCopyError(f"the writer returned invalid JSON: {exc}") from exc
+    raw_facts = value.get("facts") or []
+    if not isinstance(raw_facts, list):
+        raise SocialCopyError("facts must be a list of short statements")
     copy = SocialCopy(
         kicker=str(value.get("kicker") or "").strip(),
         headline=str(value.get("headline") or "").strip(),
         subline=str(value.get("subline") or "").strip(),
         caption=str(value.get("caption") or "").strip(),
+        facts=tuple(str(fact).strip() for fact in raw_facts if str(fact).strip())[:4],
     )
     if not copy.headline:
         raise SocialCopyError("the writer returned no headline")

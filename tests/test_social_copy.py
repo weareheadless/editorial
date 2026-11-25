@@ -63,6 +63,7 @@ def test_copy_comes_back_in_the_four_strings_the_post_carries():
         "headline": "Xcalacoco turns residential",
         "subline": "The beach road is becoming an address.",
         "caption": "Two sentences about the neighbourhood.",
+        "facts": [],
     }
     assert body["model"] == "stub-1"
     assert body["tenant"] == "susimacdonald"
@@ -96,6 +97,12 @@ class TestParse:
             parse_copy('{"headline":"","caption":"C"}')
         with pytest.raises(SocialCopyError):
             parse_copy('{"headline":"H"}')
+
+    def test_reads_the_cover_lines_and_caps_them(self):
+        copy = parse_copy(
+            '{"headline":"H","caption":"C","facts":["Two bedrooms from $310,000","","a", "b", "c", "d"]}'
+        )
+        assert copy.facts == ("Two bedrooms from $310,000", "a", "b", "c")
 
     def test_refuses_prose(self):
         with pytest.raises(SocialCopyError):
