@@ -15,6 +15,7 @@ of the writer that produced it.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -27,7 +28,9 @@ already decided what the post is about and gathered the evidence it may cite.
 Write the four strings the post carries:
 
 - kicker: two to five words, the place or the subject as a magazine sets it at the
-  top of a page ("NORTH PLAYA", "KANAI, RIVIERA MAYA"). No sentence.
+  top of a page ("NORTH PLAYA", "KANAI, RIVIERA MAYA"). No sentence. It names the
+  place the post is about, even when the headline is about one street or one
+  building: "AVENIDA 10" alone leaves the reader without a city.
 - headline: the idea, in the fewest words that still say something. Concrete, no
   colon, no question mark, no exclamation. It is set very large, so a long one
   becomes a wall of type.
@@ -172,6 +175,16 @@ def user_prompt(
     return "\n\n".join(parts)
 
 
+def names_place(text: str, place: str) -> bool:
+    """Whether a string names the place, ignoring case and punctuation."""
+
+    def key(value: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+    wanted = key(place)
+    return bool(wanted) and wanted in key(text)
+
+
 def parse_copy(raw: str) -> SocialCopy:
     text = raw.strip()
     if text.startswith("```"):
@@ -271,7 +284,15 @@ class OpenAIWriter:
                 )
                 response.raise_for_status()
                 content = response.json()["choices"][0]["message"]["content"]
-                return parse_copy(content)
+                copy = parse_copy(content)
+                # The kicker is how a cover says where it is. A post about one
+                # street that never names its city is a post a stranger cannot
+                # place, so it is a bad completion, not a house style.
+                if subject and not names_place(copy.kicker, subject):
+                    raise SocialCopyError(
+                        f"the kicker does not name the place ({subject}): {copy.kicker!r}"
+                    )
+                return copy
             except (httpx.HTTPError, KeyError, IndexError) as exc:
                 last = exc
             except SocialCopyError as exc:

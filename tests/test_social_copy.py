@@ -124,3 +124,11 @@ def test_the_fake_writer_still_returns_usable_copy():
     )
     assert copy.headline == "It is a neighbourhood now"
     assert copy.caption.endswith(".")
+
+
+def test_a_kicker_that_omits_the_place_is_not_a_usable_copy():
+    from editorial.social_copy import names_place
+
+    assert names_place("AVENIDA 10, PLAYA DEL CARMEN", "Playa del Carmen")
+    assert names_place("PLAYA DEL CARMEN · AVENIDA 10", "Playa del Carmen")
+    assert not names_place("AVENIDA 10", "Playa del Carmen")
