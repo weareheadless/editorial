@@ -14,6 +14,7 @@ from . import state
 from .adapters import AdapterError, AdapterUnavailable, Registry
 from .config import Settings, Token
 from .models import SHAPES, Brief, Post, PostState
+from .social_copy import SocialCopyError, build_social_copy
 from .orchestrator import Orchestrator
 from .providers import candidates as candidate_feed
 from .providers.research import build_discovery
@@ -34,6 +35,18 @@ class CancelBody(BaseModel):
 
 class RetryBody(BaseModel):
     reason: str = ""
+
+
+class SocialCopyBody(BaseModel):
+    """What the desk is given to write from: the decision and its evidence."""
+
+    tenant: str
+    locale: str = "en"
+    subject: str
+    angle: str = ""
+    voice: dict[str, Any] = {}
+    brand: dict[str, Any] = {}
+    evidence: list[dict[str, str]] = []
 
 
 def _authorize(request: Request, authorization: str | None) -> Token:
@@ -83,6 +96,7 @@ def create_app(
     store: Store | None = None,
     registry: Registry | None = None,
     start_worker: bool = True,
+    social_copy=None,
 ) -> FastAPI:
     settings.ensure_dirs()
     store = store or Store(settings.db_path)
@@ -114,6 +128,7 @@ def create_app(
     app.state.registry = registry
     app.state.orchestrator = orchestrator
     app.state.worker = worker
+    app.state.social_copy = social_copy or build_social_copy(settings)
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
@@ -136,7 +151,7 @@ def create_app(
             "adapters": registry.capabilities(),
             "writers": [settings.writer],
             "voices": voices or ["default"],
-            "formats": ["article", "page_update", "metadata"],
+            "formats": ["article", "page_update", "metadata", "social_copy"],
             "shapes": list(SHAPES),
             "approval": ["none", "auto", "owner"],
             "evidence": ["url", "bundle"],
@@ -281,6 +296,34 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
         return updated.model_dump(mode="json")
+
+    @app.post("/v1/social/copy")
+    def social_copy_write(
+        body: SocialCopyBody, request: Request, token: Token = Depends(_require("write"))
+    ) -> JSONResponse:
+        """The words for one post. Verification is a separate call."""
+        _tenant(token, body.tenant)
+        writer = request.app.state.social_copy
+        try:
+            copy = writer.write(
+                locale=body.locale,
+                subject=body.subject,
+                angle=body.angle,
+                voice=body.voice,
+                brand=body.brand,
+                evidence=body.evidence,
+            )
+        except SocialCopyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(
+            {
+                "tenant": body.tenant,
+                "locale": body.locale,
+                "writer": writer.name,
+                "model": getattr(writer, "model", ""),
+                "copy": copy.as_dict(),
+            }
+        )
 
     @app.get("/v1/candidates")
     def candidates(

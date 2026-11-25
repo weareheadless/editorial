@@ -1,0 +1,258 @@
+"""The words a social post carries, written by the desk that owns the voice.
+
+A social post used to arrive with its copy already written by whoever decided
+what to post. That put the voice in the hands of the deciding model, and left
+this service checking a draft it had not commissioned: the copy could be
+accurate and still not sound like the brand, which no issue code catches.
+
+So the desk writes it. It is given the decision (subject, angle), the evidence
+the decision is allowed to cite, and the brand's own persona and voice. What it
+returns is copy, not an artifact: the caller commissions the post with that copy
+and this service verifies it like any other, which keeps the check independent
+of the writer that produced it.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+import httpx
+
+from .providers.writer import WriterError
+
+SYSTEM = """You write the copy for one social post, in one brand's voice. The desk has
+already decided what the post is about and gathered the evidence it may cite.
+
+Write the four strings the post carries:
+
+- kicker: two to five words, the place or the subject as a magazine sets it at the
+  top of a page ("NORTH PLAYA", "KANAI, RIVIERA MAYA"). No sentence.
+- headline: the idea, in the fewest words that still say something. Concrete, no
+  colon, no question mark, no exclamation. It is set very large, so a long one
+  becomes a wall of type.
+- subline: one line that supports the headline with a fact or a consequence.
+- caption: two to four sentences for the post body, written to the reader, in the
+  brand's voice. It carries the idea one step past the headline; it never repeats
+  the headline or the subline back to the reader.
+
+Hard rules
+- Every number, price, date, name and place must appear in the evidence you are
+  given. Never infer a figure, never round one, never add a detail that sounds
+  plausible.
+- Do not describe the post, the brand or the act of publishing ("we're excited",
+  "in this post", "swipe", "read more"). Write the thing itself.
+- Do not use the brand's name in the headline; the logo is already there.
+- If the evidence is thin, write less rather than filling the gap: a caption of one
+  sentence beats a second sentence that adds nothing.
+- Write in the locale you are given.
+
+Return one JSON object and nothing else:
+{"kicker": "...", "headline": "...", "subline": "...", "caption": "..."}"""
+
+
+class SocialCopyError(WriterError):
+    """No copy came back that can be used. Not a judgement about the subject."""
+
+
+@dataclass(frozen=True)
+class SocialCopy:
+    kicker: str
+    headline: str
+    subline: str
+    caption: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "kicker": self.kicker,
+            "headline": self.headline,
+            "subline": self.subline,
+            "caption": self.caption,
+        }
+
+
+def _brand_block(brand: dict) -> str:
+    persona = brand.get("persona") or {}
+    lines: list[str] = []
+    if brand.get("name"):
+        lines.append(f"Brand: {brand['name']}")
+    if persona.get("positioning"):
+        lines.append(f"What it is for: {persona['positioning']}")
+    if persona.get("audience"):
+        lines.append(f"Who reads it: {persona['audience']}")
+    if persona.get("promise"):
+        lines.append(f"What it is trusted with: {persona['promise']}")
+    avoids = persona.get("avoids") or []
+    if avoids:
+        lines.append(f"What this brand is not: {', '.join(avoids)}")
+    return "\n".join(lines)
+
+
+def _voice_block(voice: dict) -> str:
+    lines: list[str] = []
+    tone = voice.get("tone") or []
+    if tone:
+        lines.append(f"Tone: {', '.join(tone)}")
+    banned = voice.get("banned") or []
+    if banned:
+        lines.append(f"Never: {', '.join(banned)}")
+    if voice.get("sample"):
+        lines.append(
+            "This is the brand's own published writing. Match the register, not the "
+            f"subject:\n<sample>\n{voice['sample'][:2400]}\n</sample>"
+        )
+    return "\n".join(lines)
+
+
+def _evidence_block(evidence: list[dict]) -> str:
+    if not evidence:
+        return "No evidence was supplied. Write only what the decision itself states."
+    lines = []
+    for item in evidence:
+        text = str(item.get("text", "")).strip()
+        source = str(item.get("source_url", "")).strip()
+        if text:
+            lines.append(f"- {text}" + (f" (source: {source})" if source else ""))
+    return "\n".join(lines)
+
+
+def user_prompt(
+    *, locale: str, subject: str, angle: str, voice: dict, brand: dict, evidence: list[dict]
+) -> str:
+    parts = [f"Locale: {locale}", f"Subject: {subject}"]
+    if angle.strip():
+        parts.append(f"Angle: {angle.strip()}")
+    brand_block = _brand_block(brand)
+    if brand_block:
+        parts.append(brand_block)
+    voice_block = _voice_block(voice)
+    if voice_block:
+        parts.append(voice_block)
+    parts.append("Evidence you may cite:\n" + _evidence_block(evidence))
+    return "\n\n".join(parts)
+
+
+def parse_copy(raw: str) -> SocialCopy:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1].rsplit("```", 1)[0]
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < 0:
+        raise SocialCopyError("the writer returned no JSON object")
+    try:
+        value = json.loads(text[start : end + 1])
+    except json.JSONDecodeError as exc:
+        raise SocialCopyError(f"the writer returned invalid JSON: {exc}") from exc
+    copy = SocialCopy(
+        kicker=str(value.get("kicker") or "").strip(),
+        headline=str(value.get("headline") or "").strip(),
+        subline=str(value.get("subline") or "").strip(),
+        caption=str(value.get("caption") or "").strip(),
+    )
+    if not copy.headline:
+        raise SocialCopyError("the writer returned no headline")
+    if not copy.caption:
+        raise SocialCopyError("the writer returned no caption")
+    return copy
+
+
+class OpenAIWriter:
+    """A chat completion that returns copy. Same transport as the article writer."""
+
+    name = "openai-compatible"
+
+    def __init__(
+        self, *, base_url: str, api_key: str, model: str, timeout: float = 120.0
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+
+    def write(
+        self,
+        *,
+        locale: str,
+        subject: str,
+        angle: str,
+        voice: dict,
+        brand: dict,
+        evidence: list[dict],
+    ) -> SocialCopy:
+        if not self.api_key:
+            raise SocialCopyError("EDITORIAL_LLM_API_KEY is not set")
+        payload = {
+            "model": self.model,
+            "temperature": 0.6,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": SYSTEM},
+                {
+                    "role": "user",
+                    "content": user_prompt(
+                        locale=locale,
+                        subject=subject,
+                        angle=angle,
+                        voice=voice,
+                        brand=brand,
+                        evidence=evidence,
+                    ),
+                },
+            ],
+        }
+        last: Exception | None = None
+        # A model asked for JSON sometimes answers in prose. That is one bad
+        # completion, not a verdict on the subject, so it is retried.
+        for _ in range(3):
+            try:
+                response = httpx.post(
+                    f"{self.base_url}/chat/completions",
+                    json=payload,
+                    timeout=self.timeout,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "User-Agent": "EditorialSocial/1.0",
+                    },
+                )
+                response.raise_for_status()
+                content = response.json()["choices"][0]["message"]["content"]
+                return parse_copy(content)
+            except (httpx.HTTPError, KeyError, IndexError) as exc:
+                last = exc
+            except SocialCopyError as exc:
+                last = exc
+        raise SocialCopyError(f"the writer produced no usable copy: {last}")
+
+
+class FakeWriter:
+    """Deterministic copy for tests and for a deployment with no model configured."""
+
+    name = "fake"
+
+    def write(
+        self,
+        *,
+        locale: str,
+        subject: str,
+        angle: str,
+        voice: dict,
+        brand: dict,
+        evidence: list[dict],
+    ) -> SocialCopy:
+        headline = (angle.strip() or subject).split(".")[0][:70].strip() or subject
+        return SocialCopy(
+            kicker=subject.upper()[:40],
+            headline=headline,
+            subline="",
+            caption=headline + ".",
+        )
+
+
+def build_social_copy(settings) -> OpenAIWriter | FakeWriter:
+    if settings.llm_api_key:
+        return OpenAIWriter(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            model=settings.llm_model,
+        )
+    return FakeWriter()
