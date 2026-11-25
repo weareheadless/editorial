@@ -23,8 +23,8 @@ def _brief(**social):
         "subject": "Kanai launch",
         "claims": [
             SocialClaim(
-                text="Sales opened at $4.5 million and up",
-                quote="pricing starts at $4.5 million",
+                text="Sales opened for 49 homes at $4.5 million and up",
+                quote="49 homes, pricing starts at $4.5 million",
                 source_url="https://robbreport.com/x",
                 source_sha256="abc",
                 verdict="supported",
@@ -187,8 +187,8 @@ def test_a_cover_line_from_the_promoted_page_passes():
         },
         claims=[
             SocialClaim(
-                text="Sales opened at $4.5 million and up",
-                quote="pricing starts at $4.5 million",
+                text="Sales opened for 49 homes at $4.5 million and up",
+                quote="49 homes, pricing starts at $4.5 million",
                 source_url="https://www.susimacdonald.com/kanai",
                 verdict="supported",
             )
@@ -208,3 +208,64 @@ def test_a_cover_line_with_no_source_is_refused():
     )
     artifact = build_artifact(brief, "en", "post_unsourced")
     assert _codes(verify(brief, artifact, "en")) == {"FACT_UNSOURCED"}
+
+
+def test_a_caption_figure_needs_a_claim():
+    brief = _brief(
+        copy_by_locale={
+            "en": SocialCopy(
+                kicker="KANAI, RIVIERA MAYA",
+                headline="49 homes. From $4.5 million.",
+                subline="Mandarin Oriental opened sales this month.",
+                caption="Only 12 of the residences face the water.",
+            )
+        }
+    )
+    artifact = build_artifact(brief, "en", "post_figure")
+    codes = _codes(verify(brief, artifact, "en"))
+    assert "FIGURE_UNSUPPORTED" in codes
+
+
+def test_a_caption_figure_from_a_claim_is_fine():
+    brief = _brief(
+        copy_by_locale={
+            "en": SocialCopy(
+                kicker="KANAI, RIVIERA MAYA",
+                headline="49 homes. From $4.5 million.",
+                subline="Mandarin Oriental opened sales this month.",
+                caption="The launch prices 49 homes from $4.5 million, and the water side is the first to go.",
+            )
+        }
+    )
+    artifact = build_artifact(brief, "en", "post_figure_ok")
+    assert verify(brief, artifact, "en") == []
+
+
+def test_a_url_in_the_caption_is_not_a_figure():
+    brief = _brief(
+        copy_by_locale={
+            "en": SocialCopy(
+                kicker="KANAI, RIVIERA MAYA",
+                headline="49 homes. From $4.5 million.",
+                subline="Mandarin Oriental opened sales this month.",
+                caption="The launch prices 49 homes from $4.5 million.\n\nhttps://www.susimacdonald.com/kanai?w=1600",
+            )
+        }
+    )
+    artifact = build_artifact(brief, "en", "post_url")
+    assert verify(brief, artifact, "en") == []
+
+
+def test_a_comma_after_a_figure_is_not_a_second_figure():
+    brief = _brief(
+        copy_by_locale={
+            "en": SocialCopy(
+                kicker="KANAI, RIVIERA MAYA",
+                headline="49 homes. From $4.5 million.",
+                subline="At $4.5 million, the rental and the resale are one decision.",
+                caption="The launch prices 49 homes from $4.5 million.",
+            )
+        }
+    )
+    artifact = build_artifact(brief, "en", "post_comma")
+    assert verify(brief, artifact, "en") == []

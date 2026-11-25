@@ -48,6 +48,21 @@ def _issue(code: str, detail: str) -> dict:
     return {"code": code, "detail": detail, "severity": "error"}
 
 
+def _figures(text: str) -> list[str]:
+    """The numbers a string prints, without the punctuation that follows them.
+
+    "$850,000, and" is the same figure as "$850,000 USD": a comma the sentence
+    happens to need is not a second number, and treating it as one holds copy
+    that is grounded.
+    """
+    return [number.strip(".,") for number in re.findall(r"[\d][\d,.%]*", text)]
+
+
+def _ungrounded(text: str, stated: str) -> list[str]:
+    plain = re.sub(r"https?://\S+", " ", text)
+    return [number for number in _figures(plain) if number and number not in stated]
+
+
 def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
     """Every reason a social post must not be published, as stable codes."""
     social = artifact.social
@@ -126,14 +141,29 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
             )
             continue
         # The figures are the part a model can invent. They must be in the claim.
-        missing = [
-            number for number in re.findall(r"[\d][\d,.%]*", fact.text) if number not in claim_text
-        ]
+        missing = _ungrounded(fact.text, claim_text)
         if missing:
             issues.append(
                 _issue(
                     "FACT_UNSUPPORTED",
                     f"a cover line states {', '.join(missing)}, which its claim does not: {fact.text[:90]}",
+                )
+            )
+    # The caption and the printed strings are public too. A figure is the part a
+    # writer invents when it is embellishing, so the same rule as a cover line
+    # applies: it has to be in a claim the post cites.
+    stated = " ".join(f"{claim.text} {claim.quote}" for claim in supported)
+    for field, text in (
+        ("headline", social.headline),
+        ("subline", social.subline),
+        ("caption", social.caption),
+    ):
+        missing = _ungrounded(text, stated)
+        if missing:
+            issues.append(
+                _issue(
+                    "FIGURE_UNSUPPORTED",
+                    f"the {field} states {', '.join(missing)}, which none of the post's claims does: {text[:90]}",
                 )
             )
     for claim in social.claims:

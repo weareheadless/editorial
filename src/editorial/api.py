@@ -47,6 +47,11 @@ class SocialCopyBody(BaseModel):
     voice: dict[str, Any] = {}
     brand: dict[str, Any] = {}
     evidence: list[dict[str, str]] = []
+    # The page the post promotes: its title and description are context for the
+    # caption, never a source for a figure.
+    page: dict[str, str] = {}
+    # The last captions this brand published, so one post is not a template.
+    recent_captions: list[str] = []
 
 
 def _authorize(request: Request, authorization: str | None) -> Token:
@@ -312,6 +317,8 @@ def create_app(
                 voice=body.voice,
                 brand=body.brand,
                 evidence=body.evidence,
+                page=body.page,
+                recent_captions=body.recent_captions,
             )
         except SocialCopyError as exc:
             return JSONResponse({"error": str(exc)}, status_code=502)

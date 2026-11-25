@@ -34,7 +34,8 @@ Write the four strings the post carries:
 - subline: one line that supports the headline with a fact or a consequence.
 - caption: two to four sentences for the post body, written to the reader, in the
   brand's voice. It carries the idea one step past the headline; it never repeats
-  the headline or the subline back to the reader.
+  the headline or the subline back to the reader. It may say what the promoted
+  page covers, because that page is where the reader goes next.
 
 Hard rules
 - Every number, price, date, name and place must appear in the evidence you are
@@ -51,6 +52,9 @@ Hard rules
   number only if that evidence line states it in those terms. These are optional on
   the page, so a fact that is true but dull is worse than no fact: return an empty
   list rather than padding it.
+- The numbers rule covers the caption too. The page's description is context, not
+  a source: a figure it mentions is not yours to use unless an evidence line
+  states it.
 - Write in the locale you are given.
 
 Return one JSON object and nothing else:
@@ -126,7 +130,15 @@ def _evidence_block(evidence: list[dict]) -> str:
 
 
 def user_prompt(
-    *, locale: str, subject: str, angle: str, voice: dict, brand: dict, evidence: list[dict]
+    *,
+    locale: str,
+    subject: str,
+    angle: str,
+    voice: dict,
+    brand: dict,
+    evidence: list[dict],
+    page: dict | None = None,
+    recent_captions: list[str] | None = None,
 ) -> str:
     parts = [f"Locale: {locale}", f"Subject: {subject}"]
     if angle.strip():
@@ -137,6 +149,25 @@ def user_prompt(
     voice_block = _voice_block(voice)
     if voice_block:
         parts.append(voice_block)
+    page = page or {}
+    url = str(page.get("url", "")).strip()
+    title = str(page.get("title", "")).strip()
+    description = str(page.get("description", "")).strip()
+    if url:
+        block = [f"The page this post promotes: {url}"]
+        if title:
+            block.append(f"Its title: {title}")
+        if description:
+            block.append(f"Its description: {description}")
+        parts.append("\n".join(block))
+    if recent_captions:
+        lines = ["The brand's last captions. Do not open or close the same way, and do "
+                 "not reuse a phrase from them — one post is not a template:"]
+        for caption in recent_captions[:5]:
+            cleaned = " ".join(str(caption).split())
+            if cleaned:
+                lines.append(f"- {cleaned[:400]}")
+        parts.append("\n".join(lines))
     parts.append("Evidence you may cite:\n" + _evidence_block(evidence))
     return "\n\n".join(parts)
 
@@ -198,6 +229,8 @@ class OpenAIWriter:
         voice: dict,
         brand: dict,
         evidence: list[dict],
+        page: dict | None = None,
+        recent_captions: list[str] | None = None,
     ) -> SocialCopy:
         if not self.api_key:
             raise SocialCopyError("EDITORIAL_LLM_API_KEY is not set")
@@ -216,6 +249,8 @@ class OpenAIWriter:
                         voice=voice,
                         brand=brand,
                         evidence=evidence,
+                        page=page,
+                        recent_captions=recent_captions,
                     ),
                 },
             ],
@@ -258,6 +293,8 @@ class FakeWriter:
         voice: dict,
         brand: dict,
         evidence: list[dict],
+        page: dict | None = None,
+        recent_captions: list[str] | None = None,
     ) -> SocialCopy:
         headline = (angle.strip() or subject).split(".")[0][:70].strip() or subject
         return SocialCopy(
