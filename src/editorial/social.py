@@ -63,6 +63,56 @@ def _ungrounded(text: str, stated: str) -> list[str]:
     return [number for number in _figures(plain) if number and number not in stated]
 
 
+# A Facebook caption is read in lines: the first line is the only one most people
+# see before "See more", and a page of unbroken prose is skipped. These are the
+# mechanical limits of the surface, not a house style.
+CAPTION_HOOK_CHARS = 140
+CAPTION_MAX_CHARS = 600
+
+
+def _caption_body(caption: str) -> str:
+    """The words, without the trailing block of links the caller appends."""
+    lines = [line for line in caption.splitlines() if not line.strip().startswith("http")]
+    return "\n".join(lines).strip()
+
+
+def _shape_issues(channel: str, caption: str) -> list[dict]:
+    if channel != "facebook_page":
+        return []
+    body = _caption_body(caption)
+    if not body:
+        return [_issue("CAPTION_MISSING", "a post needs a caption")]
+
+    issues: list[dict] = []
+    hook = body.split("\n", 1)[0].strip()
+    if len(hook) > CAPTION_HOOK_CHARS:
+        issues.append(
+            _issue(
+                "CAPTION_HOOK_LONG",
+                f"the first line runs {len(hook)} characters; Facebook shows about "
+                f"{CAPTION_HOOK_CHARS} before it truncates: {hook[:70]}",
+            )
+        )
+    if len(body) > CAPTION_MAX_CHARS:
+        issues.append(
+            _issue(
+                "CAPTION_TOO_LONG",
+                f"the caption runs {len(body)} characters, past the {CAPTION_MAX_CHARS} "
+                "a Page post is read to",
+            )
+        )
+    paragraphs = [block.strip() for block in re.split(r"\n\s*\n", body) if block.strip()]
+    if len(paragraphs) == 1 and len(body) > 200:
+        issues.append(
+            _issue(
+                "CAPTION_BLOB",
+                "the caption is one unbroken paragraph; a Page post is written in "
+                "lines, and this one has no line break in it",
+            )
+        )
+    return issues
+
+
 def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
     """Every reason a social post must not be published, as stable codes."""
     social = artifact.social
@@ -85,6 +135,7 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
         )
     if not social.headline.strip():
         issues.append(_issue("HEADLINE_MISSING", "a social post needs a headline"))
+    issues.extend(_shape_issues(social.channel, social.caption))
 
     if social.representation == "unrepresented":
         issues.append(

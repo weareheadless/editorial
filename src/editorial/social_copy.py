@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import httpx
 
 from .providers.writer import WriterError
+from .social import _shape_issues
 
 SYSTEM = """You write the copy for one social post, in one brand's voice. The desk has
 already decided what the post is about and gathered the evidence it may cite.
@@ -58,7 +59,12 @@ Hard rules
 - The numbers rule covers the caption too. The page's description is context, not
   a source: a figure it mentions is not yours to use unless an evidence line
   states it.
+- No emoji, no exclamation marks, no hashtags. This is not that kind of page.
 - Write in the locale you are given.
+
+Before you answer, read the caption back as it will appear in the feed: if the
+first line loses the point when Facebook cuts at 140 characters, or if the body is
+one block with no blank line in it, write it again.
 
 Return one JSON object and nothing else:
 {"kicker": "...", "headline": "...", "subline": "...", "caption": "...",
@@ -244,31 +250,34 @@ class OpenAIWriter:
         evidence: list[dict],
         page: dict | None = None,
         recent_captions: list[str] | None = None,
+        channel: str = "facebook_page",
     ) -> SocialCopy:
         if not self.api_key:
             raise SocialCopyError("EDITORIAL_LLM_API_KEY is not set")
+        messages: list[dict] = [
+            {"role": "system", "content": SYSTEM},
+            {
+                "role": "user",
+                "content": user_prompt(
+                    locale=locale,
+                    subject=subject,
+                    angle=angle,
+                    voice=voice,
+                    brand=brand,
+                    evidence=evidence,
+                    page=page,
+                    recent_captions=recent_captions,
+                ),
+            },
+        ]
         payload = {
             "model": self.model,
             "temperature": 0.6,
             "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": SYSTEM},
-                {
-                    "role": "user",
-                    "content": user_prompt(
-                        locale=locale,
-                        subject=subject,
-                        angle=angle,
-                        voice=voice,
-                        brand=brand,
-                        evidence=evidence,
-                        page=page,
-                        recent_captions=recent_captions,
-                    ),
-                },
-            ],
+            "messages": messages,
         }
         last: Exception | None = None
+        content = ""
         # A model asked for JSON sometimes answers in prose. That is one bad
         # completion, not a verdict on the subject, so it is retried.
         for _ in range(3):
@@ -292,11 +301,27 @@ class OpenAIWriter:
                     raise SocialCopyError(
                         f"the kicker does not name the place ({subject}): {copy.kicker!r}"
                     )
+                # The same shape rules editorial will hold it to, checked here so
+                # a formatting miss is one more completion instead of a held post.
+                shape = _shape_issues(channel, copy.caption)
+                if shape:
+                    raise SocialCopyError("; ".join(issue["detail"] for issue in shape))
                 return copy
             except (httpx.HTTPError, KeyError, IndexError) as exc:
                 last = exc
             except SocialCopyError as exc:
                 last = exc
+                # Tell it what was wrong with the answer it just gave, rather than
+                # asking the same question again and hoping for a different shape.
+                messages.append({"role": "assistant", "content": content})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": f"That caption was rejected: {exc}. Write the same post "
+                        "again, with the layout the brief asks for.",
+                    }
+                )
+                payload["messages"] = messages
         raise SocialCopyError(f"the writer produced no usable copy: {last}")
 
 
@@ -316,6 +341,7 @@ class FakeWriter:
         evidence: list[dict],
         page: dict | None = None,
         recent_captions: list[str] | None = None,
+        channel: str = "facebook_page",
     ) -> SocialCopy:
         headline = (angle.strip() or subject).split(".")[0][:70].strip() or subject
         return SocialCopy(

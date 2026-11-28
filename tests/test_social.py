@@ -269,3 +269,58 @@ def test_a_comma_after_a_figure_is_not_a_second_figure():
     )
     artifact = build_artifact(brief, "en", "post_comma")
     assert verify(brief, artifact, "en") == []
+
+
+def _caption_brief(caption: str):
+    return _brief(
+        copy_by_locale={
+            "en": SocialCopy(
+                kicker="KANAI, RIVIERA MAYA",
+                headline="49 homes. From $4.5 million.",
+                subline="Mandarin Oriental opened sales this month.",
+                caption=caption,
+            )
+        }
+    )
+
+
+def test_a_blob_of_caption_is_refused():
+    brief = _caption_brief(
+        "A branded residence is a different product from a beachfront villa and the "
+        "difference is not only in the finishes or in the management contract but in "
+        "who the buyer is and what they expect to happen after they sign, which is "
+        "why the paperwork deserves the same attention as the view."
+    )
+    codes = _codes(verify(brief, build_artifact(brief, "en", "post_blob"), "en"))
+    assert "CAPTION_BLOB" in codes
+
+
+def test_a_caption_written_in_lines_passes():
+    brief = _caption_brief(
+        "A branded residence is not a beachfront villa.\n\n"
+        "The difference is in the management contract and in who the buyer is.\n\n"
+        "Ask to see the contract before the finishes."
+    )
+    assert verify(brief, build_artifact(brief, "en", "post_lines"), "en") == []
+
+
+def test_a_first_line_facebook_will_cut_is_refused():
+    brief = _caption_brief(
+        "A branded residence is a different product from a beachfront villa, and the difference is not in the finishes but in the management contract itself.\n\nShort body."
+    )
+    codes = _codes(verify(brief, build_artifact(brief, "en", "post_hook"), "en"))
+    assert "CAPTION_HOOK_LONG" in codes
+
+
+def test_a_caption_that_would_be_cut_but_is_still_readable_passes():
+    # 500 is under the limit; the hook rule is the only length rule that binds.
+    brief = _caption_brief("Short hook.\n\n" + ("A sentence that carries it. " * 18).strip())
+    codes = _codes(verify(brief, build_artifact(brief, "en", "post_long"), "en"))
+    assert "CAPTION_HOOK_LONG" not in codes
+
+
+def test_the_link_the_caller_appends_is_not_the_caption():
+    brief = _caption_brief(
+        "Short hook.\n\nOne paragraph.\n\nhttps://www.susimacdonald.com/kanai?a=1600,b=900"
+    )
+    assert verify(brief, build_artifact(brief, "en", "post_link"), "en") == []
