@@ -33,6 +33,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from ..models import Brief, Source, utcnow
+from . import llm
 
 
 class ResearchError(RuntimeError):
@@ -563,3 +564,75 @@ def build_discovery(settings: Any) -> DeepSeekDiscovery | None:
         base_url=str(getattr(settings, "deepseek_base_url", DEEPSEEK_BASE_URL)),
         model=str(getattr(settings, "deepseek_model", "deepseek-flash")),
     )
+
+
+class ChatDiscovery(DeepSeekDiscovery):
+    """Discovery through the shared provider chain instead of DeepSeek's tools.
+
+    DeepSeek's `tools/search` and `tools/fetch` are a single account: when that
+    balance is out, a topic-only brief can neither search nor read and the week
+    is lost — which is what happened to the 2026-11-30 run. This asks the same
+    question over the ordinary chat protocol and accepts the same answer, a list
+    of URLs, then fetches each page locally with the reader the other providers
+    already use.
+
+    It is weaker than DeepSeek's own grounded search and says so: the URLs are a
+    model's suggestion, but the *text* is still read from the page, so the quote
+    verifier's guarantee is unchanged. A model that names a page which does not
+    exist costs a failed fetch, not an unverified claim.
+    """
+
+    def discover(
+        self, brief: Brief, *, limit: int = 8
+    ) -> tuple[list[Source], list[str]]:
+        errors: list[str] = []
+        seen: set[str] = set()
+        found: list[str] = []
+        for query in self.queries(brief):
+            try:
+                data, _provider = llm.chat(
+                    system=(
+                        "You find primary sources for a researcher. Return only URLs, "
+                        "one per line, most authoritative first. No commentary, no "
+                        "markdown, no numbering."
+                    ),
+                    user=self._research_prompt(brief) + f"\n\nSearch for: {query}",
+                    payload={"temperature": 0.2},
+                    timeout=self.research_timeout,
+                )
+                answer = str(
+                    (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                )
+            except llm.LLMUnavailable as exc:
+                errors.append(str(exc))
+                continue
+            for match in re.findall(r"https?://[^\s<>\"')]+", answer):
+                url = match.rstrip(".,;:")
+                if url and url not in seen:
+                    seen.add(url)
+                    found.append(url)
+            if len(found) >= limit:
+                break
+        sources: list[Source] = []
+        for url in found[:limit]:
+            if len(sources) >= limit:
+                break
+            try:
+                sources.append(fetch_source(url))
+            except ResearchError as exc:
+                errors.append(str(exc))
+        return sources, errors
+
+
+def build_discovery_chain(settings: Any) -> DeepSeekDiscovery | None:
+    """Discovery over DeepSeek when it has a key, else over the provider chain.
+
+    One host credential covers every tenant either way; a tenant is never given
+    a research key. This only decides *which* host credential asks the question.
+    """
+    direct = build_discovery(settings)
+    if direct is not None:
+        return direct
+    if not llm.chain():
+        return None
+    return ChatDiscovery(api_key="chain", base_url="", model="")

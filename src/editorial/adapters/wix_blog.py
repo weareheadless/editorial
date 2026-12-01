@@ -262,9 +262,14 @@ class WixBlogClient:
     def member_id(self, nickname: str) -> str:
         body = self.request("GET", "/members/v1/members",
                             params={"fieldsets": "PUBLIC", "paging.limit": 100})
+        # Compared with whitespace collapsed: the Headless project stores her as
+        # "Susana  C. Macdonald" with two spaces, and an exact match on that is
+        # a trap for the next person to set the env var.
+        wanted = " ".join(nickname.split()).casefold()
         matches = [row for row in body.get("members") or []
-                   if str((row.get("profile") or {}).get("nickname") or "").casefold()
-                   == nickname.casefold()]
+                   if " ".join(
+                       str((row.get("profile") or {}).get("nickname") or "").split()
+                   ).casefold() == wanted]
         if len(matches) != 1 or not matches[0].get("id"):
             raise AdapterError(f"Wix Blog author {nickname!r} is missing or ambiguous")
         return str(matches[0]["id"])
@@ -351,9 +356,20 @@ class WixBlogAdapter:
     def from_env(cls) -> "WixBlogAdapter":
         return cls(
             api_key=os.getenv("WIX_API_KEY", "").strip(),
-            site_id=os.getenv("WIX_SITE_ID", "").strip(),
+            # The Headless project is the site a visitor reads. The Editor
+            # project (`WIX_SITE_ID`) is legacy, and a post written there is
+            # published into a blog nothing serves.
+            site_id=(
+                os.getenv("WIX_CMS_SITE_ID", "").strip()
+                or os.getenv("WIX_SITE_ID", "").strip()
+            ),
             api_base=os.getenv("WIX_API_BASE", "https://www.wixapis.com").strip(),
-            author_nickname=os.getenv("WIX_AUTHOR_NICKNAME", "Susi MacDonald").strip(),
+            # The byline is the member's nickname on *this* project, which is
+            # not always the same string as on the old one: the Headless project
+            # holds her as "Susana  C. Macdonald", so the Editor's "Susi
+            # MacDonald" matched nothing and every publish failed at the
+            # destination after the article had already been written.
+            author_nickname=os.getenv("WIX_AUTHOR_NICKNAME", "Susana  C. Macdonald").strip(),
         )
 
     def describe(self) -> dict[str, Any]:
