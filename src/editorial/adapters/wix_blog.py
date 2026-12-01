@@ -207,11 +207,20 @@ def _slug(value: str) -> str:
 
 
 def _seo_tags(title: str, description: str, keywords: list[str]) -> dict[str, Any]:
+    """The post's search appearance, as Wix needs to be told it.
+
+    `custom` is not cosmetic. Sending `custom: false` marks the title as generated
+    rather than authored, and Wix regenerates it at publish: the 2026-W49 post was
+    asked for "Tulum's 2026 Slowdown Is a Demand Story, Not a Discount" and went
+    live titled "Riviera Maya Real Estate Market 2026: What Tulum's Slowdown
+    Means". `seoTitle` is also set, because that is the field the Blog app reads
+    back and the one an editor edits by hand.
+    """
     return {
         "tags": [
-            {"type": "title", "children": title, "custom": False, "disabled": False},
+            {"type": "title", "children": title, "custom": True, "disabled": False},
             {"type": "meta", "props": {"name": "description", "content": description},
-             "children": "", "custom": False, "disabled": False},
+             "children": "", "custom": True, "disabled": False},
         ],
         "settings": {"keywords": [
             {"term": keyword, "isMain": index == 0, "origin": "Editorial"}
@@ -584,6 +593,10 @@ class WixBlogAdapter:
                 credit={"text": cover["credit_text"], "url": cover["credit_url"]} if cover else None,
                 cover=cover,
             ),
+            # `seoTitle` is the field the Blog app keeps for the authored title;
+            # `seoData` carries the rendered tags. Both are sent because Wix
+            # derives one from the other and had been quietly regenerating ours.
+            "seoTitle": (artifact.meta_title or artifact.title)[:120],
             "seoData": _seo_tags(
                 artifact.meta_title or artifact.title,
                 artifact.meta_description or artifact.excerpt,

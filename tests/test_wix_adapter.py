@@ -261,3 +261,23 @@ def test_no_cover_no_image_node():
 
     doc = ricos_document("Some prose.", cover=None)
     assert all(node["type"] != "IMAGE" for node in doc["nodes"])
+
+
+def test_the_authored_seo_title_is_marked_authored():
+    """Wix regenerates a title it thinks it wrote.
+
+    The first published post asked for "Tulum's 2026 Slowdown Is a Demand Story,
+    Not a Discount" and went live as "Riviera Maya Real Estate Market 2026: What
+    Tulum's Slowdown Means". The draft carried `custom: false` on the title tag,
+    which tells Wix the title is generated and may be rewritten. The same post
+    carried no `seoTitle` at all, so there was nothing for the Blog app to prefer.
+    """
+    from editorial.adapters.wix_blog import _seo_tags
+
+    tags = _seo_tags("The title we chose", "A description.", ["a keyword"])
+    title = next(tag for tag in tags["tags"] if tag["type"] == "title")
+    meta = next(tag for tag in tags["tags"] if tag["type"] == "meta")
+
+    assert title["children"] == "The title we chose"
+    assert title["custom"] is True, "custom=false means 'generated', and Wix rewrites those"
+    assert meta["custom"] is True
