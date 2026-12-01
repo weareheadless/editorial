@@ -278,6 +278,18 @@ def _write_prompt(
         )
     if brief.topic.notes:
         parts.append(f"Editorial notes: {brief.topic.notes}")
+    # The research's own reading, as context to think with. Deliberately not
+    # framed as rules: this is what the analyst concluded, alongside the
+    # quotations that support it, and the writer decides what the piece argues.
+    if brief.evidence.context.strip():
+        parts.append(
+            "What this week's research already understands about the subject. "
+            "This is context to think with, not a source to quote and not an "
+            "instruction to follow — it is the analysis behind the assignment, so "
+            "use it to understand what is happening and why it matters to the "
+            "reader, then write your own piece:\n"
+            + brief.evidence.context.strip()[:6000]
+        )
     if issues:
         parts.append(
             "The verifier rejected these passages; fix or remove them:\n- " + "\n- ".join(issues[:20])
@@ -296,13 +308,25 @@ def _write_prompt(
         "Every factual sentence must be supported by one of these quotes. Do not add "
         "numbers, prices, dimensions, dates, names or claims that no quote supports. "
         "If the quotes do not answer part of the question, leave that part out.\n\n"
-        # The quote may be in another language than the article. That is not a
-        # reason to write the article in the quote's language.
-        f"A quote may be written in a different language than {locale}, which is the "
-        f"language of this draft. Keep the quote exactly as given and write your own "
-        f"sentences in {locale}: say what the quote means, let the original words "
-        "stand as the citation, and never switch your narration into the quote's "
-        "language.\n\n"
+        # A quotation is what a source said. It is not the material the article
+        # is made of, and it is not a paragraph. This used to say only "keep the
+        # quote and narrate in the locale", which produced English articles
+        # carrying six long Spanish sentences with the meaning restated after
+        # each: a bilingual transcript rather than an analysis. The reader of an
+        # English article is reading English, so the piece says what the source
+        # establishes in its own words and quotes only where the source's own
+        # phrasing earns its place.
+        f"Quotations are evidence, not material. The reader of this {locale} piece "
+        f"is reading {locale}, so your own sentences — the argument, the context, "
+        "the numbers explained — are what the piece is made of. A quotation earns "
+        "its place by what it adds: a decision stated in someone's own words, a "
+        "figure a report publishes. When one does, keep the words that matter "
+        "verbatim, render the rest in your own sentence, and carry on. Do not "
+        "paste a paragraph of a source and gloss it afterwards, and do not build "
+        "the piece out of alternating quotation and restatement.\n\n"
+        f"When a source is not in {locale}, its substance belongs in your own "
+        f"{locale} sentences; quote the short phrase that carries the weight, not "
+        "the whole claim.\n\n"
         "Return JSON with keys: title, dek, slug, body_markdown, outline (array), "
         "excerpt, meta_title, meta_description, quote_pull, tags (array), category, "
         "claims (array of {text, quote_id}), image_queries (array of "
@@ -481,6 +505,18 @@ def _verdict_prompt(
         "written. That is the normal shape of a piece that should not run. Do not "
         "refuse something merely because it is plain: plain and useful is a "
         "success.\n\n"
+        # The gate is an editor, not a checklist. It is told the one thing that
+        # a reader of a piece in this language will notice immediately and that
+        # no mechanical check can judge: whether the article reads as writing in
+        # its own language, or as a transcript of sources in another one.
+        f"You are reading the {locale} edition, and the evidence behind it is "
+        "largely in another language. Judge whether this reads as a piece written "
+        f"in {locale} for its reader, or as sources being relayed. A reader who "
+        "wants the analysis, not a translation with commentary, is the test. If "
+        "whole sentences of another language carry the argument, or the piece "
+        "alternates between a quotation and its restatement, that is not a style "
+        "choice — it is the analysis missing, and it is grounds to refuse.\n\n"
+
         'Return JSON: {"decision": "accept"|"refuse", "reason": "accepted"|'
         '"out_of_beat"|"unsupported_by_business"|"no_distinct_value"|"no_thesis"|'
         '"evidence_insufficient", "rationale": "one or two sentences naming the '

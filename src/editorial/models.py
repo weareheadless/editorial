@@ -171,6 +171,16 @@ class EvidenceInput(BaseModel):
     source_urls: list[str] = Field(default_factory=list)
     bundle_path: str = ""
     min_sources: int = 1
+    # What the caller's research already understands, in its own words: the
+    # thesis it reached, the context behind it, the position it takes and the
+    # pressure it documents. This is CONTEXT, not a rule book and not a source.
+    #
+    # The weekly pipeline researches fifteen cities in depth and then used to
+    # hand the writer twelve URLs and nothing else, so the writer met a Spanish
+    # newspaper page with no English understanding to write from and could only
+    # quote it. A writer given the research's own reading has something to say;
+    # one given only quotations has only quotations to offer.
+    context: str = ""
 
 
 class Policy(BaseModel):

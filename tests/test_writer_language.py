@@ -65,9 +65,12 @@ def test_the_draft_is_told_which_language_its_own_sentences_belong_in():
         quotes=[_quote()],
     )
 
-    assert "may be written in a different language than en" in prompt
-    assert "write your own sentences in en" in prompt
-    assert "never switch your narration into the quote's language" in prompt
+    # The rule is now about what the article is made of, not about which
+    # language a quotation may be in: the writer's own sentences carry the
+    # piece, and a quotation earns its place rather than being pasted.
+    assert "Quotations are evidence, not material" in prompt
+    assert "the reader of this en piece" in prompt.lower()
+    assert "Do not paste a paragraph of a source" in prompt
     # The quote itself is still handed over exactly as the source wrote it.
     assert _quote().quote in prompt
 
@@ -81,9 +84,9 @@ def test_the_spanish_edition_asks_for_spanish_where_the_english_one_asks_for_eng
         brief=_brief(), locale="en", coverage=Coverage(), previous=None, issues=[], quotes=quotes
     )
 
-    assert "write your own sentences in es" in spanish
-    assert "write your own sentences in en" in english
-    assert "write your own sentences in en" not in spanish
+    assert "the reader of this es piece" in spanish.lower()
+    assert "the reader of this en piece" in english.lower()
+    assert "the reader of this en piece" not in spanish.lower()
 
 
 def test_a_revision_still_carries_the_language_rule():
@@ -97,7 +100,7 @@ def test_a_revision_still_carries_the_language_rule():
         quotes=[_quote()],
     )
 
-    assert "write your own sentences in en" in prompt
+    assert "Quotations are evidence, not material" in prompt
     assert "Fix the opening." in prompt
 
 
@@ -112,3 +115,46 @@ def test_the_review_pass_is_asked_to_catch_a_language_slip():
     assert "report a language failure" in prompt
     # A verbatim quote in another language must not be flagged as a fault.
     assert "quoted verbatim in another language is correct" in prompt
+
+
+def test_research_context_reaches_the_writer():
+    """The writer used to be given quotations and nothing else.
+
+    The weekly research reaches a thesis, a market reading and the pressure it
+    documents, all in English. The brief passed twelve URLs instead, so the
+    writer met Spanish newspaper pages with no understanding to write from and
+    could only quote them. The context is handed over as something to think with,
+    explicitly not as rules and not as a source to quote.
+    """
+    from editorial.models import Brief, Coverage, Claim
+    from editorial.providers.writer import _write_prompt
+
+    brief = Brief(
+        tenant="t",
+        topic={"question": "What does the slowdown mean?", "angle": "Explain it."},
+        locales=["en"],
+        evidence={"context": "The market is corrective and oversupplied. Air arrivals fell 45%."},
+    )
+    prompt = _write_prompt(
+        brief=brief, locale="en", coverage=Coverage(), previous=None,
+        issues=[], quotes=[Claim(text="t", quote="x" * 60, source_id="s1")],
+    )
+    assert "research already understands" in prompt
+    assert "Air arrivals fell 45%" in prompt
+    # Context, not instruction.
+    assert "context to think with" in prompt
+    assert "not an instruction to follow" in prompt
+
+
+def test_the_gate_judges_whether_it_reads_as_writing():
+    """The gate is an editor, so it is told what a reader would notice."""
+    from editorial.models import Artifact, Brief
+    from editorial.providers.writer import _verdict_prompt
+
+    brief = Brief(tenant="t", topic={"question": "Q?"}, locales=["en"])
+    artifact = Artifact(locale="en", title="T", body_markdown="x" * 200)
+    prompt = _verdict_prompt(brief, artifact, "en", None)
+    assert "reads as a piece written in en" in prompt
+    assert "grounds to refuse" in prompt
+    # It still decides freely: the refusal reasons are unchanged.
+    assert "no_distinct_value" in prompt
