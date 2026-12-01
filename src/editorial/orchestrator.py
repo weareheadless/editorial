@@ -541,6 +541,22 @@ class Orchestrator:
             )
         if issues:
             if post.brief.policy.on_unverified == "hold":
+                # The draft is kept before the post is held. A hold is an
+                # editorial outcome, and the only way to review one is to read
+                # what was refused — otherwise "held" is a word and the evidence
+                # for the decision disappears with the process.
+                artifact.status = "held"
+                artifact.editorial["hold"] = {
+                    "reason": f"{len(issues)} unsupported claim(s) after {attempt} correction round(s)",
+                    "unsupported": [
+                        {"text": claim.text[:300], "quote": claim.quote[:300],
+                         "source_id": claim.source_id, "note": claim.note}
+                        for claim in verifier.unsupported(artifact)
+                    ],
+                }
+                artifact.post_id = post.id
+                self.store.put_artifact(artifact)
+                post.artifacts[artifact.locale] = artifact
                 raise Hold(
                     f"{artifact.locale} still has {len(issues)} unsupported claim(s) "
                     f"after {attempt} correction round(s)"

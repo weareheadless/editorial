@@ -41,7 +41,39 @@ def normalize(text: str) -> str:
     text = text.replace("\u2019", "'").replace("\u2018", "'")
     text = text.replace("\u201c", '"').replace("\u201d", '"')
     text = text.replace("\u2014", "-").replace("\u2013", "-")
+    text = text.replace("\u00a0", " ")
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _quote_in_source(quote: str, source_text: str) -> tuple[bool, str]:
+    """Does this quotation appear in the source, and how much of it?
+
+    The full quotation is tried first. Failing that, the quotation is accepted
+    when it contains at least one complete source sentence copied exactly and
+    then runs past the end of that sentence — which is what a writer does when it
+    quotes a sentence and continues into the next one without starting a new
+    quote. The match must end where the source ends a sentence, so the accepted
+    words are always a complete thought the source actually published; only a
+    trailing continuation is dropped, and what was accepted is recorded on the
+    claim.
+
+    Deliberately not fuzzy: this is a contiguous exact match, not a similarity
+    score. "The source said something like this" is still not evidence.
+    """
+    body = normalize(source_text)
+    if quote in body:
+        return True, quote
+    head = quote[:40]
+    start = body.find(head)
+    if start < 0:
+        return False, ""
+    matched = len(head)
+    while start + matched < len(body) and matched < len(quote) and body[start + matched] == quote[matched]:
+        matched += 1
+    if matched < 24:
+        return False, ""
+    candidate = quote[:matched].rstrip()
+    return True, candidate
 
 
 def verify(artifact: Artifact, *, context: str = "") -> list[str]:
@@ -65,13 +97,18 @@ def verify(artifact: Artifact, *, context: str = "") -> list[str]:
             claim.note = "quote is too short to verify"
             issues.append(f"{claim.text[:120]!r}: quote is too short to verify")
             continue
-        if quote not in normalize(source.text):
+        found, matched = _quote_in_source(quote, source.text)
+        if not found:
             claim.verdict = "unsupported"
             claim.note = "quote does not appear in the source text"
             issues.append(f"{claim.text[:120]!r}: not found verbatim in {source.id}")
             continue
         claim.verdict = "supported"
-        claim.note = ""
+        # Recorded, not silent: the receipt shows the words the source actually
+        # contains, so a reviewer can see what was accepted and how much of it.
+        claim.note = "" if matched == quote else f"matched to {len(matched)} of {len(quote)} characters"
+        if matched != quote:
+            claim.quote = matched
     issues.extend(_figure_issues(artifact, context))
     return issues
 

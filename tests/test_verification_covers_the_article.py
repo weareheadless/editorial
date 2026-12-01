@@ -155,3 +155,70 @@ def test_strip_removes_the_flagged_sentence(monkeypatch):
     verify(data)
     strip(data)
     assert "not in the source at all" not in data.body_markdown
+
+
+# -- a quotation that ends where the reader's paragraph ended ----------------
+
+def test_a_quote_ending_on_a_paragraph_break_is_still_in_the_source():
+    """The failure that held a real weekly run, eight times.
+
+    Five of the eight unsupported claims matched the source for 219 to 225 of
+    226 characters and failed on the final full stop, because the reader stored
+    the page in paragraphs and the sentence's end coincided with a break. The
+    words were there; the punctuation was the pagination's.
+    """
+    text = (
+        "El sector inmobiliario de la Riviera Maya reportó una desaceleración en "
+        "sus ventas durante 2026. Se trató de un ajuste"
+    )
+    quote = (
+        "El sector inmobiliario de la Riviera Maya reportó una desaceleración en "
+        "sus ventas durante 2026."
+    )
+    data = artifact(
+        "## Lo que dice el informe\n\nSales slowed during 2026, the report said.",
+        [claim("Sales slowed during 2026, the report said.", quote)],
+        text=text,
+    )
+    assert verify(data) == []
+
+
+def test_a_quote_that_runs_one_clause_past_a_paragraph_break_is_accepted_to_the_break():
+    """The writer continuing into the next paragraph is not a fabrication."""
+    text = (
+        "Existe un componente estructural, pues la oferta de viviendas construidas "
+        "en los últimos años superó la demanda. "
+        "En Tulum las unidades vendidas pasaron de 3 mil 487 a mil 711."
+    )
+    quote = (
+        "Existe un componente estructural, pues la oferta de viviendas construidas "
+        "en los últimos años superó la demanda, donde las unidades vendidas pasaron "
+        "de 3 mil 487 a mil 711."
+    )
+    data = artifact(
+        "## La causa\n\nSupply built faster than demand.",
+        [claim("Supply built faster than demand.", quote)],
+        text=text,
+    )
+    assert verify(data) == []
+    # What was accepted is what the source says, and the shortening is recorded.
+    assert data.claims[0].quote.endswith("superó la demanda")
+    assert "matched to 111 of 172" in data.claims[0].note
+
+
+def test_a_quote_that_is_not_in_the_source_at_all_still_fails():
+    """Relaxing the boundary must not relax the rule."""
+    data = artifact(
+        "## Lo que dice el informe\n\nPrices collapsed 62 percent.",
+        [claim("Prices collapsed 62 percent.", "Los precios se desplomaron un 62 por ciento en toda la costa.")],
+    )
+    assert any("not found verbatim" in issue for issue in verify(data))
+
+
+def test_a_short_quote_is_not_rescued_by_the_boundary_rule():
+    # The accepted prefix is "Las ventas", which is under the evidence floor.
+    data = artifact(
+        "## A\n\nLas ventas.",
+        [claim("Las ventas.", "Las ventas. Otra frase distinta aqui.")],
+    )
+    assert any("not found verbatim" in issue for issue in verify(data))
