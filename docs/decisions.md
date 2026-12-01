@@ -112,6 +112,50 @@ publishers (Grazia, Byrdie, WWD) answer a plain crawler with 403 and the Fetch
 API returns them as Markdown. One host credential covers every tenant; a tenant
 is never given a research key.
 
+## 010 — A provider account is not a single point of failure
+
+**Context.** The week of 2026-11-30 lost three jobs in the same hour: the weekly
+article failed with `402 Payment Required` from Entrim, every city guide failed
+with `APIStatusError` from the same account, and the newsletter fell back to its
+last resort. Each call site named exactly one provider and had nowhere to go, so
+one balance reaching zero silently skipped the week. Nothing reported it as a
+provider problem; the article was recorded as a writer failure.
+
+**Decision.** Model credentials are host configuration in one file,
+`/SOCIAL/configs/llm.env`, holding three accounts. `providers/llm.py` walks them
+in order, each with the model id that gateway actually answers to, and moves to
+the next only when the *account* is the problem — a `401`, `402`, `403`, `404`,
+`429` or a quota/model-unavailable message. A `400` is raised at once: the
+request is wrong at every provider, and retrying it three times turns one honest
+error into three. `LLM_CHAIN` reorders the list; a key set explicitly in
+`EDITORIAL_LLM_API_KEY` still pins one provider, so a test or a fixture never
+reaches the network.
+
+**Consequence.** A dead balance costs a retry, not the week. `LLMUnavailable`
+carries every provider's own reason, so the next failure names all three
+accounts instead of blaming the writer. The artifact records
+`provider:model` — the account that actually wrote, not the one configured.
+Discovery falls back the same way: `ChatDiscovery` asks the chain for URLs and
+still fetches each page itself, so 009's guarantee survives — the text is read
+from the page, never from the model's answer.
+
+## 011 — Write where the site reads
+
+**Context.** The public site renders the Headless project's blog
+(`WIX_CMS_SITE_ID`), but the weekly article published into the Editor project
+(`WIX_SITE_ID`). The 2026-11 posts were published, readable through the API, and
+**404 on www.susimacdonald.com**. Meanwhile a second, half-migrated blog sat in
+the Headless project with the same slugs and no rendered content, which made the
+mistake look like a rendering bug rather than a destination error.
+
+**Decision.** `WIX_SITE_ID` is the legacy Editor project and is not a content
+destination. Anything that reads or writes what a visitor sees resolves the CMS
+project: `wix_blog/api.py`, `build_editorial_brief.py`, the editorial
+`WixBlogAdapter`, and `mcp_server.config.WIX_BLOG_SITE_ID`.
+
+**Consequence.** A published post is a page a reader can open. The test is not
+"did the API accept it" but "does the URL return 200", which is what caught this.
+
 ## Deliberately deferred
 
 - Image generation and alt text (artifact has `assets`, unused).

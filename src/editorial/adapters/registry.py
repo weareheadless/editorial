@@ -7,10 +7,11 @@ from typing import Any
 from .base import AdapterError, AdapterUnavailable, PublishAdapter
 from .filesystem import FilesystemAdapter
 from .webhook import WebhookAdapter
+from .wix_blog import WixBlogAdapter
 
 DOCUMENTED = {
+    "wix_blog": "Wix Blog API (needs WIX_API_KEY, WIX_SITE_ID, and EDITORIAL_ADAPTERS=wix_blog)",
     "payload": "site-agent Payload articles (needs payload gateway URL + service credential)",
-    "wix_blog": "Wix Blog API (needs WIX_API_KEY, WIX_SITE_ID)",
     "worker_d1": "Cloudflare Worker ingest (needs ingest URL + bearer secret)",
     "lemmy": "Lemmy community post (needs instance, community, credential)",
 }
@@ -46,6 +47,8 @@ class Registry:
             self._adapters["webhook"] = WebhookAdapter(
                 allowed_hosts=webhook_allowed_hosts or set()
             )
+        if "wix_blog" in enabled:
+            self._adapters["wix_blog"] = WixBlogAdapter.from_env()
         for adapter_id in DOCUMENTED:
             self._adapters.setdefault(adapter_id, _Unavailable(adapter_id))
 

@@ -262,6 +262,29 @@ def plan_images(
     queries = queries or {}
     cover_query = (queries.get("") or "").strip() or keyword
     cover = _pick(_search(cover_query), f"{seed}:cover:{cover_query}", used, cover_query)
+    if cover is None:
+        # The writer's cover phrase is often too specific for a stock library:
+        # "Tulum condominium construction site" returns nothing at all, so the
+        # article publishes with no picture while every other query worked.
+        # Broaden it a word at a time before giving up — the subject is still
+        # the subject with one adjective fewer.
+        # Broadening stops at two words. Cutting all the way to "Tulum" returns
+        # a photograph of a woman on a rock, which is a picture of the place and
+        # not of the piece; two words ("Tulum construction") still describe the
+        # article and are broad enough for the library to have something.
+        words = cover_query.split()
+        while cover is None and len(words) > 2:
+            words = words[:-1]
+            broader = " ".join(words)
+            cover = _pick(_search(broader), f"{seed}:cover:{broader}", used, broader)
+            if cover is not None:
+                cover_query = broader
+    if cover is None:
+        # Last resort: the article's own keyword, which is what the piece is
+        # about rather than a phrase about it.
+        cover = _pick(_search(keyword), f"{seed}:cover:{keyword}", used, keyword)
+        if cover is not None:
+            cover_query = keyword
     if cover is not None:
         used.add(str(cover.get("id")))
         assets.append(

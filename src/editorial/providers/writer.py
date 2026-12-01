@@ -10,6 +10,7 @@ from typing import Any, Protocol
 import httpx
 
 from ..models import SHAPES, Artifact, Brief, Claim, Coverage, Plan, Source, Verdict, slugify
+from . import llm
 from .verify import normalize
 from .voice import Voice
 
@@ -277,6 +278,18 @@ def _write_prompt(
         )
     if brief.topic.notes:
         parts.append(f"Editorial notes: {brief.topic.notes}")
+    # The research's own reading, as context to think with. Deliberately not
+    # framed as rules: this is what the analyst concluded, alongside the
+    # quotations that support it, and the writer decides what the piece argues.
+    if brief.evidence.context.strip():
+        parts.append(
+            "What this week's research already understands about the subject. "
+            "This is context to think with, not a source to quote and not an "
+            "instruction to follow — it is the analysis behind the assignment, so "
+            "use it to understand what is happening and why it matters to the "
+            "reader, then write your own piece:\n"
+            + brief.evidence.context.strip()[:6000]
+        )
     if issues:
         parts.append(
             "The verifier rejected these passages; fix or remove them:\n- " + "\n- ".join(issues[:20])
@@ -295,13 +308,25 @@ def _write_prompt(
         "Every factual sentence must be supported by one of these quotes. Do not add "
         "numbers, prices, dimensions, dates, names or claims that no quote supports. "
         "If the quotes do not answer part of the question, leave that part out.\n\n"
-        # The quote may be in another language than the article. That is not a
-        # reason to write the article in the quote's language.
-        f"A quote may be written in a different language than {locale}, which is the "
-        f"language of this draft. Keep the quote exactly as given and write your own "
-        f"sentences in {locale}: say what the quote means, let the original words "
-        "stand as the citation, and never switch your narration into the quote's "
-        "language.\n\n"
+        # A quotation is what a source said. It is not the material the article
+        # is made of, and it is not a paragraph. This used to say only "keep the
+        # quote and narrate in the locale", which produced English articles
+        # carrying six long Spanish sentences with the meaning restated after
+        # each: a bilingual transcript rather than an analysis. The reader of an
+        # English article is reading English, so the piece says what the source
+        # establishes in its own words and quotes only where the source's own
+        # phrasing earns its place.
+        f"Quotations are evidence, not material. The reader of this {locale} piece "
+        f"is reading {locale}, so your own sentences — the argument, the context, "
+        "the numbers explained — are what the piece is made of. A quotation earns "
+        "its place by what it adds: a decision stated in someone's own words, a "
+        "figure a report publishes. When one does, keep the words that matter "
+        "verbatim, render the rest in your own sentence, and carry on. Do not "
+        "paste a paragraph of a source and gloss it afterwards, and do not build "
+        "the piece out of alternating quotation and restatement.\n\n"
+        f"When a source is not in {locale}, its substance belongs in your own "
+        f"{locale} sentences; quote the short phrase that carries the weight, not "
+        "the whole claim.\n\n"
         "Return JSON with keys: title, dek, slug, body_markdown, outline (array), "
         "excerpt, meta_title, meta_description, quote_pull, tags (array), category, "
         "claims (array of {text, quote_id}), image_queries (array of "
@@ -480,6 +505,18 @@ def _verdict_prompt(
         "written. That is the normal shape of a piece that should not run. Do not "
         "refuse something merely because it is plain: plain and useful is a "
         "success.\n\n"
+        # The gate is an editor, not a checklist. It is told the one thing that
+        # a reader of a piece in this language will notice immediately and that
+        # no mechanical check can judge: whether the article reads as writing in
+        # its own language, or as a transcript of sources in another one.
+        f"You are reading the {locale} edition, and the evidence behind it is "
+        "largely in another language. Judge whether this reads as a piece written "
+        f"in {locale} for its reader, or as sources being relayed. A reader who "
+        "wants the analysis, not a translation with commentary, is the test. If "
+        "whole sentences of another language carry the argument, or the piece "
+        "alternates between a quotation and its restatement, that is not a style "
+        "choice — it is the analysis missing, and it is grounds to refuse.\n\n"
+
         'Return JSON: {"decision": "accept"|"refuse", "reason": "accepted"|'
         '"out_of_beat"|"unsupported_by_business"|"no_distinct_value"|"no_thesis"|'
         '"evidence_insufficient", "rationale": "one or two sentences naming the '
@@ -693,27 +730,52 @@ class OpenAIWriter:
     def __init__(
         self,
         *,
-        base_url: str,
-        api_key: str,
-        model: str,
+        base_url: str = "",
+        api_key: str = "",
+        model: str = "",
         timeout: float = 120.0,
+        providers: list[llm.Provider] | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        # The chain, resolved once so a run does not re-read the key file on
+        # every one of its two dozen model calls. A caller that names one
+        # provider explicitly keeps exactly that one, which is what the tests
+        # and the fixtures expect.
+        self._providers = providers
+        # Which provider actually wrote the last draft. The artifact records
+        # this instead of the model that was merely configured: with a chain the
+        # two are different whenever the first account was out.
+        self.last_model = model
+
+    @property
+    def providers(self) -> list[llm.Provider]:
+        if self._providers is not None:
+            return self._providers
+        if self.api_key:
+            self._providers = [
+                llm.Provider(
+                    name="configured",
+                    base_url=self.base_url or "https://api.openai.com/v1",
+                    api_key=self.api_key,
+                    model=self.model,
+                )
+            ]
+        else:
+            self._providers = llm.chain()
+        return self._providers
 
     def _call(self, system: str, user: str) -> dict[str, Any]:
-        if not self.api_key:
-            raise WriterError("EDITORIAL_LLM_API_KEY is not set")
+        if not self.providers:
+            raise WriterError(
+                "no writer is configured: set EDITORIAL_LLM_API_KEY, or put provider "
+                "keys in /SOCIAL/configs/llm.env"
+            )
         payload = {
-            "model": self.model,
             "temperature": 0.4,
             "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
         }
         last: Exception | None = None
         # A long rewrite over several sources is where an upstream connection
@@ -723,23 +785,22 @@ class OpenAIWriter:
         # now, which failed a fully researched post on the first fumble.
         for attempt in range(3):
             try:
-                response = httpx.post(
-                    f"{self.base_url}/chat/completions",
-                    json=payload,
+                data, provider = llm.chat(
+                    system=system,
+                    user=user,
+                    payload=payload,
                     timeout=self.timeout,
-                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    providers=self.providers,
                 )
-                if response.status_code in {429, 500, 502, 503, 504}:
-                    raise httpx.HTTPStatusError(
-                        f"upstream returned {response.status_code}",
-                        request=response.request,
-                        response=response,
-                    )
-                response.raise_for_status()
-                data = response.json()
+                self.last_model = f"{provider.name}:{provider.model}"
                 content = data["choices"][0]["message"]["content"]
                 return _json_object(str(content))
-            except (httpx.HTTPError, WriterError, ValueError, KeyError, IndexError, TypeError) as exc:
+            except llm.LLMUnavailable as exc:
+                # The whole chain is exhausted. Re-asking the same three
+                # accounts cannot change that, so this is raised at once rather
+                # than retried into a longer wait for the same answer.
+                raise WriterError(str(exc)) from exc
+            except (WriterError, ValueError, KeyError, IndexError, TypeError) as exc:
                 last = exc
                 if attempt < 2:
                     time.sleep(2 * (attempt + 1))
@@ -874,7 +935,7 @@ class OpenAIWriter:
             sources=sources,
             coverage=coverage,
             quotes=quotes,
-            model=self.model,
+            model=self.last_model,
             plan=plan,
         )
 
@@ -976,10 +1037,16 @@ def build_writer(settings: Any) -> Writer:
     if settings.writer == "fake":
         return FakeWriter()
     if settings.writer in {"openai", "openai-compatible"}:
+        api_key = str(getattr(settings, "llm_api_key", "") or "").strip()
+        # A key named explicitly wins, so a host can pin one provider. With no
+        # key the writer falls back to the shared chain: the box's own accounts
+        # are shell configuration, and a weekly run should not lose the week to
+        # one of them reaching zero.
         return OpenAIWriter(
-            base_url=settings.llm_base_url,
-            api_key=settings.llm_api_key,
-            model=settings.llm_model,
+            base_url=str(getattr(settings, "llm_base_url", "") or ""),
+            api_key=api_key,
+            model=str(getattr(settings, "llm_model", "") or ""),
+            providers=None if api_key else llm.chain(),
         )
     raise WriterError(f"unknown writer: {settings.writer}")
 

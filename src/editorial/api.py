@@ -17,7 +17,7 @@ from .models import SHAPES, Brief, Post, PostState
 from .social_copy import SocialCopyError, build_social_copy
 from .orchestrator import Orchestrator
 from .providers import candidates as candidate_feed
-from .providers.research import build_discovery
+from .providers.research import build_discovery_chain
 from .providers.writer import REFUSAL_REASONS, build_writer
 from .store import Store
 from .worker import Worker
@@ -118,7 +118,7 @@ def create_app(
         writer=build_writer(settings),
         adapters=registry,
         candidate_source=candidate_feed.build_candidate_source(settings),
-        discovery=build_discovery(settings),
+        discovery=build_discovery_chain(settings),
     )
     worker = Worker(store=store, settings=settings, orchestrator=orchestrator)
 
