@@ -197,13 +197,21 @@ def _write_prompt(
         "not the language you are writing in.\n\n"
         "Return JSON: {title, dek, slug, body_markdown, excerpt, meta_title, "
         "meta_description, tags, category, quote_pull, claims: [{text, source_id}], "
-        "image_queries: [{heading, query}]}.\n"
+        "images: [{heading, query, alt}]}.\n"
         "In claims, text is a factual statement the article makes and source_id is "
         "the document that establishes it — that is how the facts are checked, and "
         "a statement you cannot attribute is one you must not make.\n"
-        "In image_queries, give one entry with an empty heading for the cover and "
-        "one per section, each 2-4 concrete nouns for a photograph: \"upholstery "
-        "workshop\", not a sentence and not a brand."
+        "The metadata is what a reader sees in a search result before they decide to "
+        "click, so it is written, not truncated: meta_title is a short headline of "
+        "at most 60 characters, meta_description is one or two sentences of 120 to "
+        "160 characters that say what the piece establishes, and the title is the "
+        "headline on the page itself.\n"
+        "In images, give one entry with an empty heading for the cover and one per "
+        "section. query is 2-4 concrete nouns for a photograph of this subject: "
+        "\"upholstery workshop\", not a sentence and not a brand. alt is the "
+        "sentence a screen reader says and a search engine reads, describing what "
+        "the photograph shows in the context of this piece — one plain sentence, "
+        "no \"image of\", no keyword stuffing."
     )
     return "\n\n".join(parts)
 
@@ -334,16 +342,39 @@ def _artifact_from_payload(
         raise WriterError(
             "the draft attributed none of its facts to a source, so it has no evidence"
         )
+    # Pictures: the writer names what each one should show and what it says. The
+    # old contract asked only for a search query, so the alt text a screen reader
+    # and a search engine read was Unsplash's own description of whatever the
+    # library returned — "a stack of indian bank notes" as the caption of a piece
+    # about Mexican property trusts.
     image_queries: dict[str, str] = {}
-    for row in data.get("image_queries") or []:
+    image_alts: dict[str, str] = {}
+    for row in list(data.get("images") or []) + list(data.get("image_queries") or []):
         if not isinstance(row, dict):
             continue
         query = str(row.get("query") or "").strip()[:120]
-        if not query:
-            continue
         heading = str(row.get("heading") or "").strip()[:160]
-        image_queries[heading] = query
+        if query:
+            image_queries[heading] = query
+        alt = str(row.get("alt") or "").strip()[:300]
+        if alt:
+            image_alts[heading] = alt
     outline = [str(item)[:160] for item in data.get("outline") or [] if str(item).strip()][:12]
+
+    def _seo_text(value: object, fallback: str, limit: int) -> str:
+        """A metadata field, cut at a word boundary rather than mid-word.
+
+        Search truncates a title past about 60 characters and a description past
+        about 160. The writer is asked to write within those, and this is the
+        floor: when it does not, the text is cut at the last whole word so a
+        result reads as a sentence rather than ending in the middle of one.
+        """
+        text = " ".join(str(value or "").strip().split()) or fallback
+        if len(text) <= limit:
+            return text
+        cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:.—-")
+        return cut or text[:limit]
+
     tags = [str(item)[:40] for item in data.get("tags") or [] if str(item).strip()][:8]
     return Artifact(
         locale=locale,
@@ -353,8 +384,8 @@ def _artifact_from_payload(
         body_markdown=body,
         outline=outline,
         excerpt=str(data.get("excerpt") or "").strip()[:400],
-        meta_title=str(data.get("meta_title") or title).strip()[:120],
-        meta_description=str(data.get("meta_description") or "").strip()[:240],
+        meta_title=_seo_text(data.get("meta_title"), title, 60),
+        meta_description=_seo_text(data.get("meta_description"), "", 160),
         primary_keyword=brief.topic.primary_keyword,
         tags=tags,
         category=str(data.get("category") or "").strip()[:80],
@@ -365,6 +396,10 @@ def _artifact_from_payload(
             "model": model,
             "writer": "llm",
             "image_queries": image_queries,
+            # The writer's own description of each picture, kept beside the query
+            # so the image planner can use it as the alt text instead of whatever
+            # the stock library happened to call the photograph.
+            "image_alts": image_alts,
         },
     )
 

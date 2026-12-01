@@ -93,6 +93,30 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_publish(args: argparse.Namespace) -> int:
+    """Publish a post that is already verified and sitting at `ready`.
+
+    The weekly script writes with `publish: true` and never needs this. It exists
+    because a two-language article is not always written in one sitting: the
+    English edition can be ready and reviewed while the Spanish one is still being
+    written, and publishing one locale at a time was the only way to run that.
+    """
+    settings = _settings()
+    store, orchestrator = _orchestrator(settings)
+    post = store.get_post(args.post)
+    if post is None:
+        print(f"no such post: {args.post}", file=sys.stderr)
+        return 2
+    result = orchestrator.publish(post.id)
+    print(json.dumps({
+        "post_id": result.id,
+        "state": result.state.value,
+        "error": result.error,
+        "receipts": [{"locale": r.locale, "url": r.url, "verified": r.verified} for r in result.receipts],
+    }, indent=2, ensure_ascii=False))
+    return 0 if result.state in {PostState.PUBLISHED} else 1
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     """Re-run verification on a post that already shipped.
 
@@ -157,6 +181,12 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="run one brief synchronously")
     run.add_argument("brief", help="path to a brief JSON file, or - for stdin")
     run.set_defaults(func=cmd_run)
+
+    publish = sub.add_parser(
+        "publish", help="publish a verified post that is waiting at ready"
+    )
+    publish.add_argument("post", help="post id")
+    publish.set_defaults(func=cmd_publish)
 
     verify = sub.add_parser(
         "verify", help="re-run verification on a post that already shipped"

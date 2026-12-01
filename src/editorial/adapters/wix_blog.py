@@ -92,11 +92,21 @@ def _image_node(media_id: str, alt_text: str) -> dict[str, Any]:
 
 
 def _heading(text: str, level: int) -> dict[str, Any]:
+    """A heading, spaced by its rank.
+
+    Every level used to get the same padding, so a section and the question under
+    it looked equally important and a run of question headings read as one block.
+    A subheading now sits closer to the text it introduces than the section above
+    it does, which is what makes a list of questions scannable.
+    """
+    level = min(max(level, 1), 6)
+    top = {1: "28px", 2: "30px", 3: "22px", 4: "18px"}.get(level, "16px")
+    bottom = {1: "12px", 2: "10px", 3: "6px", 4: "4px"}.get(level, "4px")
     return {
         "type": "HEADING", "id": uuid.uuid4().hex[:10],
-        "style": {"paddingTop": HEADING_PADDING_TOP, "paddingBottom": "8px"},
+        "style": {"paddingTop": top, "paddingBottom": bottom},
         "nodes": [_text_node(text, bold=True)],
-        "headingData": {"level": min(max(level, 1), 6),
+        "headingData": {"level": level,
                         "textStyle": {"textAlignment": "AUTO"}},
     }
 
@@ -117,12 +127,50 @@ def _list(ordered: bool, items: list[str]) -> dict[str, Any]:
     return node
 
 
-IMAGE_MARKER = re.compile(r"^\s*<!--\s*image:\s*[^>]*-->\s*$")
+IMAGE_MARKER = re.compile(r"^\s*<!--\s*image:\s*([^>\s]+)\s*-->\s*$")
+# The same marker searched across a whole document rather than line by line. The
+# anchored pattern above needs MULTILINE to be used that way, and without it
+# `_inline_images` found nothing, imported nothing, and every inline picture was
+# silently dropped on an update whose receipt then said it had one image.
+IMAGE_MARKER_ANY = re.compile(r"<!--\s*image:\s*([^>\s]+)\s*-->")
+
+
+def _comparable(text: str) -> str:
+    """Text reduced to its words, so two renderings can be compared at all.
+
+    A destination stores inline formatting as separate runs — bold, a link — so
+    the same sentence comes back with doubled spaces and spaces before
+    punctuation. Comparing characters would report every update as a failure.
+    Comparing words is what "is this the same text" actually means.
+    """
+    return " ".join(re.findall(r"[a-z0-9áéíóúüñç]+", (text or "").casefold()))
+
+
+def _markdown_prose(markdown: str) -> str:
+    """The words a reader sees, without the markdown around them.
+
+    Used to ask a destination whether the revision it stored is the one that was
+    sent. Markdown syntax never reaches the stored content, so comparing it would
+    report every update as a failure.
+    """
+    lines = []
+    for line in (markdown or "").splitlines():
+        if IMAGE_MARKER.match(line):
+            continue
+        text = re.sub(r"^#{1,6}\s+", "", line.strip())
+        text = re.sub(r"^[-*]\s+", "", text)
+        text = re.sub(r"^\d+[.)]\s+", "", text)
+        text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+        text = text.replace("**", "").replace("*", "")
+        if text:
+            lines.append(text)
+    return " ".join(lines)
 
 
 def ricos_document(markdown: str, *, sources: list[Any] | None = None,
                    credit: dict[str, Any] | None = None,
-                   cover: dict[str, Any] | None = None) -> dict[str, Any]:
+                   cover: dict[str, Any] | None = None,
+                   images: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Convert the article markdown into Wix Ricos nodes.
 
     `cover` is the imported hero. It is placed as the **first IMAGE node in the
@@ -133,13 +181,17 @@ def ricos_document(markdown: str, *, sources: list[Any] | None = None,
     node (`src/lib/cms.ts`, `heroImage`) and strips it from the body before
     rendering, so it appears once, as the hero.
 
-    Inline image markers are placement labels for the destination, not prose:
-    a marker left in the text would publish as a comment nobody should read.
+    `images` maps an asset id to its imported media, so the inline markers in the
+    body become real IMAGE nodes at their placeholder. They used to be skipped:
+    the marker was treated as a comment to remove, so every inline picture the
+    piece had planned was silently dropped and the article published with a hero
+    and no body images while its artifact claimed three.
     """
     nodes: list[dict[str, Any]] = []
     block: list[str] = []
     bullets: list[str] = []
     numbered: list[str] = []
+    images = images or {}
 
     if cover and cover.get("media_id"):
         nodes.append(_image_node(str(cover["media_id"]), str(cover.get("alt_text") or "")))
@@ -161,9 +213,19 @@ def ricos_document(markdown: str, *, sources: list[Any] | None = None,
 
     for raw_line in (markdown or "").splitlines():
         line = raw_line.rstrip()
-        if not line.strip() or IMAGE_MARKER.match(line):
+        if not line.strip():
             flush_paragraph()
             flush_list()
+            continue
+        marker = IMAGE_MARKER.match(line)
+        if marker:
+            flush_paragraph()
+            flush_list()
+            media = images.get(marker.group(1))
+            if media and media.get("media_id"):
+                nodes.append(
+                    _image_node(str(media["media_id"]), str(media.get("alt_text") or ""))
+                )
             continue
         heading = re.match(r"^(#{1,6})\s+(.*)$", line.strip())
         if heading:
@@ -363,6 +425,19 @@ class WixBlogClient:
             raise AdapterError("Wix Blog create-draft returned no draft id")
         return draft_id
 
+    def update_draft(self, draft_id: str, draft: dict[str, Any]) -> None:
+        """Replace a post's stored content by patching its draft.
+
+        Wix keeps one draft per post and the draft id is the post id, so this is
+        how a published article is revised: patch the draft, then publish it
+        again. The publish call is what makes the new revision live.
+        """
+        body = self.request("PATCH", f"/blog/v3/draft-posts/{draft_id}",
+                            payload={"draftPost": draft})
+        updated = body.get("draftPost") or {}
+        if updated and str(updated.get("id") or "") != str(draft_id):
+            raise AdapterError("Wix Blog draft update did not return the same draft")
+
     def get_draft(self, draft_id: str) -> dict[str, Any]:
         body = self.request("GET", f"/blog/v3/draft-posts/{draft_id}",
                             params=[("fieldsets", "RICH_CONTENT")])
@@ -504,21 +579,121 @@ class WixBlogAdapter:
             transport=self._defaults["transport"],
         )
 
+    def _category(
+        self, client: WixBlogClient, artifact: Artifact, destination: Destination,
+        fallback_ids: list[str] | None = None,
+    ) -> list[str]:
+        """The category the piece belongs in, matched by name.
+
+        This used to take the first category the blog had, whatever it was, which
+        filed a market analysis under "Attractions & Activities" — the first
+        category alphabetically in the site's list. The writer names a category;
+        match it against the destination's own labels, and fall back only to a
+        category that actually describes editorial output.
+
+        A blog with no categories in an edition's language returns none. The first
+        Spanish post was about to fail here against a blog whose categories exist
+        only in English, so an empty answer is returned rather than borrowing an
+        English category onto a Spanish post.
+        """
+        configured = [str(item) for item in (destination.config or {}).get("category_ids") or []]
+        if configured:
+            return configured
+        try:
+            available = [
+                row for row in client.categories(artifact.locale)
+                if str(row.get("language") or artifact.locale) == artifact.locale
+            ]
+        except AdapterError:
+            return []
+        if not available:
+            return []
+        wanted = (artifact.category or "").strip().casefold()
+        if wanted:
+            for row in available:
+                if str(row.get("label") or "").strip().casefold() == wanted:
+                    return [str(row["id"])]
+            words = {word for word in wanted.split() if len(word) > 3}
+            best = max(
+                available,
+                key=lambda row: len(
+                    words & {w for w in str(row.get("label") or "").casefold().split() if len(w) > 3}
+                ),
+            )
+            if words & {w for w in str(best.get("label") or "").casefold().split() if len(w) > 3}:
+                return [str(best["id"])]
+        # Nothing matched. On a revision, the category the post already has is
+        # the right answer: a writer inventing "Ownership & Legal" must not move
+        # a live article into whichever category happens to be first.
+        if fallback_ids:
+            return list(fallback_ids)
+        return [str(available[0]["id"])] if available[0].get("id") else []
+
     def _tag_ids(self, client: WixBlogClient, labels: list[str], language: str) -> list[str]:
+        """Tag ids for this edition, created in its language if they are new.
+
+        A tag belongs to one language's edition. Creating an English tag while
+        publishing Spanish, or reusing an English tag id on a Spanish post, is how
+        a Spanish article ends up tagged in English.
+        """
         wanted = [label.strip() for label in labels if str(label).strip()][:5]
         if not wanted:
             return []
-        existing = {str(tag.get("label") or "").casefold(): str(tag.get("id") or "")
-                    for tag in client.tags(language)}
+        try:
+            existing = {
+                str(tag.get("label") or "").casefold(): str(tag.get("id") or "")
+                for tag in client.tags(language)
+                if str(tag.get("language") or language) == language
+            }
+        except AdapterError:
+            existing = {}
         ids: list[str] = []
         for label in wanted:
             tag_id = existing.get(label.casefold())
             if not tag_id:
-                tag_id = str(client.create_tag(label, language)["id"])
+                try:
+                    tag_id = str(client.create_tag(label, language)["id"])
+                except AdapterError:
+                    # A tag that cannot be created must not fail the article. The
+                    # piece publishes untagged rather than not at all.
+                    continue
                 existing[label.casefold()] = tag_id
             if tag_id:
                 ids.append(tag_id)
         return ids
+
+    def _inline_images(
+        self, client: WixBlogClient, artifact: Artifact, slug: str
+    ) -> dict[str, dict[str, Any]]:
+        """Import each inline picture and key it by the marker id in the body.
+
+        The body carries `<!-- image: img_2 -->` where the picture belongs; this
+        turns each of those into a media node at that spot. Importing is not free,
+        so a picture the writer did not place is left unimported rather than
+        uploaded and never shown.
+        """
+        placed = {match.group(1) for match in IMAGE_MARKER_ANY.finditer(artifact.body_markdown)}
+        imported: dict[str, dict[str, Any]] = {}
+        for asset in artifact.assets or []:
+            if str(asset.get("role")) != "inline" or not asset.get("url"):
+                continue
+            asset_id = str(asset.get("id") or "")
+            if asset_id not in placed:
+                continue
+            try:
+                media = client.import_image(
+                    _image_url(str(asset["url"])), file_name=f"{slug}-{asset_id}.jpg"
+                )
+            except AdapterError:
+                # One picture that will not import must not cost the article. The
+                # marker is simply not rendered and the piece publishes without it.
+                continue
+            imported[asset_id] = {
+                "media_id": media["id"],
+                "url": media["url"],
+                "alt_text": str(asset.get("alt") or artifact.title)[:300],
+            }
+        return imported
 
     def _cover(self, client: WixBlogClient, artifact: Artifact, slug: str) -> dict[str, Any] | None:
         cover = next((asset for asset in artifact.assets or []
@@ -534,14 +709,173 @@ class WixBlogAdapter:
             "credit_url": str(cover.get("credit_url") or ""),
         }
 
+    def _draft_payload(
+        self,
+        client: WixBlogClient,
+        artifact: Artifact,
+        destination: Destination,
+        slug: str,
+        *,
+        cover: dict[str, Any] | None,
+        inline: dict[str, dict[str, Any]],
+        categories: list[str],
+        keep_slug: bool = False,
+    ) -> dict[str, Any]:
+        """The fields both a new post and a revision are written from.
+
+        Shared so a revision cannot drift from a new post: the metadata, the
+        pictures and the body are assembled in exactly one place.
+        """
+        draft: dict[str, Any] = {
+            "title": artifact.title,
+            "excerpt": artifact.excerpt or artifact.dek,
+            "memberId": client.member_id(self.author_nickname),
+            "language": artifact.locale,
+            "categoryIds": categories,
+            "tagIds": self._tag_ids(client, artifact.tags, artifact.locale),
+            "hashtags": [],
+            "commentingEnabled": True,
+            "featured": False,
+            "richContent": ricos_document(
+                artifact.body_markdown,
+                sources=artifact.sources,
+                credit={"text": cover["credit_text"], "url": cover["credit_url"]} if cover else None,
+                cover=cover,
+                images=inline,
+            ),
+            # `seoTitle` is the field the Blog app keeps for the authored title;
+            # `seoData` carries the rendered tags. Both are sent because Wix
+            # derives one from the other and had been quietly regenerating ours.
+            "seoTitle": (artifact.meta_title or artifact.title)[:120],
+            "seoData": _seo_tags(
+                artifact.meta_title or artifact.title,
+                artifact.meta_description or artifact.excerpt,
+                [artifact.primary_keyword, *artifact.tags],
+            ),
+        }
+        # A revision keeps the address it already has. Changing the slug of a live
+        # post breaks every link to it and throws away whatever it has earned.
+        if not keep_slug:
+            draft["seoSlug"] = slug
+        if cover:
+            draft["heroImage"] = {"id": cover["media_id"], "url": cover["url"],
+                                  "altText": cover["alt_text"]}
+            draft["media"] = {"wixMedia": {"image": {"id": cover["media_id"]}},
+                              "displayed": True, "custom": True}
+        return draft
+
+    def _update(
+        self,
+        client: WixBlogClient,
+        *,
+        post: Post,
+        artifact: Artifact,
+        destination: Destination,
+    ) -> Any:
+        """Revise an article that is already published, and prove it landed.
+
+        The rule this follows is the one in the contract: publication refers to a
+        revision, and a destination that still holds a different one is an error.
+        So the post is read before the write, its identity is recorded, and after
+        the write the destination is read again and asked whether it now holds the
+        piece that was sent. A revision that silently did nothing is the failure
+        this exists to catch.
+        """
+        target = post.brief.target
+        post_id = (target.external_id or "").strip()
+        slug = artifact.slug or _slug(artifact.title)
+        if not post_id:
+            # The caller named the URL rather than the id. Find the post it
+            # points at, so a brief that only knows the address still works.
+            wanted = _slug(urlparse(target.url).path.rstrip("/").rsplit("/", 1)[-1]) if target.url else ""
+            for row in client.published_posts():
+                if wanted and str(row.get("slug") or "") == wanted:
+                    post_id = str(row.get("id") or "")
+                    break
+        if not post_id:
+            raise AdapterError(
+                "wix_blog cannot update without the id or slug of the existing post"
+            )
+
+        before = client.post(post_id)
+        stored_slug = str(before.get("slug") or "")
+        if stored_slug and stored_slug != slug:
+            # The artifact was drafted under a different slug. On an update the
+            # destination's address wins; the piece is revised where it lives.
+            artifact.slug = stored_slug
+            slug = stored_slug
+        if str(before.get("language") or artifact.locale) != artifact.locale:
+            raise AdapterError(
+                f"post {post_id} is {before.get('language')!r}, not {artifact.locale!r}: "
+                "editing it would write the wrong language's edition"
+            )
+
+        cover = self._cover(client, artifact, slug)
+        inline = self._inline_images(client, artifact, slug)
+        categories = self._category(
+            client, artifact, destination,
+            fallback_ids=[str(item) for item in before.get("categoryIds") or []],
+        )
+        draft = self._draft_payload(
+            client, artifact, destination, slug,
+            cover=cover, inline=inline, categories=categories, keep_slug=True,
+        )
+
+        client.update_draft(post_id, draft)
+        client.publish_draft(post_id)
+        saved = client.post(post_id)
+        if (saved.get("title") != draft["title"]
+                or not saved.get("firstPublishedDate")
+                or not (saved.get("richContent") or {}).get("nodes")):
+            raise AdapterError("updated Wix Blog post did not pass identity/content readback")
+
+        # Did the destination actually take the new revision, or is it still
+        # serving the one it held before? Compared on the text, because that is
+        # what a reader sees.
+        before_text = " ".join(str(before.get("contentText") or "").split())
+        after_text = _comparable(str(saved.get("contentText") or ""))
+        # The probe is prose, not markdown: the destination stores text runs, so a
+        # heading's `##` or an image marker would never be found and every update
+        # would report itself as failed.
+        probe = _comparable(_markdown_prose(artifact.body_markdown))[:100].strip()
+        if after_text and probe and probe not in after_text:
+            raise AdapterError(
+                "Wix still holds the previous revision: the text that was sent is "
+                "not in the post that came back"
+            )
+
+        url = saved.get("url") or {}
+        base = str(url.get("base") or "") if isinstance(url, dict) else ""
+        if base and not base.startswith(("http://", "https://")):
+            base = "https://" + base
+        public = _public_url(base, artifact.locale, slug, "")
+        live = (None if self._client is not None
+                else _public_status(public, transport=self._defaults["transport"]))
+        return receipt(
+            post=post, artifact=artifact, adapter=self.id,
+            external_id=post_id,
+            url=public,
+            verified=True,
+            detail={
+                "status": "updated",
+                "slug": slug,
+                "language": artifact.locale,
+                "previous_title": str(before.get("title") or ""),
+                "changed": before_text != after_text,
+                "images": len(inline) + (1 if cover else 0),
+                "public_status": live,
+                "public_status_note": (
+                    "observed within the site's 5-minute CMS cache; "
+                    "404 here is not a failed publish"
+                ),
+            },
+        )
+
     def publish(self, *, post: Post, artifact: Artifact,
                 destination: Destination) -> Any:
-        if post.brief.target.mode == "update" or post.brief.target.external_id:
-            raise AdapterError(
-                "wix_blog publishes new posts only; updating an existing post needs "
-                "the revision the destination held before the write"
-            )
         client = self._client_for(destination)
+        if post.brief.target.mode == "update" or post.brief.target.external_id:
+            return self._update(client, post=post, artifact=artifact, destination=destination)
         slug = artifact.slug or _slug(artifact.title)
         if not slug:
             raise AdapterError("artifact has no usable slug")
@@ -567,47 +901,13 @@ class WixBlogAdapter:
             raise AdapterError(f"an unpublished Wix Blog draft already uses slug {slug!r}")
 
         cover = self._cover(client, artifact, slug)
-        categories = [str(item) for item in (destination.config or {}).get("category_ids") or []]
-        if not categories:
-            try:
-                available = client.categories(artifact.locale)
-            except AdapterError:
-                available = []
-            if available and available[0].get("id"):
-                categories = [str(available[0]["id"])]
+        inline = self._inline_images(client, artifact, slug)
+        categories = self._category(client, artifact, destination)
 
-        draft: dict[str, Any] = {
-            "title": artifact.title,
-            "excerpt": artifact.excerpt or artifact.dek,
-            "seoSlug": slug,
-            "memberId": client.member_id(self.author_nickname),
-            "language": artifact.locale,
-            "categoryIds": categories,
-            "tagIds": self._tag_ids(client, artifact.tags, artifact.locale),
-            "hashtags": [],
-            "commentingEnabled": True,
-            "featured": False,
-            "richContent": ricos_document(
-                artifact.body_markdown,
-                sources=artifact.sources,
-                credit={"text": cover["credit_text"], "url": cover["credit_url"]} if cover else None,
-                cover=cover,
-            ),
-            # `seoTitle` is the field the Blog app keeps for the authored title;
-            # `seoData` carries the rendered tags. Both are sent because Wix
-            # derives one from the other and had been quietly regenerating ours.
-            "seoTitle": (artifact.meta_title or artifact.title)[:120],
-            "seoData": _seo_tags(
-                artifact.meta_title or artifact.title,
-                artifact.meta_description or artifact.excerpt,
-                [artifact.primary_keyword, *artifact.tags],
-            ),
-        }
-        if cover:
-            draft["heroImage"] = {"id": cover["media_id"], "url": cover["url"],
-                                  "altText": cover["alt_text"]}
-            draft["media"] = {"wixMedia": {"image": {"id": cover["media_id"]}},
-                              "displayed": True, "custom": True}
+        draft = self._draft_payload(
+            client, artifact, destination, slug,
+            cover=cover, inline=inline, categories=categories,
+        )
 
         draft_id = client.create_draft(draft)
         staged = client.get_draft(draft_id)

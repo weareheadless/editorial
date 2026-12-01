@@ -255,6 +255,7 @@ class Orchestrator:
                     tenant=post.tenant,
                     seed=f"{post.id}:{artifact.revision}",
                     queries=artifact.editorial.get("image_queries") or {},
+                    alts=artifact.editorial.get("image_alts") or {},
                 )
                 if body != artifact.body_markdown:
                     artifact.body_markdown = body
@@ -474,7 +475,14 @@ class Orchestrator:
         post = self.store.get_post(post_id)
         if post is None:
             raise KeyError(post_id)
-        if post.state not in {PostState.READY, PostState.VERIFYING, PostState.PUBLISHING}:
+        allowed = {PostState.READY, PostState.VERIFYING, PostState.PUBLISHING}
+        # A revision of an article that is already live can be applied again: the
+        # first pass may have shipped and still need a correction, and the update
+        # path replaces the post rather than creating a second one. A *new* post
+        # is never re-published this way, because that would duplicate it.
+        if post.brief.target.mode == "update":
+            allowed.add(PostState.PUBLISHED)
+        if post.state not in allowed:
             raise state.TransitionError(f"post {post_id} is {post.state.value}, not ready to publish")
         if not post.artifacts:
             raise state.TransitionError(f"post {post_id} has no verified artifact")

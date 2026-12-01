@@ -14,6 +14,13 @@ from .conftest import make_brief
 
 
 class FakeWixClient:
+    """A destination that holds one post and remembers what it was sent.
+
+    Stateful on purpose: an update has to be able to read the post *before* it
+    writes, so a fake that only knows about the last payload cannot test the
+    path at all.
+    """
+
     def __init__(self, *, published=None, drafts=None):
         self.published = published or []
         self.drafts = drafts or []
@@ -21,6 +28,13 @@ class FakeWixClient:
         self.published_ids: list[str] = []
         self.imported: list[str] = []
         self.created_tags: list[str] = []
+        self.updated: list[tuple[str, dict]] = []
+        # What the destination currently holds, before anything is written.
+        self.stored_title = "The article as it was published in 2023"
+        self.stored_slug = "an-existing-post"
+        self.stored_language = "en"
+        self.stored_text = "the old article text"
+        self.ignore_writes = False
 
     def published_posts(self):
         return self.published
@@ -30,7 +44,7 @@ class FakeWixClient:
 
     def import_image(self, url, *, file_name):
         self.imported.append(url)
-        return {"id": "media-1", "url": url}
+        return {"id": f"media-{len(self.imported)}", "url": url}
 
     def member_id(self, nickname):
         return "member-1"
@@ -47,12 +61,25 @@ class FakeWixClient:
 
     def create_draft(self, draft):
         self.sent.append(draft)
+        self.stored_title = draft["title"]
+        self.stored_slug = draft.get("seoSlug") or self.stored_slug
+        self.stored_language = draft["language"]
+        self.stored_text = _text_of(draft["richContent"])
         return "draft-1"
+
+    def update_draft(self, draft_id, draft):
+        self.updated.append((draft_id, draft))
+        self.sent.append(draft)
+        if self.ignore_writes:
+            return
+        self.stored_title = draft["title"]
+        self.stored_language = draft["language"]
+        self.stored_text = _text_of(draft["richContent"])
 
     def get_draft(self, draft_id):
         draft = self.sent[-1]
         return {"id": draft_id, "title": draft["title"],
-                "seoSlug": draft["seoSlug"],
+                "seoSlug": draft.get("seoSlug", self.stored_slug),
                 "richContent": draft["richContent"]}
 
     def publish_draft(self, draft_id):
@@ -60,13 +87,40 @@ class FakeWixClient:
         return "post-1"
 
     def post(self, post_id):
-        draft = self.sent[-1]
         return {
-            "id": post_id, "title": draft["title"], "slug": draft["seoSlug"],
-            "language": draft["language"], "firstPublishedDate": "2026-11-23T12:00:00Z",
-            "richContent": draft["richContent"],
-            "url": {"base": "https://www.susimacdonald.com", "path": f"/post/{draft['seoSlug']}"},
+            "id": post_id,
+            "title": self.stored_title,
+            "slug": self.stored_slug,
+            "language": self.stored_language,
+            "firstPublishedDate": "2026-11-23T12:00:00Z",
+            "richContent": {"nodes": [{"type": "PARAGRAPH"}]},
+            "contentText": self.stored_text,
+            "url": {"base": "https://www.susimacdonald.com",
+                    "path": f"/post/{self.stored_slug}"},
         }
+
+
+def _text_of(document):
+    """Everything the document says, nested nodes included.
+
+    The real contentText covers lists and nested paragraphs too, so a fake that
+    stopped at one level would report updates as failed.
+    """
+    parts: list[str] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            text = (node.get("textData") or {}).get("text")
+            if text:
+                parts.append(str(text))
+            for child in node.get("nodes") or []:
+                walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child)
+
+    walk((document or {}).get("nodes") or [])
+    return " ".join(parts)
 
 
 def make_artifact(**overrides) -> Artifact:
@@ -171,11 +225,59 @@ def test_an_already_published_slug_returns_a_verified_receipt():
     assert client.sent == []
 
 
-def test_update_mode_is_refused_instead_of_overwritten():
+def test_an_update_patches_the_existing_post_and_republishes_it():
+    """Updating a live article is a normal editorial act, not an error.
+
+    The adapter refused it outright: "wix_blog publishes new posts only". That
+    left every stale article on the site impossible to revise through the
+    pipeline, so the only way to update one was by hand in the Wix editor.
+    """
+    client = FakeWixClient()
+    client.existing_slug = "an-existing-post"
+    brief = make_brief(destination={"adapter": "wix_blog", "site_id": "site-1"},
+                       target={"mode": "update", "external_id": "post-9",
+                               "url": "https://www.susimacdonald.com/post/an-existing-post"})
+    adapter = WixBlogAdapter(client=client)
+    receipt = adapter.publish(
+        post=make_post(brief),
+        artifact=make_artifact(),
+        destination=Destination(adapter="wix_blog", site_id="site-1"),
+    )
+
+    assert client.updated and client.updated[0][0] == "post-9"
+    assert receipt.external_id == "post-9"
+    assert receipt.detail["status"] == "updated"
+    # The address is kept: a revision must not move a live URL.
+    assert "seoSlug" not in client.updated[0][1]
+
+
+def test_an_update_refuses_to_write_another_languages_edition():
+    client = FakeWixClient()
     brief = make_brief(destination={"adapter": "wix_blog", "site_id": "site-1"},
                        target={"mode": "update", "external_id": "post-9"})
-    adapter = WixBlogAdapter(client=FakeWixClient())
-    with pytest.raises(AdapterError):
+    adapter = WixBlogAdapter(client=client)
+    original = client.post
+    client.post = lambda pid: {**original(pid), "language": "es"}
+    with pytest.raises(AdapterError, match="not 'en'"):
+        adapter.publish(post=make_post(brief), artifact=make_artifact(locale="en"),
+                        destination=Destination(adapter="wix_blog", site_id="site-1"))
+
+
+def test_an_update_that_left_the_old_revision_in_place_is_an_error():
+    """The contract: a destination holding a different revision is an error.
+
+    A patch that silently changes nothing is the failure this catches — the
+    receipt would otherwise say the article was updated when the page still shows
+    last year's copy.
+    """
+    client = FakeWixClient()
+    brief = make_brief(destination={"adapter": "wix_blog", "site_id": "site-1"},
+                       target={"mode": "update", "external_id": "post-9"})
+    adapter = WixBlogAdapter(client=client)
+    original = client.post
+    # The destination answers with the text it held before, not the new piece.
+    client.post = lambda pid: {**original(pid), "contentText": "the old article text"}
+    with pytest.raises(AdapterError, match="previous revision"):
         adapter.publish(post=make_post(brief), artifact=make_artifact(),
                         destination=Destination(adapter="wix_blog", site_id="site-1"))
 
@@ -281,3 +383,157 @@ def test_the_authored_seo_title_is_marked_authored():
     assert title["children"] == "The title we chose"
     assert title["custom"] is True, "custom=false means 'generated', and Wix rewrites those"
     assert meta["custom"] is True
+
+
+def _artifact_with(**overrides):
+    from editorial.models import Artifact
+
+    data = {
+        "locale": "en", "title": "A title that runs long enough to be real",
+        "slug": "a-title", "body_markdown": "## A\n\nText.",
+        "category": "Market Analysis",
+    }
+    data.update(overrides)
+    return Artifact(**data)
+
+
+def test_the_piece_is_filed_in_the_category_it_names():
+    """It was filed under the site's first category, whatever that was.
+
+    A market analysis was published under "Attractions & Activities" because the
+    adapter took available[0] — the first category in the site's own list.
+    """
+    from editorial.adapters.wix_blog import WixBlogAdapter
+
+    class Client:
+        def categories(self, language):
+            return [
+                {"id": "cat-attractions", "label": "Attractions & Activities"},
+                {"id": "cat-market", "label": "Real Estate Market Updates"},
+            ]
+
+    adapter = WixBlogAdapter()
+    got = adapter._category(Client(), _artifact_with(), type("D", (), {"config": {}})())
+    assert got == ["cat-market"]
+
+
+def test_a_category_the_site_does_not_have_falls_back_to_a_related_one():
+    from editorial.adapters.wix_blog import WixBlogAdapter
+
+    class Client:
+        def categories(self, language):
+            return [
+                {"id": "cat-attractions", "label": "Attractions & Activities"},
+                {"id": "cat-market", "label": "Market Updates"},
+            ]
+
+    adapter = WixBlogAdapter()
+    got = adapter._category(Client(), _artifact_with(category="Market Analysis"),
+                            type("D", (), {"config": {}})())
+    assert got == ["cat-market"], "a word in common must beat the first row"
+
+
+def test_a_configured_category_wins_over_guessing():
+    from editorial.adapters.wix_blog import WixBlogAdapter
+
+    class Client:
+        def categories(self, language):
+            return [{"id": "cat-attractions", "label": "Attractions & Activities"}]
+
+    adapter = WixBlogAdapter()
+    got = adapter._category(Client(), _artifact_with(),
+                            type("D", (), {"config": {"category_ids": ["cat-chosen"]}})())
+    assert got == ["cat-chosen"]
+
+
+def test_inline_pictures_are_placed_where_the_body_puts_them():
+    """The markers were being removed and never replaced.
+
+    Every inline picture the piece planned was dropped at publish: the marker was
+    treated as a comment to delete, so an article with three planned images went
+    live with a hero and none in the body while its artifact claimed three.
+    """
+    from editorial.adapters.wix_blog import ricos_document
+
+    markdown = "## A section\n\nText.\n\n<!-- image: img_2 -->\n\nMore text."
+    document = ricos_document(
+        markdown,
+        images={"img_2": {"media_id": "abc~mv2.jpg", "alt_text": "A pool at a hotel"}},
+    )
+    image_nodes = [n for n in document["nodes"] if n["type"] == "IMAGE"]
+    assert len(image_nodes) == 1
+    assert image_nodes[0]["imageData"]["image"]["src"]["id"] == "abc~mv2.jpg"
+    assert image_nodes[0]["imageData"]["altText"] == "A pool at a hotel"
+    # The marker itself must not survive as text.
+    assert not any(
+        "<!--" in str(n.get("nodes") or "") for n in document["nodes"]
+    )
+
+
+def test_a_marker_with_no_imported_picture_is_dropped_quietly():
+    from editorial.adapters.wix_blog import ricos_document
+
+    document = ricos_document("## A\n\nText.\n\n<!-- image: img_9 -->\n\nMore.", images={})
+    assert not [n for n in document["nodes"] if n["type"] == "IMAGE"]
+    assert not any("<!--" in str(n.get("nodes") or "") for n in document["nodes"])
+
+
+def test_a_revision_keeps_the_category_the_post_already_has():
+    """A writer inventing a category must not move a live article.
+
+    The brief for the fideicomiso refresh named "Ownership & Legal", which the
+    site does not have. Without a fallback the resolver picked the first category
+    in the list — "Attractions & Activities" — and would have refiled a legal
+    guide there.
+    """
+    from editorial.adapters.wix_blog import WixBlogAdapter
+
+    class Client:
+        def categories(self, language):
+            return [
+                {"id": "cat-attractions", "label": "Attractions & Activities"},
+                {"id": "cat-market", "label": "Real Estate Market Updates"},
+            ]
+
+    adapter = WixBlogAdapter()
+    got = adapter._category(
+        Client(), _artifact_with(category="Ownership & Legal"),
+        type("D", (), {"config": {}})(), fallback_ids=["cat-existing"],
+    )
+    assert got == ["cat-existing"]
+
+
+def test_every_planned_inline_picture_is_imported_and_placed():
+    """The marker search must see the whole body, not only its first line.
+
+    `IMAGE_MARKER` is anchored, and it was being searched across a joined document
+    without MULTILINE — so it matched nothing, no inline picture was ever
+    imported, and an update whose artifact planned three images published one.
+    """
+    from editorial.adapters.wix_blog import IMAGE_MARKER_ANY
+
+    body = "## A\n\nText.\n\n<!-- image: img_2 -->\n\nMore.\n\n<!-- image: img_3 -->\n"
+    assert [m.group(1) for m in IMAGE_MARKER_ANY.finditer(body)] == ["img_2", "img_3"]
+
+
+def test_an_update_imports_and_places_its_inline_pictures():
+    artifact = make_artifact()
+    artifact.body_markdown = "Text before.\n\n<!-- image: img_2 -->\n\nText after."
+    artifact.assets = [
+        {"id": "img_1", "role": "cover", "url": "https://images.unsplash.com/cover",
+         "alt": "A cover"},
+        {"id": "img_2", "role": "inline", "url": "https://images.unsplash.com/i2",
+         "alt": "An inline picture"},
+    ]
+    client = FakeWixClient()
+    brief = make_brief(destination={"adapter": "wix_blog", "site_id": "site-1"},
+                       target={"mode": "update", "external_id": "post-9"})
+    adapter = WixBlogAdapter(client=client)
+    receipt = adapter.publish(
+        post=make_post(brief), artifact=artifact,
+        destination=Destination(adapter="wix_blog", site_id="site-1"),
+    )
+    assert len(client.imported) == 2, "cover and the one placed inline picture"
+    assert receipt.detail["images"] == 2
+    nodes = client.updated[0][1]["richContent"]["nodes"]
+    assert len([n for n in nodes if n["type"] == "IMAGE"]) == 2

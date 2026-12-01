@@ -38,7 +38,11 @@ ALLOWED: dict[PostState, set[PostState]] = {
         PostState.FAILED,
     },
     PostState.PUBLISHING: {PostState.PUBLISHED, PostState.FAILED, PostState.HELD},
-    PostState.PUBLISHED: set(),
+    # A published article can be revised. `publish` only permits this for a brief
+    # whose target is an update — a revision replaces the post the destination
+    # already holds rather than creating a second one — so this is the update
+    # path, not a way to republish a new post twice.
+    PostState.PUBLISHED: {PostState.PUBLISHING},
     PostState.HELD: {PostState.QUEUED},
     PostState.FAILED: {PostState.QUEUED},
     PostState.CANCELLED: set(),
