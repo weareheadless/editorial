@@ -296,22 +296,13 @@ def _write_prompt(
         "Every factual sentence must be supported by one of these quotes. Do not add "
         "numbers, prices, dimensions, dates, names or claims that no quote supports. "
         "If the quotes do not answer part of the question, leave that part out.\n\n"
-        # The evidence is often in Spanish and the article is in English. The
-        # archive's answer is the right one: quote the source verbatim, then say
-        # what it establishes in your own sentence. Do NOT gloss each quotation
-        # inline. An instruction to translate every quote produced eleven
-        # "…" — English restatement pairs in one article, which reads as a
-        # language lesson rather than an analysis. A quotation is evidence; the
-        # argument around it is what the reader came for.
-        f"A quotation may be in another language than {locale}. Keep it verbatim, "
-        f"and make your own surrounding sentence carry its meaning in {locale} — "
-        "state what the source establishes, in your words, and let the quoted "
-        "words stand as the evidence beside it. Do not append a translation of "
-        "each quotation, do not restate it clause by clause, and do not turn the "
-        "piece into a bilingual gloss: at most one short parenthetical for a term "
-        "the reader cannot parse. Quote sparingly — two or three quotations in the "
-        "whole article is enough when the argument is doing the work.\n\n"
-        f"Prefer quotes already in {locale} where the evidence allows it.\n\n"
+        # The quote may be in another language than the article. That is not a
+        # reason to write the article in the quote's language.
+        f"A quote may be written in a different language than {locale}, which is the "
+        f"language of this draft. Keep the quote exactly as given and write your own "
+        f"sentences in {locale}: say what the quote means, let the original words "
+        "stand as the citation, and never switch your narration into the quote's "
+        "language.\n\n"
         "Return JSON with keys: title, dek, slug, body_markdown, outline (array), "
         "excerpt, meta_title, meta_description, quote_pull, tags (array), category, "
         "claims (array of {text, quote_id}), image_queries (array of "

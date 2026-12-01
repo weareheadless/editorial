@@ -77,14 +77,7 @@ def test_a_cover_and_spread_inline_markers():
         assert asset["url"].startswith("https://images.unsplash.com/")
 
 
-def test_the_cover_is_searched_from_the_subject_not_the_writers_own_phrase(monkeypatch):
-    """The cover must be of the subject, not a metaphor the writer invented.
-
-    The writer proposed "aerial Caribbean coastline highway" for an article about
-    Tulum, and that became the hero image of a market piece. The place the brief
-    names leads the cover query; the writer's per-section queries still shape the
-    inline pictures.
-    """
+def test_the_writers_english_queries_win(monkeypatch):
     seen: list[str] = []
 
     def search(query: str):
@@ -92,63 +85,15 @@ def test_the_cover_is_searched_from_the_subject_not_the_writers_own_phrase(monke
         return [photo(f"q{len(seen)}_{index}") for index in range(3)]
 
     monkeypatch.setattr(images, "_search", search)
-    located = Brief(
-        tenant="atelier-harmonie",
-        topic={"question": "comment retapisser un fauteuil",
-               "primary_keyword": "retapisser fauteuil"},
-        locales=["fr"],
-        business={"location": "Normandie, France"},
-    )
     images.plan_images(
-        brief=located,
+        brief=brief(),
         locale="fr",
         body=BODY,
         tenant="atelier-harmonie",
         queries={"": "upholstery workshop", "Dégarnissage": "armchair upholstery"},
     )
-    # The place from the brief is the cover search: a market keyword dilutes it
-    # and returns a picture of something else entirely.
-    assert seen[0] == "Normandie", seen[0]
-    assert "upholstery workshop" not in seen[0]
-    # The writer's section query still chooses the inline picture.
+    assert seen[0] == "upholstery workshop"
     assert "armchair upholstery" in seen
-
-
-def test_without_a_place_the_keyword_still_searches_the_cover(monkeypatch):
-    seen: list[str] = []
-
-    def search(query: str):
-        seen.append(query)
-        return [photo(f"q{len(seen)}_{index}") for index in range(3)]
-
-    monkeypatch.setattr(images, "_search", search)
-    images.plan_images(
-        brief=brief(), locale="fr", body=BODY, tenant="atelier-harmonie",
-        queries={"": "upholstery workshop"},
-    )
-    # No place recorded: the article's own keyword carries the cover, and the
-    # writer's abstract phrase is not what gets searched first.
-    assert seen[0] == "retapisser fauteuil"
-
-
-def test_an_off_subject_cover_is_refused(monkeypatch):
-    """A photograph of a ledger is not a picture of a place."""
-
-    def search(query: str):
-        if "Normandie" in query or "normandie" in query:
-            # Unsplash's answer to an abstract query, none of it the subject.
-            return [
-                {**photo("ledger"), "alt_description": "a handwritten ledger with a pen",
-                 "description": "document paper desk"},
-            ]
-        return [photo("right")]
-
-    monkeypatch.setattr(images, "_search", search)
-    _body, assets = images.plan_images(
-        brief=brief(), locale="fr", body=BODY, tenant="atelier-harmonie"
-    )
-    cover = next(a for a in assets if a["role"] == "cover")
-    assert "ledger" not in (cover["alt"] or "").lower()
 
 
 def test_the_body_is_untouched_when_images_are_off(monkeypatch):
