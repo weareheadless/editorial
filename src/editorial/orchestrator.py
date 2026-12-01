@@ -215,7 +215,7 @@ class Orchestrator:
                     plan=plan,
                 )
                 artifact.post_id = post.id
-                artifact.id = f"art_{post.id}_{locale}"
+                artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
                 artifact.editorial.update(
                     {
                         "question": post.brief.topic.question,
@@ -289,8 +289,14 @@ class Orchestrator:
                         refresh_quotes=True,
                     )
                     artifact.post_id = post.id
-                    artifact.id = f"art_{post.id}_{locale}"
                     artifact.revision += 1
+                    # The id is the primary key, so it carries the revision. A
+                    # rewrite that reused `art_{post}_{locale}` collided with
+                    # the artifact it was replacing and failed the run with
+                    # "UNIQUE constraint failed: artifacts.id" — the first time
+                    # the review gate asked for a rewrite, which is why it went
+                    # unnoticed until the gate was made to always run.
+                    artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
                     artifact = self._verify_loop(post, artifact, voice, plan)
                     self._event(
                         post,
@@ -517,8 +523,8 @@ class Orchestrator:
                 issues=issues,
             )
             artifact.post_id = post.id
-            artifact.id = f"art_{post.id}_{artifact.locale}"
             artifact.revision += 1
+            artifact.id = f"art_{post.id}_{artifact.locale}_r{artifact.revision}"
             issues = verifier.verify(artifact)
             self._event(
                 post,

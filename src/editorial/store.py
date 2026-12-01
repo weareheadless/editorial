@@ -273,9 +273,15 @@ class Store:
     def put_artifact(self, artifact: Artifact) -> None:
         with self._lock, self._conn:
             self._conn.execute(
+                # Keyed on (post_id, locale, revision), not on the id: a
+                # rewoven revision is the same artifact superseded, and the
+                # caller sets a fresh id for it. Without the conflict target on
+                # the natural key, re-running a post collided on the primary
+                # key instead of updating the row it meant to update.
                 "INSERT INTO artifacts (id, post_id, locale, revision, status,"
                 " content_hash, doc, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(post_id, locale, revision) DO UPDATE SET"
+                " id = excluded.id,"
                 " status = excluded.status, content_hash = excluded.content_hash,"
                 " doc = excluded.doc",
                 (
