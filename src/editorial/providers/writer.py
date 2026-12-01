@@ -560,44 +560,6 @@ def restrict_internal_links(body: str, allowed: list[str]) -> tuple[str, list[st
     return re.sub(r"\[([^\]]+)\]\((/[^)\s]+)\)", replace, body), removed
 
 
-# A quoted Spanish run followed by its English restatement. This is the shape
-# that turned 2026-W49 into a language lesson: "…" — English sentence, five times
-# in one article. Across the whole English archive, every other post has zero of
-# these. Density alone was not the signal — some archived posts legitimately run
-# 3 quote marks per hundred words — so the pattern is measured directly.
-_QUOTED_RUN = re.compile(r'["\u201c\u00ab]([^"\u201d\u00bb]{25,600})["\u201d\u00bb]')
-_SPANISH = re.compile(
-    r"\b(el|la|los|las|del|que|por|con|una|unos|seg\u00fan|millones|por ciento|"
-    r"viviendas|unidades|a\u00f1os|desarrollos|precios|playa)\b",
-    re.IGNORECASE,
-)
-_GLOSS = re.compile(r"\s*(?:[\u2014\u2013-]|meaning|which is|that is)\s+[A-Za-z]", re.IGNORECASE)
-
-
-def gloss_pairs(body: str) -> int:
-    """How many quotations are restated immediately after being quoted."""
-    text = body or ""
-    count = 0
-    for match in _QUOTED_RUN.finditer(text):
-        inner = match.group(1)
-        if len(_SPANISH.findall(inner)) < 3:
-            continue
-        if _GLOSS.match(text[match.end():match.end() + 60]):
-            count += 1
-    return count
-
-
-def over_quoted(body: str, allowed: int = 1) -> bool:
-    """Is this piece glossing its evidence instead of arguing from it?
-
-    The archive quotes a Spanish source verbatim and then argues in English; it
-    does not translate each quotation inline. One such pair is fine — a reader
-    may need it. Two or more is the pattern, and the pattern reads as a
-    bilingual lesson rather than an analysis.
-    """
-    return gloss_pairs(body) > allowed
-
-
 def thin_sections(body: str, minimum: int = 90) -> list[tuple[str, int]]:
     """Sections too short to teach the step they announce."""
     rows: list[tuple[str, int]] = []
