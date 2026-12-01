@@ -199,6 +199,11 @@ class Orchestrator:
                     f"only {len(sources)} readable source(s); "
                     f"the brief requires {post.brief.evidence.min_sources}"
                 )
+            # The text each source was read as, kept so this post's verification
+            # can be repeated after it publishes. Without it the audit trail ended
+            # at the receipt and re-checking a live article reported every claim
+            # as unverified, because the text was never stored.
+            self.store.put_sources(sources)
             guard()
 
             self._move(post, PostState.DRAFTING)
@@ -500,7 +505,8 @@ class Orchestrator:
 
     def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice, plan: Plan | None = None) -> Artifact:
         rounds = max(0, post.brief.policy.fact_check_rounds)
-        issues = verifier.verify(artifact)
+        context = post.brief.evidence.context
+        issues = verifier.verify(artifact, context=context)
         self._event(
             post,
             "verification.pass",
@@ -525,7 +531,7 @@ class Orchestrator:
             artifact.post_id = post.id
             artifact.revision += 1
             artifact.id = f"art_{post.id}_{artifact.locale}_r{artifact.revision}"
-            issues = verifier.verify(artifact)
+            issues = verifier.verify(artifact, context=context)
             self._event(
                 post,
                 "verification.pass",
@@ -541,7 +547,7 @@ class Orchestrator:
                     f"after {attempt} correction round(s)"
                 )
             removed = verifier.strip(artifact)
-            remaining = verifier.verify(artifact)
+            remaining = verifier.verify(artifact, context=context)
             self._event(
                 post,
                 "verification.stripped",
