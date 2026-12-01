@@ -106,8 +106,9 @@ def test_the_cover_is_searched_from_the_subject_not_the_writers_own_phrase(monke
         tenant="atelier-harmonie",
         queries={"": "upholstery workshop", "Dégarnissage": "armchair upholstery"},
     )
-    # The place from the brief leads the cover search, not the writer's phrase.
-    assert seen[0].startswith("Normandie"), seen[0]
+    # The place from the brief is the cover search: a market keyword dilutes it
+    # and returns a picture of something else entirely.
+    assert seen[0] == "Normandie", seen[0]
     assert "upholstery workshop" not in seen[0]
     # The writer's section query still chooses the inline picture.
     assert "armchair upholstery" in seen

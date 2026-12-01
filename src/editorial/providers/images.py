@@ -164,10 +164,15 @@ def _subject_query(brief: Brief, keyword: str) -> str:
     place = str(getattr(brief.business, "location", "") or "").strip()
     # "Playa del Carmen, Riviera Maya, Mexico" -> "Playa del Carmen"
     place = place.split(",")[0].strip()
-    base = search_query(keyword)
-    if place and place.casefold() not in base.casefold():
-        return f"{place} {base}".strip()
-    return base or place
+    # The place alone. Search ranks by relevance to the query, so
+    # "riviera maya real estate" returns an abandoned hotel overgrown with
+    # vegetation, while "Tulum Mexico" returns the coastline, the town from
+    # above and the beach — which is what a picture of Tulum has to be. The
+    # article's market vocabulary does not help a photo library and only dilutes
+    # the query.
+    if place:
+        return place
+    return search_query(keyword) or keyword
 
 
 # A cover taken indoors, or of a document, is not a picture of a place. These are
