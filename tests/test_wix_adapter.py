@@ -215,3 +215,21 @@ def test_registry_exposes_wix_blog_only_when_enabled(monkeypatch):
             post=make_post(), artifact=make_artifact(),
             destination=Destination(adapter="wix_blog", site_id="site-1"),
         )
+
+
+def test_public_url_ignores_a_stored_locale_prefix():
+    """Wix stores /es/post/<slug> for English posts on the Headless project.
+
+    That path 404s. The site renders English posts at /post/<slug>, so the
+    receipt has to report the address a reader can actually open.
+    """
+    from editorial.adapters.wix_blog import _public_url
+
+    assert _public_url("https://www.example.com", "en",
+                       "a-story", "/es/post/a-story") == \
+        "https://www.example.com/post/a-story"
+    assert _public_url("https://www.example.com", "es",
+                       "una-historia", "/es/post/una-historia") == \
+        "https://www.example.com/es/post/una-historia"
+    assert _public_url("https://www.example.com/", "en", "a-story") == \
+        "https://www.example.com/post/a-story"

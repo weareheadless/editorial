@@ -329,6 +329,25 @@ class WixBlogClient:
         return post_id
 
 
+def _public_url(base: str, locale: str, slug: str, stored_path: str = "") -> str:
+    """The address a reader can open, built the way the site builds it.
+
+    Wix's stored `url.path` is not it. On the Headless project an English post
+    carries `/es/post/<slug>` — the path was written when the post was created
+    and never rewritten — while the site renders English posts at
+    `/post/<slug>` (see `PostView.astro`). Recording the stored path put a dead
+    link in the receipt, and from there into a newsletter sent to English
+    readers.
+    """
+    root = base.rstrip("/") if base else ""
+    if slug:
+        prefix = "/es" if str(locale or "").lower().startswith("es") else ""
+        return f"{root}{prefix}/post/{slug}"
+    if root and stored_path:
+        return root + "/" + stored_path.lstrip("/")
+    return root
+
+
 def _image_url(url: str) -> str:
     """Ask Unsplash for the size and format the slot uses."""
     if "images.unsplash.com" not in url:
@@ -440,10 +459,16 @@ class WixBlogAdapter:
         if slug in published:
             existing = published[slug]
             if str(existing.get("title") or "") == artifact.title:
+                existing_url = existing.get("url") or {}
                 return receipt(
                     post=post, artifact=artifact, adapter=self.id,
                     external_id=str(existing.get("id") or ""),
-                    url=str((existing.get("url") or {}).get("base") or ""),
+                    url=_public_url(
+                        str(existing_url.get("base") or ""),
+                        artifact.locale,
+                        slug,
+                        str(existing_url.get("path") or ""),
+                    ),
                     verified=True, detail={"status": "already_published", "slug": slug},
                 )
             raise AdapterError(f"a different Wix Blog post already uses slug {slug!r}")
@@ -510,10 +535,16 @@ class WixBlogAdapter:
         path = str(url.get("path") or "") if isinstance(url, dict) else ""
         if base and not base.startswith(("http://", "https://")):
             base = "https://" + base
+        # The URL a reader can open is built from the post's own locale and
+        # slug, not from Wix's stored `url.path`. On the Headless project an
+        # English post stores `/es/post/<slug>`, and that path 404s — the site
+        # renders it at `/post/<slug>`. Recording the stored path put a dead
+        # link in the receipt and, from there, into the newsletter.
+        public = _public_url(base, artifact.locale, slug, path)
         return receipt(
             post=post, artifact=artifact, adapter=self.id,
             external_id=post_id,
-            url=(base.rstrip("/") + "/" + path.lstrip("/")) if base else "",
+            url=public,
             verified=True,
             detail={"status": "published_new", "draft_id": draft_id, "slug": slug,
                     "language": artifact.locale},
