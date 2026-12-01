@@ -233,3 +233,31 @@ def test_public_url_ignores_a_stored_locale_prefix():
         "https://www.example.com/es/post/una-historia"
     assert _public_url("https://www.example.com/", "en", "a-story") == \
         "https://www.example.com/post/a-story"
+
+
+def test_the_cover_is_the_first_image_node():
+    """Publishing drops `heroImage` and `media`; only a content IMAGE survives.
+
+    The 2026-W49 post was published from an artifact that carried an Unsplash
+    cover and rendered with no photograph at all, because the adapter set
+    `heroImage` and `media` and the Blog app discarded both at publish. The
+    published site reads the cover from the first IMAGE node in the body and
+    strips it before rendering, so it must be that node, and must be first.
+    """
+    from editorial.adapters.wix_blog import ricos_document
+
+    cover = {"media_id": "c85a8a_abc~mv2.jpg", "alt_text": "A beach"}
+    doc = ricos_document("# Heading\n\nSome prose.", cover=cover)
+    first = doc["nodes"][0]
+    assert first["type"] == "IMAGE"
+    assert first["imageData"]["image"]["src"]["id"] == "c85a8a_abc~mv2.jpg"
+    assert first["imageData"]["altText"] == "A beach"
+    # The prose still follows it.
+    assert any(node["type"] == "PARAGRAPH" for node in doc["nodes"][1:])
+
+
+def test_no_cover_no_image_node():
+    from editorial.adapters.wix_blog import ricos_document
+
+    doc = ricos_document("Some prose.", cover=None)
+    assert all(node["type"] != "IMAGE" for node in doc["nodes"])

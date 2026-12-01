@@ -15,7 +15,9 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -70,6 +72,24 @@ def _paragraph(nodes: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _image_node(media_id: str, alt_text: str) -> dict[str, Any]:
+    """One image as the Blog app stores it: an IMAGE node in the content.
+
+    The id is the Media Manager file id with the `~mv2.ext` suffix, which is what
+    a published post carries (read back from one to get this shape right). A
+    bare file id publishes nothing.
+    """
+    return {
+        "type": "IMAGE",
+        "id": "",
+        "nodes": [],
+        "imageData": {
+            "image": {"src": {"id": media_id}},
+            "altText": alt_text[:300],
+        },
+    }
+
+
 def _heading(text: str, level: int) -> dict[str, Any]:
     return {
         "type": "HEADING", "id": uuid.uuid4().hex[:10],
@@ -100,17 +120,28 @@ IMAGE_MARKER = re.compile(r"^\s*<!--\s*image:\s*[^>]*-->\s*$")
 
 
 def ricos_document(markdown: str, *, sources: list[Any] | None = None,
-                   credit: dict[str, Any] | None = None) -> dict[str, Any]:
+                   credit: dict[str, Any] | None = None,
+                   cover: dict[str, Any] | None = None) -> dict[str, Any]:
     """Convert the article markdown into Wix Ricos nodes.
 
+    `cover` is the imported hero. It is placed as the **first IMAGE node in the
+    body**, because that is the only place the Blog app keeps a photograph
+    through publish: `heroImage` and `media` are accepted on the draft and
+    dropped when it is published, so a post created that way has a cover in its
+    artifact and none on the page. The published site reads the cover from that
+    node (`src/lib/cms.ts`, `heroImage`) and strips it from the body before
+    rendering, so it appears once, as the hero.
+
     Inline image markers are placement labels for the destination, not prose:
-    the cover is rendered as the post hero, and a marker left in the text would
-    publish as a comment nobody should read.
+    a marker left in the text would publish as a comment nobody should read.
     """
     nodes: list[dict[str, Any]] = []
     block: list[str] = []
     bullets: list[str] = []
     numbered: list[str] = []
+
+    if cover and cover.get("media_id"):
+        nodes.append(_image_node(str(cover["media_id"]), str(cover.get("alt_text") or "")))
 
     def flush_paragraph() -> None:
         nonlocal block
@@ -302,7 +333,16 @@ class WixBlogClient:
         media = body.get("file") or {}
         if not media.get("id"):
             raise AdapterError("Wix image import returned no media id")
-        return {"id": str(media["id"]), "url": str(media.get("url") or url)}
+        # A Ricos IMAGE node addresses the file by its full media id, which
+        # carries the `~mv2.ext` suffix: a published post stores
+        # `c85a8a_…~mv2.jpg`, not the bare `c85a8a_…`. Publishing with the bare
+        # id gives a post whose artifact has a cover and whose page has none.
+        file_id = str(media["id"])
+        media_url = str(media.get("url") or url)
+        if "~mv2" not in file_id:
+            suffix = Path(urlparse(media_url).path).suffix or ".jpg"
+            file_id = f"{file_id}~mv2{suffix}"
+        return {"id": file_id, "url": media_url}
 
     def create_draft(self, draft: dict[str, Any]) -> str:
         body = self.request("POST", "/blog/v3/draft-posts",
@@ -500,6 +540,7 @@ class WixBlogAdapter:
                 artifact.body_markdown,
                 sources=artifact.sources,
                 credit={"text": cover["credit_text"], "url": cover["credit_url"]} if cover else None,
+                cover=cover,
             ),
             "seoData": _seo_tags(
                 artifact.meta_title or artifact.title,
