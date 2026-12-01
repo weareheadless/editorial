@@ -161,3 +161,29 @@ def test_voice_identity_is_carried_into_the_system_prompt(tmp_path):
     prompt = _system_prompt(voice, "fr")
     assert "première personne du pluriel" in prompt
     assert "Never use the third person for the site itself" in prompt
+
+
+def test_a_cover_query_too_specific_for_the_library_still_yields_a_cover(monkeypatch):
+    """A piece must not publish with no picture because a phrase missed.
+
+    The writer proposed "Tulum condominium construction site" for the cover,
+    Unsplash returned nothing for it, and the article published with no hero
+    while every inline query worked. The phrase is shortened a word at a time,
+    stopping at two words so the cover still describes the piece.
+    """
+    seen: list[str] = []
+
+    def search(query: str):
+        seen.append(query)
+        # Nothing until the phrase is down to two words.
+        if len(query.split()) > 2:
+            return []
+        return [photo("ok")]
+
+    monkeypatch.setattr(images, "_search", search)
+    _body, assets = images.plan_images(
+        brief=brief(), locale="fr", body=BODY, tenant="atelier-harmonie",
+        queries={"": "retapisser fauteuil ancien atelier"},
+    )
+    cover = next(a for a in assets if a["role"] == "cover")
+    assert cover["query"] == "retapisser fauteuil"
