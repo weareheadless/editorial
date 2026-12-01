@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -399,18 +400,34 @@ def _public_status(url: str, *, transport: httpx.BaseTransport | None = None) ->
     """
     if not url.startswith("https://"):
         return None
-    try:
-        if transport is not None:
-            with httpx.Client(transport=transport, timeout=30.0,
-                              follow_redirects=True) as client:
-                return client.get(
-                    url, headers={"user-agent": "editorial-publish-check"}
+    # The site serves a published revision from its own cache, which is not
+    # invalidated by the publish call. Asking once, immediately, reads the
+    # previous state and reports a good publish as a 404. So it is asked a few
+    # times with a pause: a page that is genuinely missing still fails, and a
+    # page that is merely a few seconds behind does not.
+    attempts = 4
+    delay = 8.0
+    status: int | None = None
+    for attempt in range(attempts):
+        try:
+            if transport is not None:
+                with httpx.Client(transport=transport, timeout=30.0,
+                                  follow_redirects=True) as client:
+                    status = client.get(
+                        url, headers={"user-agent": "editorial-publish-check"}
+                    ).status_code
+            else:
+                status = httpx.get(
+                    url, timeout=30.0, follow_redirects=True,
+                    headers={"user-agent": "editorial-publish-check"},
                 ).status_code
-        response = httpx.get(url, timeout=30.0, follow_redirects=True,
-                             headers={"user-agent": "editorial-publish-check"})
-    except httpx.HTTPError:
-        return None
-    return response.status_code
+        except httpx.HTTPError:
+            return None
+        if status == 200:
+            return 200
+        if attempt < attempts - 1:
+            time.sleep(delay)
+    return status
 
 
 def _image_url(url: str) -> str:

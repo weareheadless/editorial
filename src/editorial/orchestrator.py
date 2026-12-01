@@ -26,6 +26,8 @@ from .providers.writer import (
     WriterError,
     WriterHold,
     restrict_internal_links,
+    gloss_pairs,
+    over_quoted,
     thin_sections,
 )
 from .store import Store
@@ -259,10 +261,17 @@ class Orchestrator:
                 thin = thin_sections(artifact.body_markdown, 90)
                 target_words = int(post.brief.policy.min_words * 0.9)
                 under_target = artifact.word_count() < target_words
+                # Quoting is not the same as reporting. The archive runs about
+                # one pair of quotation marks per 100 words; a draft that quotes
+                # its way through the evidence reads as a transcript. Measured
+                # here rather than left to the reviewer's taste.
+                glosses = gloss_pairs(artifact.body_markdown)
+                quote_heavy = over_quoted(artifact.body_markdown)
                 # A brief gap is always worth a rewrite. Depth only applies to
                 # a real article; a short fixture is not a thin guide.
                 needs_rewrite = bool(review_gaps) or (
-                    post.brief.policy.min_words >= 200 and (under_target or bool(thin))
+                    post.brief.policy.min_words >= 200
+                    and (under_target or bool(thin) or quote_heavy)
                 )
                 if needs_rewrite:
                     issues = list(review_gaps)
@@ -271,6 +280,14 @@ class Orchestrator:
                             f"The draft has {artifact.word_count()} words; the brief asks for "
                             f"at least {post.brief.policy.min_words}. Teach each step instead of "
                             "summarising it."
+                        )
+                    if quote_heavy:
+                        issues.append(
+                            f"The draft restates {glosses} quotations immediately after "
+                            "quoting them. That reads as a bilingual lesson, not an "
+                            "analysis. Keep the source's words verbatim, make your own "
+                            "surrounding sentence carry the meaning, and do not gloss each "
+                            "quote inline."
                         )
                     issues.extend(
                         f"Section « {heading} » has {words} words: develop it rather than "

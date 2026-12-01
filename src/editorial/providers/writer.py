@@ -296,19 +296,22 @@ def _write_prompt(
         "Every factual sentence must be supported by one of these quotes. Do not add "
         "numbers, prices, dimensions, dates, names or claims that no quote supports. "
         "If the quotes do not answer part of the question, leave that part out.\n\n"
-        # A quotation is evidence, and the evidence is often in Spanish. Dropping
-        # it into an English paragraph untranslated reads as a broken article,
-        # which is what shipped in 2026-W49: whole Spanish sentences sitting
-        # inside English prose. The words are still the source's — they are
-        # quoted verbatim and then carried into the reader's language.
-        f"Quoted material is kept verbatim, and any quote not already in {locale} is "
-        f"immediately followed by its translation in {locale}, in the same sentence, "
-        "as in: he said the market \"se desaceleró\" — slowed — because supply "
-        "outran demand. Never leave a quotation in another language standing alone "
-        "in the reader's prose, and never translate the words silently: show the "
-        f"original and give the {locale} reading beside it.\n\n"
-        f"Prefer the quotes that are already in {locale} where the evidence allows "
-        "it, so most of the piece is readable without a gloss.\n\n"
+        # The evidence is often in Spanish and the article is in English. The
+        # archive's answer is the right one: quote the source verbatim, then say
+        # what it establishes in your own sentence. Do NOT gloss each quotation
+        # inline. An instruction to translate every quote produced eleven
+        # "…" — English restatement pairs in one article, which reads as a
+        # language lesson rather than an analysis. A quotation is evidence; the
+        # argument around it is what the reader came for.
+        f"A quotation may be in another language than {locale}. Keep it verbatim, "
+        f"and make your own surrounding sentence carry its meaning in {locale} — "
+        "state what the source establishes, in your words, and let the quoted "
+        "words stand as the evidence beside it. Do not append a translation of "
+        "each quotation, do not restate it clause by clause, and do not turn the "
+        "piece into a bilingual gloss: at most one short parenthetical for a term "
+        "the reader cannot parse. Quote sparingly — two or three quotations in the "
+        "whole article is enough when the argument is doing the work.\n\n"
+        f"Prefer quotes already in {locale} where the evidence allows it.\n\n"
         "Return JSON with keys: title, dek, slug, body_markdown, outline (array), "
         "excerpt, meta_title, meta_description, quote_pull, tags (array), category, "
         "claims (array of {text, quote_id}), image_queries (array of "
@@ -564,6 +567,44 @@ def restrict_internal_links(body: str, allowed: list[str]) -> tuple[str, list[st
         return text
 
     return re.sub(r"\[([^\]]+)\]\((/[^)\s]+)\)", replace, body), removed
+
+
+# A quoted Spanish run followed by its English restatement. This is the shape
+# that turned 2026-W49 into a language lesson: "…" — English sentence, five times
+# in one article. Across the whole English archive, every other post has zero of
+# these. Density alone was not the signal — some archived posts legitimately run
+# 3 quote marks per hundred words — so the pattern is measured directly.
+_QUOTED_RUN = re.compile(r'["\u201c\u00ab]([^"\u201d\u00bb]{25,600})["\u201d\u00bb]')
+_SPANISH = re.compile(
+    r"\b(el|la|los|las|del|que|por|con|una|unos|seg\u00fan|millones|por ciento|"
+    r"viviendas|unidades|a\u00f1os|desarrollos|precios|playa)\b",
+    re.IGNORECASE,
+)
+_GLOSS = re.compile(r"\s*(?:[\u2014\u2013-]|meaning|which is|that is)\s+[A-Za-z]", re.IGNORECASE)
+
+
+def gloss_pairs(body: str) -> int:
+    """How many quotations are restated immediately after being quoted."""
+    text = body or ""
+    count = 0
+    for match in _QUOTED_RUN.finditer(text):
+        inner = match.group(1)
+        if len(_SPANISH.findall(inner)) < 3:
+            continue
+        if _GLOSS.match(text[match.end():match.end() + 60]):
+            count += 1
+    return count
+
+
+def over_quoted(body: str, allowed: int = 1) -> bool:
+    """Is this piece glossing its evidence instead of arguing from it?
+
+    The archive quotes a Spanish source verbatim and then argues in English; it
+    does not translate each quotation inline. One such pair is fine — a reader
+    may need it. Two or more is the pattern, and the pattern reads as a
+    bilingual lesson rather than an analysis.
+    """
+    return gloss_pairs(body) > allowed
 
 
 def thin_sections(body: str, minimum: int = 90) -> list[tuple[str, int]]:
