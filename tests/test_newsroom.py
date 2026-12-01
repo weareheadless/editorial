@@ -168,7 +168,7 @@ def test_the_written_prompt_carries_the_commissioned_thesis():
         coverage=Coverage(),
         previous=None,
         issues=[],
-        quotes=[],
+        sources=[],
         plan=plan,
     )
 

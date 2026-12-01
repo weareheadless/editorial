@@ -71,7 +71,6 @@ class Writer(Protocol):
         plan: Plan | None = None,
         previous: Artifact | None = None,
         issues: list[str] | None = None,
-        refresh_quotes: bool = False,
     ) -> Artifact: ...
 
     def review(
@@ -82,18 +81,6 @@ class Writer(Protocol):
         locale: str,
         artifact: Artifact,
     ) -> list[str]: ...
-
-
-def _source_catalogue(sources: list[Source], budget: int = 16000) -> str:
-    parts = []
-    for source in sources:
-        if not source.text:
-            continue
-        parts.append(
-            f"<source id=\"{source.id}\" url=\"{source.url}\" title=\"{source.title}\">\n"
-            f"{source.text[:budget]}\n</source>"
-        )
-    return "\n\n".join(parts)
 
 
 def _system_prompt(voice: Voice, locale: str) -> str:
@@ -140,20 +127,29 @@ def _system_prompt(voice: Voice, locale: str) -> str:
     )
 
 
-def _extract_prompt(brief: Brief, sources: list[Source]) -> str:
-    return (
-        f"Question: {brief.topic.question}\n"
-        f"Angle: {brief.topic.angle}\n\n"
-        "Copy 16 to 28 sentences VERBATIM from the sources below. A quote must be "
-        "copied character for character: do not correct spelling, punctuation, "
-        "accents or spacing. Prefer sentences that carry something specific: a "
-        "named person, product, material or place, a number, a date, a condition, "
-        "a mechanism, or a thing the source says does not work. A quote that only "
-        "announces a topic is worth nothing to the writer. Skip marketing slogans "
-        "and navigation text.\n\n"
-        "Return JSON: {\"quotes\":[{\"source_id\":\"...\",\"quote\":\"...\"}]}\n\n"
-        f"Sources:\n{_source_catalogue(sources)}"
-    )
+def _sources_prompt(sources: list[Source], budget: int = 6000) -> str:
+    """The source texts themselves, for a writer that is going to read them.
+
+    A writer given 28 pre-extracted sentences writes around 28 sentences: the
+    article becomes a transcript with commentary, which is what 2026-W49 was. A
+    writer given the documents writes from them, and says what they establish in
+    its own language, quoting where a source's own words earn the place.
+
+    Each source is trimmed to the passages the reader ranked as relevant rather
+    than to its first N characters, so a long newspaper page does not spend its
+    budget on navigation and a cookie banner.
+    """
+    parts: list[str] = []
+    for source in sources:
+        if not source.text:
+            continue
+        body = "\n\n".join(source.passages) if source.passages else source.text[:budget]
+        parts.append(
+            f"<source id=\"{source.id}\" url=\"{source.url}\" "
+            f"title=\"{source.title}\" published=\"{source.published_at}\">\n"
+            f"{body[:budget]}\n</source>"
+        )
+    return "\n\n".join(parts)
 
 
 # What each shape actually asks of a writer. Shape is a commissioning decision
@@ -225,7 +221,7 @@ def _write_prompt(
     coverage: Coverage,
     previous: Artifact | None,
     issues: list[str],
-    quotes: list[Claim],
+    sources: list[Source],
     plan: Plan | None = None,
 ) -> str:
     if previous is not None:
@@ -253,7 +249,6 @@ def _write_prompt(
         "a bold line as a section heading.",
         f"Target length: {brief.policy.min_words}-{brief.policy.max_words} words.",
         _shape_block(plan),
-        "Concrete detail comes from the quotes; never pad with adjectives.",
         f"Coverage decision: {coverage.disposition}. {coverage.rationale}",
     ]
     if brief.business.audience:
@@ -296,46 +291,38 @@ def _write_prompt(
         )
     if previous is not None:
         parts.append(f"Previous draft:\n{previous.body_markdown[:12000]}")
-    quote_lines = [
-        f"[q{index + 1}] source={claim.source_id} \"{claim.quote}\""
-        for index, claim in enumerate(quotes)
-    ]
     parts.append(
-        "Verified quotes. These are the ONLY facts you may state:\n\n"
-        + "\n".join(quote_lines)
-    )
-    parts.append(
-        "Every factual sentence must be supported by one of these quotes. Do not add "
-        "numbers, prices, dimensions, dates, names or claims that no quote supports. "
-        "If the quotes do not answer part of the question, leave that part out.\n\n"
-        # A quotation is what a source said. It is not the material the article
-        # is made of, and it is not a paragraph. This used to say only "keep the
-        # quote and narrate in the locale", which produced English articles
-        # carrying six long Spanish sentences with the meaning restated after
-        # each: a bilingual transcript rather than an analysis. The reader of an
-        # English article is reading English, so the piece says what the source
-        # establishes in its own words and quotes only where the source's own
-        # phrasing earns its place.
-        f"Quotations are evidence, not material. The reader of this {locale} piece "
-        f"is reading {locale}, so your own sentences — the argument, the context, "
-        "the numbers explained — are what the piece is made of. A quotation earns "
-        "its place by what it adds: a decision stated in someone's own words, a "
-        "figure a report publishes. When one does, keep the words that matter "
-        "verbatim, render the rest in your own sentence, and carry on. Do not "
-        "paste a paragraph of a source and gloss it afterwards, and do not build "
-        "the piece out of alternating quotation and restatement.\n\n"
-        f"When a source is not in {locale}, its substance belongs in your own "
-        f"{locale} sentences; quote the short phrase that carries the weight, not "
-        "the whole claim.\n\n"
+        # The piece is the writer's. What is not the writer's is the freedom to
+        # assert a fact nobody established — and the way that freedom is closed
+        # is by naming the source sentence behind each fact, not by prescribing
+        # how the prose is built. An earlier version of this prompt handed over
+        # 16-28 pre-extracted sentences and said every factual sentence must BE
+        # one of them, which made an English article about Spanish reporting
+        # arithmetically impossible: it could only be a transcript. The rule that
+        # matters is the one below, and it constrains the facts, not the writing.
+        "Write the piece a good journalist would write for this reader: decide what "
+        "matters, what it means, and how to say it. The sources below are what you "
+        "have to work from — read them.\n\n"
+        "Then, for every factual statement you make — a number, a date, a name, a "
+        "decision, an event — return the sentence from a source that proves it, "
+        "with that source's id. That is how the piece is checked, and it is the "
+        "only constraint: a statement you cannot source is a statement you must "
+        "not make. The sentences you write yourself are yours to write; where a "
+        "source's own words are worth more than a summary, quote them.\n\n"
+        f"This edition is written in {locale}. The sources may be in another "
+        f"language; say what they establish in your own {locale} sentences rather "
+        f"than relaying them.\n\n"
         "Return JSON with keys: title, dek, slug, body_markdown, outline (array), "
         "excerpt, meta_title, meta_description, quote_pull, tags (array), category, "
-        "claims (array of {text, quote_id}), image_queries (array of "
-        "{heading, query}). Give one image_queries entry with an empty heading for "
-        "the cover, and one per `##` section. Each query is 2-4 concrete English "
-        "nouns describing a photograph that belongs in that section (for example "
-        "\"upholstery workshop\" or \"vintage armchair fabric\"); no brand names, "
-        "no sentences."
+        "claims (array of {text, quote, source_id} — text is the statement the "
+        "article makes, quote is the source sentence that proves it, copied "
+        "exactly), image_queries (array of {heading, query}). Give one "
+        "image_queries entry with an empty heading for the cover, and one per `##` "
+        "section. Each query is 2-4 concrete English nouns describing a photograph "
+        "that belongs in that section (for example \"upholstery workshop\" or "
+        "\"vintage armchair fabric\"); no brand names, no sentences."
     )
+    parts.append(f"Sources:\n{_sources_prompt(sources)}")
     return "\n\n".join(parts)
 
 
@@ -545,34 +532,6 @@ def _json_object(raw: str) -> dict[str, Any]:
     return data
 
 
-def _verified_quotes(data: dict[str, Any], sources: list[Source]) -> list[Claim]:
-    by_id = {source.id: source for source in sources}
-    verified: list[Claim] = []
-    rejected = 0
-    for row in data.get("quotes") or []:
-        if not isinstance(row, dict):
-            continue
-        source_id = str(row.get("source_id") or "")
-        quote = str(row.get("quote") or "").strip()
-        source = by_id.get(source_id)
-        if (
-            source is None
-            or len(normalize(quote)) < 24
-            or normalize(quote) not in normalize(source.text)
-        ):
-            rejected += 1
-            continue
-        verified.append(
-            Claim(text=quote[:300], quote=quote[:1200], source_id=source_id, verdict="supported")
-        )
-    if not verified:
-        raise WriterHold(
-            "the writer could not copy a single quote verbatim from the sources; "
-            f"{rejected} candidate quote(s) were rejected"
-        )
-    return verified
-
-
 def restrict_internal_links(body: str, allowed: list[str]) -> tuple[str, list[str]]:
     """Keep only the internal links the caller supplied.
 
@@ -648,7 +607,6 @@ def _artifact_from_payload(
     locale: str,
     sources: list[Source],
     coverage: Coverage,
-    quotes: list[Claim],
     model: str,
     plan: Plan | None = None,
 ) -> Artifact:
@@ -665,26 +623,27 @@ def _artifact_from_payload(
         if not isinstance(row, dict):
             continue
         text_value = str(row.get("text") or "").strip()[:500]
-        quote_id = str(row.get("quote_id") or "").strip().lower()
-        index = int(quote_id[1:]) - 1 if quote_id.startswith("q") and quote_id[1:].isdigit() else -1
-        if 0 <= index < len(quotes):
-            chosen = quotes[index]
-            claims.append(
-                Claim(
-                    text=text_value or chosen.quote[:300],
-                    quote=chosen.quote,
-                    source_id=chosen.source_id if chosen.source_id in source_ids else "",
-                )
+        quote = str(row.get("quote") or "").strip()[:1200]
+        source_id = str(row.get("source_id") or "").strip()
+        if not quote:
+            continue
+        claims.append(
+            Claim(
+                text=text_value or quote[:300],
+                quote=quote,
+                # An unknown id is kept as given so verification reports which
+                # source the writer claimed rather than silently dropping the
+                # evidence for a sentence that is still in the article.
+                source_id=source_id if source_id in source_ids else source_id,
             )
+        )
     if not claims:
-        # The quotes were verified before the draft was written, so the evidence
-        # exists. What failed is the draft's own citation of it — a writer
-        # defect, not an editorial judgement about the subject. Reporting this
-        # as a hold told the owner the evidence was insufficient and made a
-        # transient writer failure look like a decision about the piece.
+        # The writer was given the sources and told to name the sentence behind
+        # every fact. A draft that names none has not done the job it was given,
+        # which is a writer defect and worth another attempt — not an editorial
+        # judgement that the subject cannot be supported.
         raise WriterError(
-            "the draft cited none of the "
-            f"{len(quotes)} verified quote(s) it was given, so it has no evidence"
+            "the draft named no source for any of its facts, so it has no evidence"
         )
     image_queries: dict[str, str] = {}
     for row in data.get("image_queries") or []:
@@ -717,7 +676,10 @@ def _artifact_from_payload(
         editorial={
             "model": model,
             "writer": "llm",
-            "quote_first": True,
+            # The article is written from the sources, and each fact it states
+            # names the sentence that proves it. This is not "quote first": the
+            # piece is prose, and its provenance is the claims.
+            "source_first": True,
             "image_queries": image_queries,
             "plan": plan.model_dump() if plan is not None else {},
         },
@@ -888,10 +850,6 @@ class OpenAIWriter:
             reason = "no_distinct_value"
         return Verdict(decision="refuse", reason=reason, rationale=rationale)
 
-    def _extract(self, brief: Brief, sources: list[Source], voice: Voice, locale: str) -> list[Claim]:
-        data = self._call(_system_prompt(voice, locale), _extract_prompt(brief, sources))
-        return _verified_quotes(data, sources)
-
     def write(
         self,
         *,
@@ -903,19 +861,23 @@ class OpenAIWriter:
         plan: Plan | None = None,
         previous: Artifact | None = None,
         issues: list[str] | None = None,
-        refresh_quotes: bool = False,
     ) -> Artifact:
-        quotes = (
-            [
-                claim
-                for claim in previous.claims
-                if claim.verdict in {"supported", "pending"} and claim.quote
-            ]
-            if previous is not None and not refresh_quotes
-            else self._extract(brief, sources, voice, locale)
-        )
-        if not quotes:
-            raise WriterHold("no verified quotes survived from the previous draft")
+        """Write the piece from the sources, not from pre-extracted sentences.
+
+        There used to be a stage before this one that copied 16 to 28 sentences
+        out of the sources and handed them over as "the only facts you may
+        state". It made the article a transcript: the writer had nothing but
+        quotations, so it wrote quotations and commented on them, and an English
+        piece about Spanish reporting could not exist any other way.
+
+        The writer now reads the sources and is asked for one thing back per
+        fact: the sentence that proves it. Verification checks that sentence
+        against the source text literally, so the guarantee is unchanged — the
+        writer still cannot assert what no document says — and the writing is
+        left to the writer, which is what a journalist is for.
+        """
+        if not sources:
+            raise WriterHold("there are no readable sources to write from")
         data = self._call(
             _system_prompt(voice, locale),
             _write_prompt(
@@ -924,7 +886,7 @@ class OpenAIWriter:
                 coverage=coverage,
                 previous=previous,
                 issues=issues or [],
-                quotes=quotes,
+                sources=sources,
                 plan=plan,
             ),
         )
@@ -934,7 +896,6 @@ class OpenAIWriter:
             locale=locale,
             sources=sources,
             coverage=coverage,
-            quotes=quotes,
             model=self.last_model,
             plan=plan,
         )
@@ -986,7 +947,6 @@ class FakeWriter:
         plan: Plan | None = None,
         previous: Artifact | None = None,
         issues: list[str] | None = None,
-        refresh_quotes: bool = False,
     ) -> Artifact:
         if not sources:
             raise WriterError("no sources to write from")

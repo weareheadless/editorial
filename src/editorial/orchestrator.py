@@ -291,7 +291,6 @@ class Orchestrator:
                         plan=plan,
                         previous=artifact,
                         issues=issues,
-                        refresh_quotes=True,
                     )
                     artifact.post_id = post.id
                     artifact.revision += 1

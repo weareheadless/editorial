@@ -14,7 +14,7 @@ language its own sentences belong in.
 
 from __future__ import annotations
 
-from editorial.models import Artifact, Brief, Claim, Coverage
+from editorial.models import Artifact, Brief, Coverage, Source
 from editorial.providers.voice import BUILTIN
 from editorial.providers.writer import _system_prompt, _write_prompt
 
@@ -34,8 +34,14 @@ def _brief(**overrides) -> Brief:
     return Brief.model_validate(data)
 
 
-def _quote(text: str = "El rostro de la temporada se construyó sobre pieles luminosas.") -> Claim:
-    return Claim(text=text, quote=text, source_id="src_1", verdict="supported")
+def _sources() -> list[Source]:
+    """A Spanish source, as Susi's weekly piece reads them."""
+    text = (
+        "El rostro de la temporada se construyó sobre pieles luminosas. "
+        "Los maquilladores usaron bases ligeras y polvos translúcidos para "
+        "mantener el brillo natural de la piel durante toda la gala."
+    )
+    return [Source(id="src_1", url="https://example.mx/gala", text=text, passages=[text])]
 
 
 def test_the_writer_is_told_a_quote_and_its_own_prose_follow_different_rules():
@@ -62,31 +68,31 @@ def test_the_draft_is_told_which_language_its_own_sentences_belong_in():
         coverage=Coverage(),
         previous=None,
         issues=[],
-        quotes=[_quote()],
+        sources=_sources(),
     )
 
-    # The rule is now about what the article is made of, not about which
-    # language a quotation may be in: the writer's own sentences carry the
-    # piece, and a quotation earns its place rather than being pasted.
-    assert "Quotations are evidence, not material" in prompt
-    assert "the reader of this en piece" in prompt.lower()
-    assert "Do not paste a paragraph of a source" in prompt
-    # The quote itself is still handed over exactly as the source wrote it.
-    assert _quote().quote in prompt
+    # The rule is about what the writer's own sentences are for: the piece is
+    # written in the edition's language, and the sources may be in another.
+    assert "This edition is written in en" in prompt
+    assert "say what they establish in your own en sentences" in prompt
+    assert "than relaying them" in prompt
+    # The source is handed over exactly as it was read, in its own language.
+    assert "pieles luminosas" in prompt
 
 
 def test_the_spanish_edition_asks_for_spanish_where_the_english_one_asks_for_english():
-    quotes = [_quote()]
     spanish = _write_prompt(
-        brief=_brief(), locale="es", coverage=Coverage(), previous=None, issues=[], quotes=quotes
+        brief=_brief(), locale="es", coverage=Coverage(), previous=None,
+        issues=[], sources=_sources(),
     )
     english = _write_prompt(
-        brief=_brief(), locale="en", coverage=Coverage(), previous=None, issues=[], quotes=quotes
+        brief=_brief(), locale="en", coverage=Coverage(), previous=None,
+        issues=[], sources=_sources(),
     )
 
-    assert "the reader of this es piece" in spanish.lower()
-    assert "the reader of this en piece" in english.lower()
-    assert "the reader of this en piece" not in spanish.lower()
+    assert "This edition is written in es" in spanish
+    assert "This edition is written in en" in english
+    assert "This edition is written in en" not in spanish
 
 
 def test_a_revision_still_carries_the_language_rule():
@@ -97,10 +103,10 @@ def test_a_revision_still_carries_the_language_rule():
         coverage=Coverage(),
         previous=previous,
         issues=["Fix the opening."],
-        quotes=[_quote()],
+        sources=_sources(),
     )
 
-    assert "Quotations are evidence, not material" in prompt
+    assert "This edition is written in en" in prompt
     assert "Fix the opening." in prompt
 
 
@@ -126,7 +132,6 @@ def test_research_context_reaches_the_writer():
     could only quote them. The context is handed over as something to think with,
     explicitly not as rules and not as a source to quote.
     """
-    from editorial.models import Brief, Coverage, Claim
     from editorial.providers.writer import _write_prompt
 
     brief = Brief(
@@ -137,7 +142,7 @@ def test_research_context_reaches_the_writer():
     )
     prompt = _write_prompt(
         brief=brief, locale="en", coverage=Coverage(), previous=None,
-        issues=[], quotes=[Claim(text="t", quote="x" * 60, source_id="s1")],
+        issues=[], sources=_sources(),
     )
     assert "research already understands" in prompt
     assert "Air arrivals fell 45%" in prompt
