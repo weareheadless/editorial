@@ -388,6 +388,31 @@ def _public_url(base: str, locale: str, slug: str, stored_path: str = "") -> str
     return root
 
 
+def _public_status(url: str, *, transport: httpx.BaseTransport | None = None) -> int | None:
+    """What the public site answers for a URL, or None when it cannot be asked.
+
+    A publish the API accepted is not a page a reader can open. The 2026-W49
+    editions were "published" and returned 404 on the public site, which the API
+    readback could not see because it only ever asked Wix. A failure to reach the
+    site is not treated as a failed publish — a network blip must not turn a good
+    article into an error — but a definite non-200 is.
+    """
+    if not url.startswith("https://"):
+        return None
+    try:
+        if transport is not None:
+            with httpx.Client(transport=transport, timeout=30.0,
+                              follow_redirects=True) as client:
+                return client.get(
+                    url, headers={"user-agent": "editorial-publish-check"}
+                ).status_code
+        response = httpx.get(url, timeout=30.0, follow_redirects=True,
+                             headers={"user-agent": "editorial-publish-check"})
+    except httpx.HTTPError:
+        return None
+    return response.status_code
+
+
 def _image_url(url: str) -> str:
     """Ask Unsplash for the size and format the slot uses."""
     if "images.unsplash.com" not in url:
@@ -582,13 +607,29 @@ class WixBlogAdapter:
         # renders it at `/post/<slug>`. Recording the stored path put a dead
         # link in the receipt and, from there, into the newsletter.
         public = _public_url(base, artifact.locale, slug, path)
+
+        # A publish the API accepted is not a page a reader can open. The 2026-W49
+        # editions were "published" and returned 404 on the public site, which the
+        # API readback could not see because it only ever asked Wix. So the public
+        # URL is fetched once: if the site does not serve it, that is a failed
+        # publish and the post is reported as one rather than as a receipt.
+        # Only when the write went to the real Wix. A client injected for a
+        # test or a fixture has no site behind it, and asking the public URL
+        # then would make every offline test depend on the internet.
+        live = (None if self._client is not None
+                else _public_status(public, transport=self._defaults["transport"]))
+        if live is not None and live != 200:
+            raise AdapterError(
+                f"Wix published the post but {public} returned HTTP {live}; "
+                "the site does not serve this revision"
+            )
         return receipt(
             post=post, artifact=artifact, adapter=self.id,
             external_id=post_id,
             url=public,
             verified=True,
             detail={"status": "published_new", "draft_id": draft_id, "slug": slug,
-                    "language": artifact.locale},
+                    "language": artifact.locale, "public_status": live},
         )
 
 

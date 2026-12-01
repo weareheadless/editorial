@@ -153,6 +153,54 @@ def _pick(rows: list[dict[str, Any]], seed: str, used: set[str], query: str = ""
     return random.Random(seed).choice(pool[:2])
 
 
+def _subject_query(brief: Brief, keyword: str) -> str:
+    """The cover's search, anchored to where the article is about.
+
+    The writer proposes a cover query per heading, and it proposed
+    "aerial Caribbean coastline highway" for a piece about Tulum — so the cover
+    was a photograph of a road by the sea, nowhere near the place. A cover has to
+    be of the subject: the place leads the query, and the keyword shapes it.
+    """
+    place = str(getattr(brief.business, "location", "") or "").strip()
+    # "Playa del Carmen, Riviera Maya, Mexico" -> "Playa del Carmen"
+    place = place.split(",")[0].strip()
+    base = search_query(keyword)
+    if place and place.casefold() not in base.casefold():
+        return f"{place} {base}".strip()
+    return base or place
+
+
+# A cover taken indoors, or of a document, is not a picture of a place. These are
+# the shapes Unsplash returns for an abstract query, and none of them belong at
+# the top of a market article about a coastline.
+_OFF_SUBJECT = {
+    "ledger", "document", "paper", "pen", "contract", "signing", "desk",
+    "laptop", "chart", "graph", "screen", "closeup",
+}
+
+
+def _on_subject(photo: dict[str, Any], subject_words: set[str]) -> bool:
+    """Does this photograph show the place, rather than a metaphor for it?"""
+    relevance = _relevance(photo)
+    words = set(re.split(r"\W+", relevance))
+    if words & _OFF_SUBJECT:
+        return False
+    return bool(words & subject_words) if subject_words else True
+
+    """Unsplash counts a download when the app calls this endpoint."""
+    location = (photo.get("links") or {}).get("download_location")
+    if not location:
+        return
+    try:
+        httpx.get(
+            location,
+            params={"client_id": _access_key()},
+            timeout=10.0,
+        )
+    except httpx.HTTPError:
+        pass
+
+
 def _download(photo: dict[str, Any]) -> None:
     """Unsplash counts a download when the app calls this endpoint."""
     location = (photo.get("links") or {}).get("download_location")
@@ -260,8 +308,25 @@ def plan_images(
     assets: list[dict[str, Any]] = []
 
     queries = queries or {}
-    cover_query = (queries.get("") or "").strip() or keyword
-    cover = _pick(_search(cover_query), f"{seed}:cover:{cover_query}", used, cover_query)
+    # The cover is the subject, not the writer's metaphor for it. A model asked
+    # for a cover query per heading produced "aerial Caribbean coastline
+    # highway" for an article about Tulum, which is how a photograph of a road
+    # became the hero of a market piece.
+    subject_words = {
+        word for word in re.split(r"\W+", _subject_query(brief, keyword).lower())
+        if len(word) > 3
+    }
+    cover_query = _subject_query(brief, keyword)
+    cover = None
+    for candidate in (
+        _pick(_search(cover_query), f"{seed}:cover:{cover_query}", used, cover_query),
+        # A place-specific search can return nothing usable on a small library;
+        # fall back to the keyword, but still refuse an off-subject picture.
+        _pick(_search(keyword), f"{seed}:cover:{keyword}", used, keyword),
+    ):
+        if candidate is not None and _on_subject(candidate, subject_words):
+            cover = candidate
+            break
     if cover is not None:
         used.add(str(cover.get("id")))
         assets.append(

@@ -65,9 +65,9 @@ def test_the_draft_is_told_which_language_its_own_sentences_belong_in():
         quotes=[_quote()],
     )
 
-    assert "may be written in a different language than en" in prompt
-    assert "write your own sentences in en" in prompt
-    assert "never switch your narration into the quote's language" in prompt
+    assert "Quoted material is kept verbatim" in prompt
+    assert "immediately followed by its translation in en" in prompt
+    assert "Never leave a quotation in another language standing alone" in prompt
     # The quote itself is still handed over exactly as the source wrote it.
     assert _quote().quote in prompt
 
@@ -81,9 +81,11 @@ def test_the_spanish_edition_asks_for_spanish_where_the_english_one_asks_for_eng
         brief=_brief(), locale="en", coverage=Coverage(), previous=None, issues=[], quotes=quotes
     )
 
-    assert "write your own sentences in es" in spanish
-    assert "write your own sentences in en" in english
-    assert "write your own sentences in en" not in spanish
+    assert "immediately followed by its translation in es" in spanish
+    # The rule changed with the 2026-W49 failure: an English edition must carry
+    # English readings of Spanish quotations, not bare Spanish sentences.
+    assert "immediately followed by its translation in en" in english
+    assert "immediately followed by its translation in en" not in spanish
 
 
 def test_a_revision_still_carries_the_language_rule():
@@ -97,7 +99,7 @@ def test_a_revision_still_carries_the_language_rule():
         quotes=[_quote()],
     )
 
-    assert "write your own sentences in en" in prompt
+    assert "immediately followed by its translation in en" in prompt
     assert "Fix the opening." in prompt
 
 

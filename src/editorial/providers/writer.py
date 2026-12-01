@@ -296,13 +296,19 @@ def _write_prompt(
         "Every factual sentence must be supported by one of these quotes. Do not add "
         "numbers, prices, dimensions, dates, names or claims that no quote supports. "
         "If the quotes do not answer part of the question, leave that part out.\n\n"
-        # The quote may be in another language than the article. That is not a
-        # reason to write the article in the quote's language.
-        f"A quote may be written in a different language than {locale}, which is the "
-        f"language of this draft. Keep the quote exactly as given and write your own "
-        f"sentences in {locale}: say what the quote means, let the original words "
-        "stand as the citation, and never switch your narration into the quote's "
-        "language.\n\n"
+        # A quotation is evidence, and the evidence is often in Spanish. Dropping
+        # it into an English paragraph untranslated reads as a broken article,
+        # which is what shipped in 2026-W49: whole Spanish sentences sitting
+        # inside English prose. The words are still the source's — they are
+        # quoted verbatim and then carried into the reader's language.
+        f"Quoted material is kept verbatim, and any quote not already in {locale} is "
+        f"immediately followed by its translation in {locale}, in the same sentence, "
+        "as in: he said the market \"se desaceleró\" — slowed — because supply "
+        "outran demand. Never leave a quotation in another language standing alone "
+        "in the reader's prose, and never translate the words silently: show the "
+        f"original and give the {locale} reading beside it.\n\n"
+        f"Prefer the quotes that are already in {locale} where the evidence allows "
+        "it, so most of the piece is readable without a gloss.\n\n"
         "Return JSON with keys: title, dek, slug, body_markdown, outline (array), "
         "excerpt, meta_title, meta_description, quote_pull, tags (array), category, "
         "claims (array of {text, quote_id}), image_queries (array of "

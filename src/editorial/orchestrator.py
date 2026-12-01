@@ -229,10 +229,15 @@ class Orchestrator:
                 # The opportunity's instruction is a spec, not a mood. A review
                 # against the commission catches a piece that touches its
                 # subject without delivering what it was assigned.
+                #
+                # This runs for every article, not only when the brief happens
+                # to name an action or an audience. It used to be conditional on
+                # exactly that, so a brief built without either skipped the
+                # review entirely and a flat survey of quotations passed every
+                # gate — which is what shipped in 2026-W49. A check that can be
+                # switched off by an absent field is not a gate.
                 review_gaps: list[str] = []
-                if post.brief.format == "article" and (
-                    post.brief.requirements.action or post.brief.business.audience
-                ):
+                if post.brief.format == "article":
                     review_gaps = self.writer.review(
                         brief=post.brief,
                         voice=voice,
