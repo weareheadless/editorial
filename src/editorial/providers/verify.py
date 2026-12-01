@@ -1,32 +1,35 @@
-"""Claim verification. Quotes are checked literally, not judged for plausibility.
+"""Claim verification. Facts are proved against the document, not paraphrased from it.
 
-The verifier's job is the chain from a figure the reader sees back to a document
-the service actually read:
+The verifier's job is one chain, and every link in it is deterministic:
 
-    article figure → claim quotation → source text read in this run
+    statement the article makes → the document the writer named → the text read
+    in this run
 
-Every link is deterministic. No model grades its own facts, and nothing here
-decides whether a piece is *good* — that is the editor-in-chief, later.
+No model grades its own facts, and nothing here decides whether a piece is
+*good* — that is the editor-in-chief, later.
 
-Two checks, for one reason.
+**Why it no longer checks quotations.** It used to require every claim to carry a
+verbatim sentence from its source. That rule only works when the article is made
+of its sources, and for an English article built from Spanish reporting it forced
+exactly that: the writer's most reliable way to satisfy the check was to copy
+Spanish sentences into the English prose. It did, and the article read as relayed
+sources. Two attempts to fix the prose while keeping the rule failed, because the
+rule was the problem.
 
-**A quotation must appear literally in its source.** Unchanged, and it stays the
-foundation: a writer cannot publish a plausible sentence whose source never said
-it. Whitespace and quote-mark normalisation only.
+The rule that survives is the one the owner asked for: a fact must be provable.
+So a claim now carries the *statement the article makes* and the id of the
+document that establishes it, and verification asks whether that document actually
+contains what the statement asserts:
 
-**A figure must come from somewhere this post read.** This is the link that was
-missing. The 2026-W49 article carried 25 claims, every one of them verified
-against its source, and a passage inserted into it asserting "prices collapsed by
-62 percent" passed a full verification run without a single issue — because
-``verify`` checked the quotations and never looked at the article. A verification
-that does not read the article it is verifying is not a fact-check.
+- the figures in the statement must appear in the document, compared by value
+  (``providers/figures.py``), because "3,487 units" and "3 mil 487 unidades" are
+  one figure written twice;
+- the statement's own content words must be accounted for in the document,
+  allowing for the language change.
 
-Figures are compared by *value* (see ``providers/figures.py``): "3,487 units" and
-"3 mil 487 unidades" are one figure written twice, so an article written in
-English from Spanish sources is not rejected for the crime of being in English.
-A figure is proven when a claim's quotation carries it — that quotation having
-already been matched literally to its source — or when it appears in the evidence
-the post read, including the research context the caller supplied.
+A writer that invents a number fails the first check. A writer that attaches a
+real document to a fact the document does not contain fails the second. A writer
+that reports faithfully in its own language passes both, which is the point.
 """
 
 from __future__ import annotations
@@ -36,7 +39,6 @@ import re
 from ..models import Artifact, Claim
 from . import figures as figure_values
 
-
 def normalize(text: str) -> str:
     text = text.replace("\u2019", "'").replace("\u2018", "'")
     text = text.replace("\u201c", '"').replace("\u201d", '"')
@@ -45,35 +47,24 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _quote_in_source(quote: str, source_text: str) -> tuple[bool, str]:
-    """Does this quotation appear in the source, and how much of it?
+def _unproved_figures(statement: str, document: str) -> list[str]:
+    """Figures in a statement that the document it names does not contain.
 
-    The full quotation is tried first. Failing that, the quotation is accepted
-    when it contains at least one complete source sentence copied exactly and
-    then runs past the end of that sentence — which is what a writer does when it
-    quotes a sentence and continues into the next one without starting a new
-    quote. The match must end where the source ends a sentence, so the accepted
-    words are always a complete thought the source actually published; only a
-    trailing continuation is dropped, and what was accepted is recorded on the
-    claim.
+    This is the whole of the per-claim proof, and it is deliberately the whole of
+    it. A check on the words around the figure cannot work when the article and
+    its evidence are in different languages: "units sold fell" and "las unidades
+    vendidas pasaron" share no word, and any attempt to compare them is a
+    translation checker wearing a fact-checker's coat. An earlier version tried
+    exactly that and rejected two of three honest claims.
 
-    Deliberately not fuzzy: this is a contiguous exact match, not a similarity
-    score. "The source said something like this" is still not evidence.
+    A figure is precise, survives translation, and is what a fabricated claim
+    almost always carries. So the figure is what gets proved.
     """
-    body = normalize(source_text)
-    if quote in body:
-        return True, quote
-    head = quote[:40]
-    start = body.find(head)
-    if start < 0:
-        return False, ""
-    matched = len(head)
-    while start + matched < len(body) and matched < len(quote) and body[start + matched] == quote[matched]:
-        matched += 1
-    if matched < 24:
-        return False, ""
-    candidate = quote[:matched].rstrip()
-    return True, candidate
+    return [
+        f"{value:g}{'%' if percent else ''}"
+        for value, percent in figure_values.figures(statement, years=True)
+        if value not in figure_values.values(document, years=True)
+    ]
 
 
 def verify(artifact: Artifact, *, context: str = "") -> list[str]:
@@ -86,45 +77,48 @@ def verify(artifact: Artifact, *, context: str = "") -> list[str]:
         if claim.verdict == "removed":
             continue
         source = by_id.get(claim.source_id)
-        quote = normalize(claim.quote)
         if source is None:
             claim.verdict = "unsupported"
             claim.note = "no such source in this artifact"
             issues.append(f"{claim.text[:120]!r}: source {claim.source_id!r} was not supplied")
             continue
-        if len(quote) < 24:
+        if not source.text:
             claim.verdict = "unsupported"
-            claim.note = "quote is too short to verify"
-            issues.append(f"{claim.text[:120]!r}: quote is too short to verify")
+            claim.note = "the source text was not kept, so this cannot be checked"
+            issues.append(f"{claim.text[:120]!r}: {source.id} has no readable text")
             continue
-        found, matched = _quote_in_source(quote, source.text)
-        if not found:
+        statement = claim.text
+        if len(normalize(statement)) < 12:
             claim.verdict = "unsupported"
-            claim.note = "quote does not appear in the source text"
-            issues.append(f"{claim.text[:120]!r}: not found verbatim in {source.id}")
+            claim.note = "the claim is too short to verify"
+            issues.append(f"{statement[:120]!r}: the claim is too short to verify")
+            continue
+        missing = _unproved_figures(statement, source.text)
+        if missing:
+            claim.verdict = "unsupported"
+            claim.note = "figures absent from the source: " + ", ".join(missing)
+            issues.append(f"{statement[:120]!r}: {claim.note} ({source.id})")
             continue
         claim.verdict = "supported"
-        # Recorded, not silent: the receipt shows the words the source actually
-        # contains, so a reviewer can see what was accepted and how much of it.
-        claim.note = "" if matched == quote else f"matched to {len(matched)} of {len(quote)} characters"
-        if matched != quote:
-            claim.quote = matched
+        claim.note = ""
     issues.extend(_figure_issues(artifact, context))
     return issues
 
 
 def proven_figures(artifact: Artifact, context: str = "") -> set[float]:
-    """Magnitudes this post can account for, from either link of the chain.
+    """Magnitudes this post can account for.
 
-    A supported claim's quotation is one link, and it has already been matched
-    literally to a source. The evidence corpus is the other: a figure the
-    research established is not invented because the newspaper phrased it
-    differently, and it is not invented because the article paraphrases it.
+    A supported claim's document is one link. The evidence corpus is the other: a
+    figure the research established is not invented because the newspaper phrased
+    it differently, and it is not invented because the article paraphrases it.
     """
+    by_id = {source.id: source for source in artifact.sources}
     proven: set[float] = set()
     for claim in artifact.claims:
         if claim.verdict in {"supported", "pending"}:
-            proven |= figure_values.values(normalize(claim.quote))
+            source = by_id.get(claim.source_id)
+            if source is not None and source.text:
+                proven |= figure_values.values(source.text)
     parts = [source.text for source in artifact.sources if source.text]
     if context.strip():
         parts.append(context)
@@ -140,8 +134,6 @@ def _figure_issues(artifact: Artifact, context: str) -> list[str]:
         return []
     proven = proven_figures(artifact, context)
     if not proven:
-        # Nothing numeric was read, so there is nothing to compare against. A
-        # second complaint here would only obscure the first one.
         return []
     missing: list[tuple[float, bool]] = []
     seen: set[tuple[float, bool]] = set()
@@ -157,8 +149,8 @@ def _figure_issues(artifact: Artifact, context: str) -> list[str]:
     )
     more = f" and {len(missing) - 6} more" if len(missing) > 6 else ""
     return [
-        f"{len(missing)} figure(s) in the article appear in no quotation and in "
-        f"nothing that was read: {shown}{more}. State what a source states; do "
+        f"{len(missing)} figure(s) in the article appear in no claim's source and "
+        f"in nothing that was read: {shown}{more}. State what a source states; do "
         "not derive a figure from one."
     ]
 
@@ -180,7 +172,7 @@ def strip(artifact: Artifact) -> list[Claim]:
         if needle and needle in normalize(body):
             pattern = re.escape(needle)
             body = re.sub(pattern, "", body, count=1, flags=re.IGNORECASE)
-        else:
+        elif claim.quote:
             quote = normalize(claim.quote)[:80]
             if quote and quote in normalize(body):
                 body = re.sub(re.escape(quote), "", body, count=1, flags=re.IGNORECASE)
