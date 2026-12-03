@@ -10,6 +10,7 @@ is unsupported, or whose subject the brand has no right to promote.
 from __future__ import annotations
 
 import re
+import urllib.parse
 
 from .models import Artifact, Brief, SocialArtifact
 
@@ -179,11 +180,27 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
                 _issue("FACT_UNSOURCED", f"a cover line cites no page: {fact.text[:90]}")
             )
             continue
-        if social.page_url and source != social.page_url.strip().rstrip("/"):
+        # A cover line may come from any of the business's own pages — a post about
+        # making a chair draws on the process page and links to the service page — but
+        # not from a third party. The line is printed as the business's own statement,
+        # so its source has to be the business.
+        hosts = set()
+        for candidate in [social.page_url, *(claim.source_url for claim in social.claims)]:
+            if not candidate:
+                continue
+            try:
+                hosts.add(urllib.parse.urlparse(candidate.strip()).netloc.lower())
+            except ValueError:
+                continue
+        hosts.discard("")
+        known = {str(social.page_url or "").strip().rstrip("/")}
+        own_host = urllib.parse.urlparse(source).netloc.lower() if source else ""
+        allowed = source.rstrip("/") in known or (own_host and own_host in hosts)
+        if known and not allowed:
             issues.append(
                 _issue(
                     "FACT_OFF_PAGE",
-                    f"a cover line comes from {source}, not from the page this post promotes: {fact.text[:90]}",
+                    f"a cover line cites {source}, which this post does not draw on: {fact.text[:90]}",
                 )
             )
             continue

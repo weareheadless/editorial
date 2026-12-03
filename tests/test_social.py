@@ -148,8 +148,9 @@ def test_two_images_keep_their_own_provenance():
     assert verify(brief, artifact, "en") == []
 
 
-def test_a_cover_line_from_another_page_is_refused_when_the_post_promotes_one():
+def test_a_cover_line_from_a_page_the_post_never_read_is_refused():
     brief = _brief(
+        claims=[],
         page_url="https://www.susimacdonald.com/playa-del-carmen",
         copy_by_locale={
             "en": SocialCopy(
@@ -168,6 +169,34 @@ def test_a_cover_line_from_another_page_is_refused_when_the_post_promotes_one():
     issues = verify(brief, artifact, "en")
     assert _codes(issues) == {"FACT_OFF_PAGE"}
     assert "robbreport" in issues[0]["detail"]
+
+
+def test_a_cover_line_from_another_page_the_post_read_is_allowed():
+    """A post built from several pages may cite any of them, not only the one it links."""
+    brief = _brief(
+        page_url="https://www.susimacdonald.com/playa-del-carmen",
+        claims=[
+            SocialClaim(
+                text="The eight layers go on in order",
+                source_url="https://www.susimacdonald.com/how-it-is-made",
+                verdict="supported",
+            )
+        ],
+        copy_by_locale={
+            "en": SocialCopy(
+                headline="H",
+                caption="C.",
+                facts=[
+                    SocialFact(
+                        text="Eight layers go on in order",
+                        source_url="https://www.susimacdonald.com/how-it-is-made",
+                    )
+                ],
+            )
+        },
+    )
+    artifact = build_artifact(brief, "en", "post_multi")
+    assert _codes(verify(brief, artifact, "en")) == set()
 
 
 def test_a_cover_line_from_the_promoted_page_passes():
