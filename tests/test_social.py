@@ -223,7 +223,10 @@ def test_a_caption_figure_needs_a_claim():
     )
     artifact = build_artifact(brief, "en", "post_figure")
     codes = _codes(verify(brief, artifact, "en"))
-    assert "FIGURE_UNSUPPORTED" in codes
+    # The figure is recorded for a person to check, not held: once the writer has
+    # shown its work, its words are its judgement.
+    assert "FIGURE_UNSUPPORTED" not in codes
+    assert artifact.social.uncited and artifact.social.uncited[0]["field"] == "caption"
 
 
 def test_a_caption_figure_from_a_claim_is_fine():
