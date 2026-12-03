@@ -39,6 +39,7 @@ def build_artifact(brief: Brief, locale: str, post_id: str) -> Artifact:
             representation=brief.social.representation,
             subject=brief.social.subject,
             claims=list(brief.social.claims),
+            research=list(brief.social.research),
         ),
     )
     return artifact
@@ -160,6 +161,10 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
             )
         )
     supported = [claim for claim in social.claims if claim.verdict == "supported"]
+    # A figure may come from the page's claims or from the research the writer was
+    # given; both are evidence, and a gate that sees one of them is wrong about the
+    # other. Which source it came from is kept, so the receipt still cites it.
+    evidence = supported + [item for item in social.research if item.text.strip()]
     for fact in social.facts:
         # A cover line is a published statement, so it is held to its source: the
         # claim it came from has to exist, and when the brief names the page the
@@ -203,7 +208,7 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
     # The caption and the printed strings are public too. A figure is the part a
     # writer invents when it is embellishing, so the same rule as a cover line
     # applies: it has to be in a claim the post cites.
-    stated = " ".join(f"{claim.text} {claim.quote}" for claim in supported)
+    stated = " ".join(f"{claim.text} {claim.quote}" for claim in evidence)
     for field, text in (
         ("headline", social.headline),
         ("subline", social.subline),
@@ -214,7 +219,7 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
             issues.append(
                 _issue(
                     "FIGURE_UNSUPPORTED",
-                    f"the {field} states {', '.join(missing)}, which none of the post's claims does: {text[:90]}",
+                    f"the {field} states {', '.join(missing)}, which neither its claims nor its research does: {text[:90]}",
                 )
             )
     for claim in social.claims:

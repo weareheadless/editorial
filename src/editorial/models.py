@@ -280,6 +280,10 @@ class SocialBrief(BaseModel):
     # that page says; the post is about a page, not a topic in the abstract.
     page_url: str = ""
     claims: list[SocialClaim] = Field(default_factory=list)
+    # The research the writer was given. A post built on research states things no
+    # single page says, so checking it against the page's claims alone fails true
+    # sentences. This is the same material the writer saw, with its source.
+    research: list[SocialClaim] = Field(default_factory=list)
 
     def all_images(self) -> list[SocialImage]:
         return self.images or [self.image]
@@ -374,6 +378,9 @@ class SocialArtifact(BaseModel):
     representation: Literal["represented", "own_service", "commentary", "unrepresented"] = "commentary"
     subject: str = ""
     claims: list[SocialClaim] = Field(default_factory=list)
+    # The research the writer wrote from. Carried through so the gate checks the
+    # post against the same material instead of a narrower one.
+    research: list[SocialClaim] = Field(default_factory=list)
 
     def on_image(self) -> list[str]:
         return [value for value in (self.kicker, self.headline, self.subline) if value.strip()]

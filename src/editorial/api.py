@@ -52,6 +52,9 @@ class SocialCopyBody(BaseModel):
     page: dict[str, str] = {}
     # The last captions this brand published, so one post is not a template.
     recent_captions: list[str] = []
+    # What the research turned up, with a passage per finding. The angle is chosen
+    # from this as much as from the page.
+    research: list[dict] = []
     # The surface the shape of the caption is held to.
     channel: str = "facebook_page"
 
@@ -321,6 +324,7 @@ def create_app(
                 evidence=body.evidence,
                 page=body.page,
                 recent_captions=body.recent_captions,
+                research=body.research,
                 channel=body.channel,
             )
         except SocialCopyError as exc:
