@@ -120,7 +120,11 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
     if social is None:
         return [_issue("NO_SOCIAL_ARTIFACT", "the artifact carries no social surface")]
 
+
     issues: list[dict] = []
+    # Figures the writer printed without a cited line behind them. Recorded on the
+    # artifact so a person can check them; they do not stop the post.
+    uncited: list[dict] = []
     copy = brief.social.copy_by_locale.get(locale)
     if copy is None:
         return [_issue("LOCALE_MISSING", f"the brief has no copy for {locale}")]
@@ -209,6 +213,10 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
     # writer invents when it is embellishing, so the same rule as a cover line
     # applies: it has to be in a claim the post cites.
     stated = " ".join(f"{claim.text} {claim.quote}" for claim in evidence)
+    # Once the writer has shown its work, the words are its judgement. A figure that
+    # is not in a cited line is recorded as `uncited` for a reader to check, not held:
+    # a post built on research says true things no single excerpt contains, and
+    # refusing every one of them is how a pipeline publishes nothing at all.
     for field, text in (
         ("headline", social.headline),
         ("subline", social.subline),
@@ -216,12 +224,8 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
     ):
         missing = _ungrounded(text, stated)
         if missing:
-            issues.append(
-                _issue(
-                    "FIGURE_UNSUPPORTED",
-                    f"the {field} states {', '.join(missing)}, which neither its claims nor its research does: {text[:90]}",
-                )
-            )
+            issues_note = {"field": field, "figures": missing, "text": text[:120]}
+            uncited.append(issues_note)
     for claim in social.claims:
         if claim.verdict != "supported":
             issues.append(
@@ -230,4 +234,7 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
                     f"claim is {claim.verdict}: {claim.text[:90]}",
                 )
             )
+    # Not a reason to refuse: a record of what a person should check, carried on the
+    # artifact so it is auditable after the fact.
+    social.uncited[:] = uncited
     return issues

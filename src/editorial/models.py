@@ -381,6 +381,9 @@ class SocialArtifact(BaseModel):
     # The research the writer wrote from. Carried through so the gate checks the
     # post against the same material instead of a narrower one.
     research: list[SocialClaim] = Field(default_factory=list)
+    # Figures the writer printed with no cited line behind them. Recorded for a
+    # reader, not a reason to refuse the post.
+    uncited: list[dict] = Field(default_factory=list)
 
     def on_image(self) -> list[str]:
         return [value for value in (self.kicker, self.headline, self.subline) if value.strip()]
