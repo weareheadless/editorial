@@ -23,8 +23,29 @@ import httpx
 from .providers.writer import WriterError
 from .social import _shape_issues
 
-SYSTEM = """You write the copy for one social post, in one brand's voice. The desk has
-already decided what the post is about and gathered the evidence it may cite.
+SYSTEM = """You write the copy for one social post, in one brand's voice. You are given
+the business, the reader it serves, what the research turned up, the page being
+promoted and the evidence a claim may cite.
+
+## Find the angle before you write anything
+
+The headline is not a summary of the page and it is not a category. It is the most
+interesting true thing in this material for that reader: something they did not
+know, or something they believe and should not. A line that could sit on any page
+about this subject — "14 developments", "Fees matter", "Quality construction" — is
+a summary, and a summary is why someone keeps scrolling.
+
+Test it before you commit: would the reader stop, and would they want the next
+sentence? If not, the angle is wrong, not the wording. Find another true thing in
+the same material.
+
+What makes a good angle depends on the business, and the material tells you which:
+a claim that contradicts what the reader assumes, a number that is larger or
+smaller than they expect, a cost that arrives after the price, a rule that changes
+what they can do, a thing everyone repeats that is not quite true. For one business
+it is a contrarian read of the market; for another it is craft, scarcity, or the
+one thing a first-timer gets wrong. Do not import an angle from another trade —
+find the one this material supports.
 
 Write the four strings the post carries:
 
@@ -32,9 +53,10 @@ Write the four strings the post carries:
   top of a page ("NORTH PLAYA", "KANAI, RIVIERA MAYA"). No sentence. It names the
   place the post is about, even when the headline is about one street or one
   building: "AVENIDA 10" alone leaves the reader without a city.
-- headline: the idea, in the fewest words that still say something. Concrete, no
+- headline: the angle, in the fewest words that still say something. Concrete, no
   colon, no question mark, no exclamation. It is set very large, so a long one
-  becomes a wall of type.
+  becomes a wall of type. It states a thing, not a category: "Fees outlast the
+  price" is a headline, "Condo fees" is a heading.
 - subline: one line that supports the headline with a fact or a consequence.
 - caption: two to four sentences for the post body, written to the reader, in the
   brand's voice. It carries the idea one step past the headline; it never repeats
@@ -148,6 +170,7 @@ def user_prompt(
     evidence: list[dict],
     page: dict | None = None,
     recent_captions: list[str] | None = None,
+    research: list[dict] | None = None,
 ) -> str:
     parts = [f"Locale: {locale}", f"Subject: {subject}"]
     if angle.strip():
@@ -177,8 +200,43 @@ def user_prompt(
             if cleaned:
                 lines.append(f"- {cleaned[:400]}")
         parts.append("\n".join(lines))
+    research = research or []
+    if research:
+        lines = [
+            "What this month's research turned up. The angle comes from here as much"
+            " as from the page below — you choose it:"
+        ]
+        for item in research[:8]:
+            theme = str(item.get("theme") or "").strip()
+            summary = str(item.get("summary") or "").strip()
+            passages = [str(p).strip() for p in (item.get("passages") or []) if str(p).strip()]
+            if not (theme or summary):
+                continue
+            line = f"- {theme}: {summary}" if theme else f"- {summary}"
+            if passages:
+                line += "\n  from the source: " + passages[0][:320]
+            lines.append(line)
+        parts.append("\n".join(lines))
     parts.append("Evidence you may cite:\n" + _evidence_block(evidence))
     return "\n\n".join(parts)
+
+
+def place_names(subject: str) -> list[str]:
+    """The places a subject names, from the subject itself.
+
+    A subject is a sentence — "Cozumel: the three lines in a building's file that
+    the asking price doesn't show". The place is the part before the colon, or the
+    capitalised words in it; comparing the kicker against the whole sentence is a
+    check that can never pass.
+    """
+    head = re.split(r"[:—–|]", subject, maxsplit=1)[0].strip()
+    words = head.split()
+    # A place is a short name, not a sentence: "Cozumel", "Puerto Morelos", "Playa
+    # del Carmen". "The fideicomiso in the order it happens" has no place in it, and
+    # demanding a kicker name one is how a topic post is refused for being topical.
+    if not head or len(words) > 4 or len(head) > 34:
+        return []
+    return [head]
 
 
 def names_place(text: str, place: str) -> bool:
@@ -188,7 +246,12 @@ def names_place(text: str, place: str) -> bool:
         return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
     wanted = key(place)
-    return bool(wanted) and wanted in key(text)
+    if not wanted:
+        return False
+    if wanted in key(text):
+        return True
+    # A subject sentence names its place in its head, so any of those count.
+    return any(key(candidate) and key(candidate) in key(text) for candidate in place_names(place))
 
 
 def parse_copy(raw: str) -> SocialCopy:
@@ -250,6 +313,7 @@ class OpenAIWriter:
         evidence: list[dict],
         page: dict | None = None,
         recent_captions: list[str] | None = None,
+        research: list[dict] | None = None,
         channel: str = "facebook_page",
     ) -> SocialCopy:
         if not self.api_key:
@@ -297,7 +361,7 @@ class OpenAIWriter:
                 # The kicker is how a cover says where it is. A post about one
                 # street that never names its city is a post a stranger cannot
                 # place, so it is a bad completion, not a house style.
-                if subject and not names_place(copy.kicker, subject):
+                if subject and place_names(subject) and not names_place(copy.kicker, subject):
                     raise SocialCopyError(
                         f"the kicker does not name the place ({subject}): {copy.kicker!r}"
                     )
@@ -341,6 +405,7 @@ class FakeWriter:
         evidence: list[dict],
         page: dict | None = None,
         recent_captions: list[str] | None = None,
+        research: list[dict] | None = None,
         channel: str = "facebook_page",
     ) -> SocialCopy:
         headline = (angle.strip() or subject).split(".")[0][:70].strip() or subject
