@@ -58,6 +58,10 @@ class SocialCopyBody(BaseModel):
     # The post as the editor described it. The desk writes to the shape it names,
     # not to one fixed set of strings.
     medium: str = ""
+    # What this business actually teaches: the method, its steps and its rules. This
+    # is the writer's training — the difference between a copywriter paraphrasing a
+    # page and the practitioner who wrote it.
+    method: dict[str, Any] = {}
     # The surface the shape of the caption is held to.
     channel: str = "facebook_page"
 
@@ -330,6 +334,7 @@ def create_app(
                 research=body.research,
                 channel=body.channel,
                 medium=body.medium,
+                method=body.method,
             )
         except SocialCopyError as exc:
             return JSONResponse({"error": str(exc)}, status_code=502)
