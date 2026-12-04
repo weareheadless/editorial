@@ -145,6 +145,7 @@ def user_prompt(
     research: list[dict] | None = None,
     medium: str = "",
     method: dict | None = None,
+    caption_job: str = "",
 ) -> str:
     parts = [f"Locale: {locale}", f"Subject: {subject}"]
     if angle.strip():
@@ -153,6 +154,8 @@ def user_prompt(
         parts.append(
             "The post, described by the person who commissioned it:\n" + medium.strip()
         )
+    if caption_job.strip():
+        parts.append("What the caption is for:\n" + caption_job.strip())
     brand_block = _brand_block(brand)
     if brand_block:
         parts.append(brand_block)
@@ -304,6 +307,7 @@ class OpenAIWriter:
         channel: str = "facebook_page",
         medium: str = "",
         method: dict | None = None,
+        caption_job: str = "",
     ) -> SocialCopy:
         if not self.api_key:
             raise SocialCopyError("EDITORIAL_LLM_API_KEY is not set")
@@ -322,6 +326,7 @@ class OpenAIWriter:
                     recent_captions=recent_captions,
                     medium=medium,
                     method=method,
+                    caption_job=caption_job,
                 ),
             },
         ]
