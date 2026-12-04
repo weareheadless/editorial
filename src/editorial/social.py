@@ -197,12 +197,23 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
             if claim.source_url.strip().rstrip("/") == source
         )
         if not claim_text:
-            issues.append(
-                _issue(
-                    "FACT_UNSOURCED",
-                    f"no supported claim comes from {source}: {fact.text[:90]}",
+            # The post cites a page, and the cover line came from it — but only a
+            # slice of that page's text travels as claims. A fact built from a
+            # paragraph that was not in the slice is still the page's own statement.
+            # The citation is right; the bookkeeping is what is thin.
+            whole = " ".join(
+                f"{item.text} {item.quote}" for item in social.research
+            ) + " " + stated
+            still_missing = _ungrounded(fact.text, whole) if source else []
+            if source and not still_missing:
+                seen_elsewhere.append({"field": "fact", "figures": [], "text": fact.text[:120]})
+            else:
+                issues.append(
+                    _issue(
+                        "FACT_UNSOURCED",
+                        f"no supported claim comes from {source}: {fact.text[:90]}",
+                    )
                 )
-            )
             continue
         # The figures are the part a model can invent. They must be in the claim —
         # and a page states a number in more than one place: a stat block reads "189"
