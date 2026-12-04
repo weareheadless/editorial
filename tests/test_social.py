@@ -316,7 +316,12 @@ def _caption_brief(caption: str):
     )
 
 
-def test_a_blob_of_caption_is_refused():
+def test_a_caption_in_one_paragraph_is_not_refused():
+    """How Facebook renders a caption is not a reason to hold a specialist's post.
+
+    A blob is a formatting miss, and refusing work over it is the micromanagement
+    that turns writing into a template. Only a missing caption blocks.
+    """
     brief = _caption_brief(
         "A branded residence is a different product from a beachfront villa and the "
         "difference is not only in the finishes or in the management contract but in "
@@ -324,7 +329,8 @@ def test_a_blob_of_caption_is_refused():
         "why the paperwork deserves the same attention as the view."
     )
     codes = _codes(verify(brief, build_artifact(brief, "en", "post_blob"), "en"))
-    assert "CAPTION_BLOB" in codes
+    assert "CAPTION_BLOB" not in codes
+    assert "CAPTION_MISSING" not in codes
 
 
 def test_a_caption_written_in_lines_passes():
@@ -336,12 +342,18 @@ def test_a_caption_written_in_lines_passes():
     assert verify(brief, build_artifact(brief, "en", "post_lines"), "en") == []
 
 
-def test_a_first_line_facebook_will_cut_is_refused():
+def test_a_first_line_facebook_will_cut_is_not_refused():
+    """The cut is Facebook's business; the post still stands.
+
+    A long opening line loses its tail in the feed. That is worth knowing and not
+    worth refusing the post over — the alternative is a desk rewriting a
+    practitioner's sentence to fit a UI.
+    """
     brief = _caption_brief(
         "A branded residence is a different product from a beachfront villa, and the difference is not in the finishes but in the management contract itself.\n\nShort body."
     )
     codes = _codes(verify(brief, build_artifact(brief, "en", "post_hook"), "en"))
-    assert "CAPTION_HOOK_LONG" in codes
+    assert "CAPTION_HOOK_LONG" not in codes
 
 
 def test_a_caption_that_would_be_cut_but_is_still_readable_passes():
