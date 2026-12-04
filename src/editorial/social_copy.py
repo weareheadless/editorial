@@ -231,10 +231,20 @@ def place_names(subject: str) -> list[str]:
     """
     head = re.split(r"[:—–|]", subject, maxsplit=1)[0].strip()
     words = head.split()
-    # A place is a short name, not a sentence: "Cozumel", "Puerto Morelos", "Playa
-    # del Carmen". "The fideicomiso in the order it happens" has no place in it, and
-    # demanding a kicker name one is how a topic post is refused for being topical.
+    # A place is a short name that is not a sentence: "Cozumel", "Puerto Morelos",
+    # "Playa del Carmen". "What one-to-one actually means" is a clause, and demanding
+    # a kicker name a place in it is how a post about a method is refused for being
+    # about a method.
     if not head or len(words) > 4 or len(head) > 34:
+        return []
+    if re.match(r"^(what|how|why|when|the|a|an|one|two|three|four|this|that|your|their|every)\b", head, re.I):
+        return []
+    # A place is a name: no comma, no conjunction, capitalised. "Reef, cenote or
+    # lagoon" is a list of three things, not a place, and demanding a kicker name it
+    # is a check that can only fail.
+    if "," in head or re.search(r"\b(or|and|vs|versus|not)\b", head, re.I):
+        return []
+    if not head[:1].isupper():
         return []
     return [head]
 
