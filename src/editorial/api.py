@@ -55,6 +55,9 @@ class SocialCopyBody(BaseModel):
     # What the research turned up, with a passage per finding. The angle is chosen
     # from this as much as from the page.
     research: list[dict] = []
+    # The post as the editor described it. The desk writes to the shape it names,
+    # not to one fixed set of strings.
+    medium: str = ""
     # The surface the shape of the caption is held to.
     channel: str = "facebook_page"
 
@@ -326,6 +329,7 @@ def create_app(
                 recent_captions=body.recent_captions,
                 research=body.research,
                 channel=body.channel,
+                medium=body.medium,
             )
         except SocialCopyError as exc:
             return JSONResponse({"error": str(exc)}, status_code=502)
