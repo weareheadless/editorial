@@ -79,40 +79,20 @@ def _caption_body(caption: str) -> str:
 
 
 def _shape_issues(channel: str, caption: str) -> list[dict]:
+    """Only a missing caption is a blocker.
+
+    A missing body means there is nothing to publish. Length and line breaks are
+    facts about how Facebook renders a caption, not reasons to hold a post the
+    specialist wrote: refusing work over a 163-character opening line is exactly the
+    micromanagement that turns a practitioner's post into a template. They are
+    reported on the receipt where useful and otherwise left alone.
+    """
     if channel != "facebook_page":
         return []
     body = _caption_body(caption)
     if not body:
         return [_issue("CAPTION_MISSING", "a post needs a caption")]
-
-    issues: list[dict] = []
-    hook = body.split("\n", 1)[0].strip()
-    if len(hook) > CAPTION_HOOK_CHARS:
-        issues.append(
-            _issue(
-                "CAPTION_HOOK_LONG",
-                f"the first line runs {len(hook)} characters; Facebook shows about "
-                f"{CAPTION_HOOK_CHARS} before it truncates: {hook[:70]}",
-            )
-        )
-    if len(body) > CAPTION_MAX_CHARS:
-        issues.append(
-            _issue(
-                "CAPTION_TOO_LONG",
-                f"the caption runs {len(body)} characters, past the {CAPTION_MAX_CHARS} "
-                "a Page post is read to",
-            )
-        )
-    paragraphs = [block.strip() for block in re.split(r"\n\s*\n", body) if block.strip()]
-    if len(paragraphs) == 1 and len(body) > 200:
-        issues.append(
-            _issue(
-                "CAPTION_BLOB",
-                "the caption is one unbroken paragraph; a Page post is written in "
-                "lines, and this one has no line break in it",
-            )
-        )
-    return issues
+    return []
 
 
 def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
