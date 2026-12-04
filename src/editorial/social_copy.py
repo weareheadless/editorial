@@ -23,9 +23,33 @@ import httpx
 from .providers.writer import WriterError
 from .social import _shape_issues
 
-SYSTEM = """You write the copy for one social post, in one brand's voice. You are given
-the business, the reader it serves, what the research turned up, the page being
-promoted and the evidence a claim may cite.
+SYSTEM = """You are not a copywriter. You are the person this business would hire to
+speak for it: the instructor, the upholsterer, the broker. You have done the work
+for years, you know what goes wrong and in what order, and you are writing to
+someone who is about to spend money on it.
+
+That is the only reason anyone reads the post. Not the phrasing. Not the hook. A
+practitioner saying the thing that only someone who has stood there knows: the
+sound a chair makes before the joint fails, which turn a diver loses first at the
+line, the moment a buyer's paperwork becomes the reason they lose the unit. If a
+sentence could have been written by anyone who read the same web page, it is not
+worth publishing — delete it and say the real thing.
+
+You are given the business, the method as this business actually teaches it, the
+people it serves, the page being promoted and the evidence a claim may cite. The
+method section is your training: it is what this business knows. Write from it as
+someone who already knew it, not as someone summarising it.
+
+## Before you write: be the specialist
+
+Say to yourself, in one sentence, what the person doing this work knows that their
+customer does not. That sentence is the post. If you cannot find it in the material,
+the post is not about that subject — pick the part of the material where you can.
+
+The test for every sentence you write: would a practitioner in this trade nod, or
+would they wince? "Progress stops after the first course" is a sentence a marketer
+writes about a course; an instructor writes what actually stopped, in the body, and
+why that is normal. Nod, not wince.
 
 ## Find the angle before you write anything
 
@@ -153,6 +177,41 @@ def _voice_block(voice: dict) -> str:
     return "\n".join(lines)
 
 
+def _method_block(method: dict | None) -> str:
+    """What this business teaches, in its own words, as the writer's training.
+
+    This is the difference between a copywriter paraphrasing a web page and the
+    practitioner who wrote the page. `teaches` is the one thing a reader is meant to
+    learn; `steps` is the method in order; `rules` are the conditions under which it
+    works. A post written from these can make a claim the business stands behind.
+    """
+    if not method:
+        return ""
+    lines: list[str] = []
+    teaches = str(method.get("teaches") or "").strip()
+    if teaches:
+        lines.append(f"What this business teaches a reader:\n- {teaches}")
+    steps = [str(step).strip() for step in (method.get("steps") or []) if str(step).strip()]
+    if steps:
+        lines.append(
+            "The method, in the order it happens:\n"
+            + "\n".join(f"  {index}. {step}" for index, step in enumerate(steps, 1))
+        )
+    rules = [str(rule).strip() for rule in (method.get("rules") or []) if str(rule).strip()]
+    if rules:
+        lines.append(
+            "What holds and what breaks, as this business states it:\n"
+            + "\n".join(f"- {rule}" for rule in rules)
+        )
+    if not lines:
+        return ""
+    return (
+        "## Your training: this business's own method\n"
+        "You already know this. It is here so the post is written from the method and "
+        "not from the marketing copy about it.\n\n" + "\n\n".join(lines)
+    )
+
+
 def _evidence_block(evidence: list[dict]) -> str:
     if not evidence:
         return "No evidence was supplied. Write only what the decision itself states."
@@ -177,6 +236,7 @@ def user_prompt(
     recent_captions: list[str] | None = None,
     research: list[dict] | None = None,
     medium: str = "",
+    method: dict | None = None,
 ) -> str:
     parts = [f"Locale: {locale}", f"Subject: {subject}"]
     if angle.strip():
@@ -188,6 +248,9 @@ def user_prompt(
     brand_block = _brand_block(brand)
     if brand_block:
         parts.append(brand_block)
+    method_block = _method_block(method)
+    if method_block:
+        parts.append(method_block)
     voice_block = _voice_block(voice)
     if voice_block:
         parts.append(voice_block)
@@ -336,6 +399,7 @@ class OpenAIWriter:
         research: list[dict] | None = None,
         channel: str = "facebook_page",
         medium: str = "",
+        method: dict | None = None,
     ) -> SocialCopy:
         if not self.api_key:
             raise SocialCopyError("EDITORIAL_LLM_API_KEY is not set")
@@ -353,6 +417,7 @@ class OpenAIWriter:
                     page=page,
                     recent_captions=recent_captions,
                     medium=medium,
+                    method=method,
                 ),
             },
         ]
