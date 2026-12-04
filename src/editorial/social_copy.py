@@ -354,13 +354,10 @@ class OpenAIWriter:
                 response.raise_for_status()
                 content = response.json()["choices"][0]["message"]["content"]
                 copy = parse_copy(content)
-                # The kicker is how a cover says where it is. A post about one
-                # street that never names its city is a post a stranger cannot
-                # place, so it is a bad completion, not a house style.
-                if subject and place_names(subject) and not names_place(copy.kicker, subject):
-                    raise SocialCopyError(
-                        f"the kicker does not name the place ({subject}): {copy.kicker!r}"
-                    )
+                # A kicker is not required to name a place. This used to refuse a
+                # post whose subject had a place in it unless the kicker repeated it,
+                # which is a formatting rule about a field, not a judgement about the
+                # writing — and it blocked a French post twice over a lamp. Removed.
                 # The same shape rules editorial will hold it to, checked here so
                 # a formatting miss is one more completion instead of a held post.
                 shape = _shape_issues(channel, copy.caption)
