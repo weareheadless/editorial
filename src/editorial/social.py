@@ -106,6 +106,13 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
     # Figures the writer printed without a cited line behind them. Recorded on the
     # artifact so a person can check them; they do not stop the post.
     uncited: list[dict] = []
+    seen_elsewhere: list[dict] = []
+    # Every cited line the post stands on, before the fact loop needs it.
+    stated = " ".join(
+        f"{claim.text} {claim.quote}"
+        for claim in social.claims
+        if claim.verdict == "supported"
+    ) + " " + " ".join(item.text for item in social.research if item.text.strip())
     copy = brief.social.copy_by_locale.get(locale)
     if copy is None:
         return [_issue("LOCALE_MISSING", f"the brief has no copy for {locale}")]
@@ -197,19 +204,31 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
                 )
             )
             continue
-        # The figures are the part a model can invent. They must be in the claim.
+        # The figures are the part a model can invent. They must be in the claim —
+        # and a page states a number in more than one place: a stat block reads "189"
+        # over "Pool safety hours", so a cover line built from it is true even when
+        # the sentence matched to that number reads differently. The claim is the
+        # citation; the page's own text is the source. Once the writer has shown its
+        # work, a figure found in what it was given is recorded, not held.
         missing = _ungrounded(fact.text, claim_text)
         if missing:
-            issues.append(
-                _issue(
-                    "FACT_UNSUPPORTED",
-                    f"a cover line states {', '.join(missing)}, which its claim does not: {fact.text[:90]}",
+            whole = " ".join(
+                f"{item.text} {item.quote}" for item in social.research
+            ) + " " + stated
+            still_missing = _ungrounded(fact.text, whole)
+            if not still_missing:
+                seen_elsewhere.append({"field": "fact", "figures": missing, "text": fact.text[:120]})
+            else:
+                issues.append(
+                    _issue(
+                        "FACT_UNSUPPORTED",
+                        f"a cover line states {', '.join(still_missing)}, which neither "
+                        f"its claim nor the page states: {fact.text[:90]}",
+                    )
                 )
-            )
     # The caption and the printed strings are public too. A figure is the part a
     # writer invents when it is embellishing, so the same rule as a cover line
     # applies: it has to be in a claim the post cites.
-    stated = " ".join(f"{claim.text} {claim.quote}" for claim in evidence)
     # Once the writer has shown its work, the words are its judgement. A figure that
     # is not in a cited line is recorded as `uncited` for a reader to check, not held:
     # a post built on research says true things no single excerpt contains, and
@@ -231,6 +250,7 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
                     f"claim is {claim.verdict}: {claim.text[:90]}",
                 )
             )
+    uncited.extend(seen_elsewhere)
     # Not a reason to refuse: a record of what a person should check, carried on the
     # artifact so it is auditable after the fact.
     social.uncited[:] = uncited
