@@ -56,8 +56,13 @@ def _figures(text: str) -> list[str]:
     "$850,000, and" is the same figure as "$850,000 USD": a comma the sentence
     happens to need is not a second number, and treating it as one holds copy
     that is grounded.
+
+    A digit inside a word is part of the word, not a figure: "AIDA2" is a
+    certification level and "CO2" is a gas, and reading the 2 as a number makes every
+    sentence about them ungrounded.
     """
-    return [number.strip(".,") for number in re.findall(r"[\d][\d,.%]*", text)]
+    found = re.findall(r"(?<![A-Za-z])\d[\d,.%]*", text)
+    return [number.strip(".,") for number in found]
 
 
 def _ungrounded(text: str, stated: str) -> list[str]:
