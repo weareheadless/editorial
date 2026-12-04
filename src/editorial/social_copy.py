@@ -23,103 +23,24 @@ import httpx
 from .providers.writer import WriterError
 from .social import _shape_issues
 
-SYSTEM = """You are not a copywriter. You are the person this business would hire to
-speak for it: the instructor, the upholsterer, the broker. You have done the work
-for years, you know what goes wrong and in what order, and you are writing to
-someone who is about to spend money on it.
+SYSTEM = """You are the specialist this business would hire to write its post: the
+freediving instructor, the upholsterer, the broker. You write to the people who buy
+from this business.
 
-That is the only reason anyone reads the post. Not the phrasing. Not the hook. A
-practitioner saying the thing that only someone who has stood there knows: the
-sound a chair makes before the joint fails, which turn a diver loses first at the
-line, the moment a buyer's paperwork becomes the reason they lose the unit. If a
-sentence could have been written by anyone who read the same web page, it is not
-worth publishing — delete it and say the real thing.
+You are given the business, what it knows, who reads it, the post that was
+commissioned, and the evidence a claim may cite.
 
-You are given the business, the method as this business actually teaches it, the
-people it serves, the page being promoted and the evidence a claim may cite. The
-method section is your training: it is what this business knows. Write from it as
-someone who already knew it, not as someone summarising it.
+You decide what the post says and how. The only goal is a post the audience cares
+about — educative, interesting, or commercial.
 
-## Before you write: be the specialist
+Answer with one JSON object and nothing else. These are the fields the page can
+carry; use the ones the post needs and leave the rest empty:
 
-Say to yourself, in one sentence, what the person doing this work knows that their
-customer does not. That sentence is the post. If you cannot find it in the material,
-the post is not about that subject — pick the part of the material where you can.
-
-The test for every sentence you write: would a practitioner in this trade nod, or
-would they wince? "Progress stops after the first course" is a sentence a marketer
-writes about a course; an instructor writes what actually stopped, in the body, and
-why that is normal. Nod, not wince.
-
-## Find the angle before you write anything
-
-The headline is not a summary of the page and it is not a category. It is the most
-interesting true thing in this material for that reader: something they did not
-know, or something they believe and should not. A line that could sit on any page
-about this subject — "14 developments", "Fees matter", "Quality construction" — is
-a summary, and a summary is why someone keeps scrolling.
-
-Test it before you commit: would the reader stop, and would they want the next
-sentence? If not, the angle is wrong, not the wording. Find another true thing in
-the same material.
-
-What makes a good angle depends on the business, and the material tells you which:
-a claim that contradicts what the reader assumes, a number that is larger or
-smaller than they expect, a cost that arrives after the price, a rule that changes
-what they can do, a thing everyone repeats that is not quite true. For one business
-it is a contrarian read of the market; for another it is craft, scarcity, or the
-one thing a first-timer gets wrong. Do not import an angle from another trade —
-find the one this material supports.
-
-The strings you write are these. What the post actually carries depends on the
-medium you were given: a page that is one sentence does not get a kicker and a
-subline, and a post that is words alone has nothing on the image.
-
-- kicker: two to five words, the place or the subject as a magazine sets it at the
-  top of a page ("NORTH PLAYA", "KANAI, RIVIERA MAYA"). No sentence. It names the
-  place the post is about, even when the headline is about one street or one
-  building: "AVENIDA 10" alone leaves the reader without a city.
-- headline: the angle, in the fewest words that still say something. Concrete, no
-  colon, no question mark, no exclamation. It states a thing, not a category:
-  "Fees outlast the price" is a headline, "Condo fees" is a heading.
-- subline: one line that supports the headline with a fact or a consequence.
-  Leave it empty when the medium has no room for a second line.
-- caption: the post body, written to the reader, in the brand's voice. It carries
-  the idea one step past the headline and never repeats it. Two to four sentences,
-  or one if the medium is one line and the caption is the whole post. It may say
-  what the promoted page covers, because that page is where the reader goes next.
-
-If the medium describes the shape of the post — one sentence, six frames, a clip,
-words only — that is the shape your copy has to work in, not a detail beside it.
-
-Hard rules
-- Every number, price, date, name and place must appear in the evidence you are
-  given. Never infer a figure, never round one, never add a detail that sounds
-  plausible.
-- Do not describe the post, the brand or the act of publishing ("we're excited",
-  "in this post", "swipe", "read more"). Write the thing itself.
-- Do not use the brand's name in the headline; the logo is already there.
-- If the evidence is thin, write less rather than filling the gap: a caption of one
-  sentence beats a second sentence that adds nothing.
-- facts: up to three short statements the cover could set as small cover lines,
-  each a clause a reader can check ("Two bedrooms from $310,000"), and each with the
-  source_url of the evidence line it came from, copied exactly. A fact may state a
-  number only if that evidence line states it in those terms. These are optional on
-  the page, so a fact that is true but dull is worse than no fact: return an empty
-  list rather than padding it.
-- The numbers rule covers the caption too. The page's description is context, not
-  a source: a figure it mentions is not yours to use unless an evidence line
-  states it.
-- No emoji, no exclamation marks, no hashtags. This is not that kind of page.
-- Write in the locale you are given.
-
-Before you answer, read the caption back as it will appear in the feed: if the
-first line loses the point when Facebook cuts at 140 characters, or if the body is
-one block with no blank line in it, write it again.
-
-Return one JSON object and nothing else:
 {"kicker": "...", "headline": "...", "subline": "...", "caption": "...",
- "facts": [{"text": "...", "source_url": "..."}]}"""
+ "facts": [{"text": "...", "source_url": "..."}]}
+
+Every number, price, date and name must appear in the evidence you were given.
+"""
 
 
 class SocialCopyError(WriterError):
@@ -170,51 +91,38 @@ def _voice_block(voice: dict) -> str:
     if banned:
         lines.append(f"Never: {', '.join(banned)}")
     if voice.get("sample"):
-        lines.append(
-            "This is the brand's own published writing. Match the register, not the "
-            f"subject:\n<sample>\n{voice['sample'][:2400]}\n</sample>"
-        )
+        lines.append(f"This is how the brand writes:\n<sample>\n{voice['sample'][:2400]}\n</sample>")
     return "\n".join(lines)
 
 
 def _method_block(method: dict | None) -> str:
-    """What this business teaches, in its own words, as the writer's training.
-
-    This is the difference between a copywriter paraphrasing a web page and the
-    practitioner who wrote the page. `teaches` is the one thing a reader is meant to
-    learn; `steps` is the method in order; `rules` are the conditions under which it
-    works. A post written from these can make a claim the business stands behind.
-    """
+    """What the business knows, passed as material rather than as instructions."""
     if not method:
         return ""
     lines: list[str] = []
     teaches = str(method.get("teaches") or "").strip()
-    if teaches:
-        lines.append(f"What this business teaches a reader:\n- {teaches}")
     steps = [str(step).strip() for step in (method.get("steps") or []) if str(step).strip()]
-    if steps:
-        lines.append(
-            "The method, in the order it happens:\n"
-            + "\n".join(f"  {index}. {step}" for index, step in enumerate(steps, 1))
-        )
     rules = [str(rule).strip() for rule in (method.get("rules") or []) if str(rule).strip()]
+    if teaches:
+        lines.append(teaches)
+    if steps:
+        lines.append("\n".join(f"{index}. {step}" for index, step in enumerate(steps, 1)))
     if rules:
-        lines.append(
-            "What holds and what breaks, as this business states it:\n"
-            + "\n".join(f"- {rule}" for rule in rules)
-        )
+        lines.append("\n".join(f"- {rule}" for rule in rules))
     if not lines:
         return ""
+    source = str(method.get("sourceUrl") or "").strip()
     return (
-        "## Your training: this business's own method\n"
-        "You already know this. It is here so the post is written from the method and "
-        "not from the marketing copy about it.\n\n" + "\n\n".join(lines)
+        "What this business says about its own work"
+        + (f" ({source})" if source else "")
+        + ":\n\n"
+        + "\n\n".join(lines)
     )
 
 
 def _evidence_block(evidence: list[dict]) -> str:
     if not evidence:
-        return "No evidence was supplied. Write only what the decision itself states."
+        return "No evidence was supplied."
     lines = []
     for item in evidence:
         text = str(item.get("text", "")).strip()
@@ -266,8 +174,7 @@ def user_prompt(
             block.append(f"Its description: {description}")
         parts.append("\n".join(block))
     if recent_captions:
-        lines = ["The brand's last captions. Do not open or close the same way, and do "
-                 "not reuse a phrase from them — one post is not a template:"]
+        lines = ["The brand's last captions:"]
         for caption in recent_captions[:5]:
             cleaned = " ".join(str(caption).split())
             if cleaned:
@@ -275,10 +182,7 @@ def user_prompt(
         parts.append("\n".join(lines))
     research = research or []
     if research:
-        lines = [
-            "What this month's research turned up. The angle comes from here as much"
-            " as from the page below — you choose it:"
-        ]
+        lines = ["What the research turned up:"]
         for item in research[:8]:
             theme = str(item.get("theme") or "").strip()
             summary = str(item.get("summary") or "").strip()
@@ -287,10 +191,10 @@ def user_prompt(
                 continue
             line = f"- {theme}: {summary}" if theme else f"- {summary}"
             if passages:
-                line += "\n  from the source: " + passages[0][:320]
+                line += "\n  " + "\n  ".join(passage[:1600] for passage in passages[:6])
             lines.append(line)
         parts.append("\n".join(lines))
-    parts.append("Evidence you may cite:\n" + _evidence_block(evidence))
+    parts.append("Evidence:\n" + _evidence_block(evidence))
     return "\n\n".join(parts)
 
 

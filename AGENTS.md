@@ -17,3 +17,13 @@ Invariants:
 
 Run `pytest` before committing. Prefer adding a provider or adapter over
 branching the pipeline.
+
+## The desk is the specialist, and nothing more
+
+The copy is written by the practitioner the business would hire: the instructor,
+the upholsterer, the broker. Give it the business, its own material and who reads
+it. Trust it with the copy, the creativity and the decision.
+
+Do not add rules, checklists, examples, persona scaffolds or phrase lists to steer
+what it writes. Each one converts a specialist's post into marketing. The only
+goal is a post the audience cares about — educative, interesting, or commercial.
