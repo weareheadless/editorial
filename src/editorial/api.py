@@ -58,6 +58,9 @@ class SocialCopyBody(BaseModel):
     # The post as the editor described it. The desk writes to the shape it names,
     # not to one fixed set of strings.
     medium: str = ""
+    # What the caption is for, in the editor's words. Without it the desk guesses,
+    # and a carousel gets a caption written frame by frame.
+    caption_job: str = ""
     # What this business actually teaches: the method, its steps and its rules. This
     # is the writer's training — the difference between a copywriter paraphrasing a
     # page and the practitioner who wrote it.
@@ -334,6 +337,7 @@ def create_app(
                 research=body.research,
                 channel=body.channel,
                 medium=body.medium,
+                caption_job=body.caption_job,
                 method=body.method,
             )
         except SocialCopyError as exc:
