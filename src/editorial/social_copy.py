@@ -47,21 +47,26 @@ it is a contrarian read of the market; for another it is craft, scarcity, or the
 one thing a first-timer gets wrong. Do not import an angle from another trade —
 find the one this material supports.
 
-Write the four strings the post carries:
+The strings you write are these. What the post actually carries depends on the
+medium you were given: a page that is one sentence does not get a kicker and a
+subline, and a post that is words alone has nothing on the image.
 
 - kicker: two to five words, the place or the subject as a magazine sets it at the
   top of a page ("NORTH PLAYA", "KANAI, RIVIERA MAYA"). No sentence. It names the
   place the post is about, even when the headline is about one street or one
   building: "AVENIDA 10" alone leaves the reader without a city.
 - headline: the angle, in the fewest words that still say something. Concrete, no
-  colon, no question mark, no exclamation. It is set very large, so a long one
-  becomes a wall of type. It states a thing, not a category: "Fees outlast the
-  price" is a headline, "Condo fees" is a heading.
+  colon, no question mark, no exclamation. It states a thing, not a category:
+  "Fees outlast the price" is a headline, "Condo fees" is a heading.
 - subline: one line that supports the headline with a fact or a consequence.
-- caption: two to four sentences for the post body, written to the reader, in the
-  brand's voice. It carries the idea one step past the headline; it never repeats
-  the headline or the subline back to the reader. It may say what the promoted
-  page covers, because that page is where the reader goes next.
+  Leave it empty when the medium has no room for a second line.
+- caption: the post body, written to the reader, in the brand's voice. It carries
+  the idea one step past the headline and never repeats it. Two to four sentences,
+  or one if the medium is one line and the caption is the whole post. It may say
+  what the promoted page covers, because that page is where the reader goes next.
+
+If the medium describes the shape of the post — one sentence, six frames, a clip,
+words only — that is the shape your copy has to work in, not a detail beside it.
 
 Hard rules
 - Every number, price, date, name and place must appear in the evidence you are
@@ -171,10 +176,15 @@ def user_prompt(
     page: dict | None = None,
     recent_captions: list[str] | None = None,
     research: list[dict] | None = None,
+    medium: str = "",
 ) -> str:
     parts = [f"Locale: {locale}", f"Subject: {subject}"]
     if angle.strip():
         parts.append(f"Angle: {angle.strip()}")
+    if medium.strip():
+        parts.append(
+            "The post, described by the person who commissioned it:\n" + medium.strip()
+        )
     brand_block = _brand_block(brand)
     if brand_block:
         parts.append(brand_block)
@@ -325,6 +335,7 @@ class OpenAIWriter:
         recent_captions: list[str] | None = None,
         research: list[dict] | None = None,
         channel: str = "facebook_page",
+        medium: str = "",
     ) -> SocialCopy:
         if not self.api_key:
             raise SocialCopyError("EDITORIAL_LLM_API_KEY is not set")
@@ -341,6 +352,7 @@ class OpenAIWriter:
                     evidence=evidence,
                     page=page,
                     recent_captions=recent_captions,
+                    medium=medium,
                 ),
             },
         ]
