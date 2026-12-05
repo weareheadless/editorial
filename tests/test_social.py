@@ -227,11 +227,23 @@ def test_a_cover_line_from_the_promoted_page_passes():
     assert verify(brief, artifact, "en") == []
 
 
-def test_a_cover_line_with_no_source_is_refused():
+def test_advice_on_a_cover_needs_no_source():
     brief = _brief(
         copy_by_locale={
             "en": SocialCopy(
                 headline="H", caption="C.", facts=[SocialFact(text="Title and zoning before offer")]
+            )
+        }
+    )
+    artifact = build_artifact(brief, "en", "post_advice")
+    assert "FACT_UNSOURCED" not in _codes(verify(brief, artifact, "en"))
+
+
+def test_a_figure_on_a_cover_with_no_source_is_refused():
+    brief = _brief(
+        copy_by_locale={
+            "en": SocialCopy(
+                headline="H", caption="C.", facts=[SocialFact(text="Occupancy fell to 46% in November")]
             )
         }
     )
