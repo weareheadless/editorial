@@ -168,8 +168,15 @@ def verify(brief: Brief, artifact: Artifact, locale: str) -> list[dict]:
         # post promotes, that claim must come from that page.
         source = fact.source_url.strip().rstrip("/")
         if not source:
+            # A line with no figure in it is the specialist's advice ("ask for twelve
+            # months of owner statements"), not a claim about the world, and advice
+            # needs no source. A line that prints a number with nothing behind it is
+            # the thing a reader can be misled by, and that is still refused.
+            if not _figures(re.sub(r"https?://\S+", " ", fact.text)):
+                seen_elsewhere.append({"field": "fact", "figures": [], "text": fact.text[:120], "note": "advice, no source needed"})
+                continue
             issues.append(
-                _issue("FACT_UNSOURCED", f"a cover line cites no page: {fact.text[:90]}")
+                _issue("FACT_UNSOURCED", f"a cover line states a figure and cites no page: {fact.text[:90]}")
             )
             continue
         # A cover line may come from any of the business's own pages — a post about
