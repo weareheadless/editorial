@@ -345,17 +345,30 @@ def _without_dangling(text: str) -> str:
     return ""
 
 
+def _ends_on_terminal(text: str) -> bool:
+    """Does the text close on a sentence mark, ignoring trailing space and closers?"""
+    stripped = text.rstrip()
+    while stripped and stripped[-1] in _CLOSERS:
+        stripped = stripped[:-1].rstrip()
+    return bool(stripped) and stripped[-1] in ".!?…"
+
+
 def trim_excerpt(text: str, limit: int = 400) -> str:
     """The standfirst a reader sees under the headline, never a cut sentence.
 
-    Text within the limit is returned as it is. Past it, the cut lands on the
-    last sentence end at or before the limit and keeps its mark; with no sentence
-    end to land on, it falls back to the last whole word and adds nothing. The
-    result never stops on a comma, semicolon, colon or conjunction, and never on
-    the dot of an abbreviation — "EE. UU." either survives whole or is dropped,
-    it is not split.
+    Text within the limit is returned as it is only when it already ends on a
+    terminal mark. A short excerpt that still stops mid-sentence — the published
+    Spanish standfirst was exactly 400 characters and ended on "Para un
+    comprador, " — is trimmed like a long one: the cut lands on the last
+    sentence end at or before the limit and keeps its mark; with no sentence end
+    to land on, it falls back to the last whole word and adds nothing. The result
+    never stops on a comma, semicolon, colon or conjunction, and never on the dot
+    of an abbreviation — "EE. UU." either survives whole or is dropped, it is not
+    split.
     """
-    if len(text) <= limit:
+    if not text:
+        return text
+    if len(text) <= limit and _ends_on_terminal(text):
         return text
     window = text[:limit]
     for index in range(len(window) - 1, -1, -1):
@@ -368,7 +381,7 @@ def trim_excerpt(text: str, limit: int = 400) -> str:
         cut = window.rstrip()
     else:
         boundary = max(window.rfind(" "), window.rfind("\n"), window.rfind("\t"))
-        cut = window[:boundary].rstrip() if boundary > 0 else ""
+        cut = window[:boundary].rstrip() if boundary > 0 else window.rstrip()
     while cut.endswith(".") and _abbreviation_is_incomplete(text, len(cut) - 1):
         previous = re.search(r"\s+\S+$", cut)
         cut = cut[: previous.start()].rstrip() if previous else ""

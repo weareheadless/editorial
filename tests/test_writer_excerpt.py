@@ -11,6 +11,16 @@ from __future__ import annotations
 from editorial.models import Brief, Source
 from editorial.providers.writer import _artifact_from_payload, trim_excerpt
 
+# The exact value that shipped, 400 characters long. It ends mid-sentence on
+# "Para un comprador, " and must not be returned as it is just because it fits.
+LIVE_PUBLISHED = (
+    "El mercado de la Riviera Maya vive una corrección que casi nadie quiere nombrar. "
+    "Las ventas cayeron, los permisos se acumulan y los compradores recorren esqueletos "
+    "de concreto con la escritura en la mano. Los desarrolladores vendieron sobre planos "
+    "y el efectivo se gastó antes de verter cemento. La costa está llena de grúas "
+    "paradas, promesas de entrega y obras a medio construir. Para un comprador, "
+)
+
 # The published string. Its first 400 characters are the excerpt that shipped:
 # they stop right after "Para un comprador, ". The last sentence end inside
 # those 400 characters is the full stop after "a medio construir.".
@@ -25,15 +35,24 @@ PUBLISHED = (
 )
 
 
-def test_the_published_prefix_is_the_fixture():
-    assert len(PUBLISHED[:400]) == 400
-    assert PUBLISHED[:400].endswith("Para un comprador, ")
+def test_the_live_fixture_is_the_published_prefix():
+    assert len(LIVE_PUBLISHED) == 400
+    assert LIVE_PUBLISHED == PUBLISHED[:400]
+    assert LIVE_PUBLISHED.endswith("Para un comprador, ")
 
 
-def test_within_the_limit_it_is_unchanged():
+def test_within_the_limit_it_is_unchanged_when_it_ends_on_a_full_stop():
     text = "Una sola frase que cabe entera."
     assert trim_excerpt(text) == text
-    assert trim_excerpt("x" * 400, 400) == "x" * 400
+    assert trim_excerpt("x" * 399 + ".", 400) == "x" * 399 + "."
+    assert trim_excerpt('Una frase entre comillas."') == 'Una frase entre comillas."'
+
+
+def test_a_short_excerpt_that_stops_mid_sentence_is_trimmed():
+    assert trim_excerpt("una frase sin punto") == "una frase sin"
+    cut = trim_excerpt("una frase, y")
+    assert not cut.endswith((",", ";", ":", " y"))
+    assert cut == "una frase"
 
 
 def test_over_the_limit_it_cuts_at_the_last_sentence_end():
@@ -74,6 +93,13 @@ def test_it_keeps_an_abbreviation_whole_when_it_can():
     assert trim_excerpt(text, len(text)) == text
     limit = text.index("UU.") + 4  # the window ends just after "UU. "
     assert trim_excerpt(text, limit) == "El capital se concentró en EE. UU."
+
+
+def test_the_live_published_value_is_trimmed_even_though_it_fits():
+    """Exactly 400 characters, so it used to be returned untouched — mid-sentence."""
+    cut = trim_excerpt(LIVE_PUBLISHED)
+    assert cut.endswith("a medio construir.")
+    assert "Para un comprador" not in cut
 
 
 def test_the_published_excerpt_ends_at_the_last_full_stop():
