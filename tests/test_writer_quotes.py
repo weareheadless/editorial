@@ -100,6 +100,32 @@ def test_only_the_callers_internal_paths_survive():
     assert "(https://example.org/crin)" in cleaned
 
 
+@pytest.mark.parametrize("locale", ["en", "es"])
+def test_internal_citation_markers_never_reach_the_published_body(locale):
+    """A published body carries no internal ids, in either locale.
+
+    The Spanish weekly kept `[src_2034224686]` in the prose, which is a reader
+    seeing the pipeline's plumbing and the verifier reading it as a number.
+    """
+    body = (
+        "## Le geste\n\nLe tissu se colle sur une feuille de PVC rigide [src_1] "
+        "appelée polyphane (src_2), puis se fixe sur les cercles métalliques "
+        "src_3 comme le montre [le guide](https://example.org/guide)."
+    )
+    artifact = _artifact_from_payload(
+        payload(body_markdown=body),
+        brief=brief(),
+        locale=locale,
+        sources=[source()],
+        model="test",
+    )
+    for marker in ("src_1", "src_2", "src_3"):
+        assert marker not in artifact.body_markdown, marker
+    assert "Le tissu se colle sur une feuille de PVC rigide" in artifact.body_markdown
+    assert "appelée polyphane" in artifact.body_markdown
+    assert "[le guide](https://example.org/guide)" in artifact.body_markdown
+
+
 def test_a_draft_without_claims_fails_verification():
     artifact = Artifact(title="A title", body_markdown="Un texte sans preuve.", slug="a-title")
     assert verify(artifact) == ["the draft states no verifiable claim"]

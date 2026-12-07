@@ -404,6 +404,10 @@ class Orchestrator:
             artifact.status = "held"
             artifact.editorial["hold"] = {
                 "reason": f"{len(issues)} unproved fact(s) after {attempt} correction round(s)",
+                # The issues themselves, not just a count: the aggregate figure
+                # issue names no claim, so `unsupported` alone left a hold
+                # record that said what was wrong nowhere.
+                "issues": [str(issue)[:300] for issue in issues],
                 "unsupported": [
                     {"text": claim.text[:300], "source_id": claim.source_id,
                      "note": claim.note}

@@ -69,6 +69,32 @@ def test_an_unprovable_fact_holds_and_the_draft_is_kept(store, orchestrator):
     artifact = result.artifacts["en"]
     assert artifact.status == "held"
     assert artifact.editorial["hold"]["unsupported"]
+    # The hold names the issue itself, not only a count.
+    assert any("90" in issue for issue in artifact.editorial["hold"]["issues"])
+
+
+def test_a_hold_names_its_cause_even_when_no_claim_is_unsupported(store, orchestrator):
+    """The aggregate figure issue belongs to no claim, so `unsupported` is empty.
+
+    This is the shape of the Spanish weekly: every claim supported, and a hold
+    whose record named nothing. The issues are what a person can act on.
+    """
+    class LeakingWriter(FakeWriter):
+        def write(self, **kwargs):
+            artifact = super().write(**kwargs)
+            artifact.body_markdown += "\n\nSales reached 987 units."
+            return artifact
+
+    orchestrator.writer = LeakingWriter()
+    brief = make_brief(
+        policy={"approval": "none", "publish": True, "min_words": 20,
+                "fact_check_rounds": 0}
+    )
+    result = orchestrator.run(new_post(store, brief).id)
+    assert result.state == PostState.HELD
+    hold = result.artifacts["en"].editorial["hold"]
+    assert hold["unsupported"] == []
+    assert any("987" in issue for issue in hold["issues"]), hold
 
 
 def test_holds_when_the_brief_requires_more_sources_than_were_read(store, orchestrator):

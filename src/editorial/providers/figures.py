@@ -19,6 +19,10 @@ states are numbers that the document it cites also states.
 
 What this does not do: distinguish "15 percent of sales" from "15 percent of
 units". That is what the claim and the source it names are for.
+
+An identifier is not a figure. A source id, a content hash and a URL all carry
+digits that are not a quantity, and read as a number they accuse an honest
+sentence of stating something no source does.
 """
 
 from __future__ import annotations
@@ -51,6 +55,21 @@ NUMBER = re.compile(
     r"(?:\s*(?P<percent>%|por ciento|percent))?",
     re.IGNORECASE,
 )
+
+# Things that are identifiers rather than quantities. `[src_2034224686]` is a
+# citation marker, not two thousand million of anything; a URL's path numbers
+# are an address; a hash is a hash. They are masked to spaces rather than cut
+# out, so the words on either side do not run together.
+IDENTIFIERS = re.compile(
+    r"https?://[^\s<>()\[\]]+"  # a URL, with the numbers in its path
+    r"|\bsha256:[0-9a-fA-F]+"  # a content hash
+    r"|\bsrc_\w+"  # an internal source id
+)
+
+
+def _without_identifiers(text: str) -> str:
+    """The text with ids, hashes and URLs blanked, everything else untouched."""
+    return IDENTIFIERS.sub(lambda match: " " * len(match.group(0)), text)
 
 
 def _decimal(raw: str) -> float:
@@ -85,7 +104,7 @@ def figures(text: str, *, years: bool = False) -> list[tuple[float, bool]]:
     and the year is the part of it that can be checked.
     """
     out: list[tuple[float, bool]] = []
-    source_text = text or ""
+    source_text = _without_identifiers(text or "")
     for match in NUMBER.finditer(source_text):
         leading = (match.group("leading") or "").casefold()
         if leading:

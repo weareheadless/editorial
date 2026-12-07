@@ -109,6 +109,36 @@ def test_a_year_is_a_date_not_a_figure():
     assert figures.unstated(body, "nothing numeric here") == []
 
 
+# -- an identifier is not a figure -------------------------------------------
+
+def test_an_identifier_is_not_a_figure():
+    """The hold this came from: a citation marker read as 2,034,224,686.
+
+    The Spanish body kept its inline source ids, and a ten-digit id read as a
+    number is a figure no source states — so an honest article failed twice.
+    """
+    for text in (
+        "See [src_2034224686] for the filing.",
+        "The report is at https://x.test/2026/12/6/a-190 today.",
+        "The receipt is sha256:abc.",
+    ):
+        assert figures.values(text) == set(), text
+        assert figures.unstated(text, "no numbers here") == [], text
+
+
+def test_a_real_figure_beside_an_identifier_is_still_read():
+    text = (
+        "Sales fell 15 percent [src_2034224686], per the filing at "
+        "https://x.test/2026/12/6/a-190."
+    )
+    assert figures.values(text) == {15.0}
+
+
+def test_identifiers_do_not_disturb_a_quantity_written_nearby():
+    assert figures.values("1.595 unidades") == {1595.0}
+    assert figures.values("mil 711 unidades") == {1711.0}
+
+
 def test_the_research_context_counts_as_evidence_because_the_post_read_it():
     body = "## What we found\n\nAir arrivals fell 45 percent through August."
     assert figures.unstated(body, "international air arrivals are down 45.0%") == []

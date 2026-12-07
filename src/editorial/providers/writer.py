@@ -200,7 +200,9 @@ def _write_prompt(
         "images: [{heading, query, alt}]}.\n"
         "In claims, text is a factual statement the article makes and source_id is "
         "the document that establishes it — that is how the facts are checked, and "
-        "a statement you cannot attribute is one you must not make.\n"
+        "a statement you cannot attribute is one you must not make. Do not put "
+        "internal source ids in the body; attribution belongs in claims, not in "
+        "the prose.\n"
         "The metadata is what a reader sees in a search result before they decide to "
         "click, so it is written, not truncated: meta_title is a short headline of "
         "at most 60 characters, meta_description is one or two sentences of 120 to "
@@ -300,6 +302,28 @@ def normalize_headings(body: str) -> str:
     return "\n".join(lines)
 
 
+# An internal id that reached the prose. `[src_123]`, `(src_123)` and a bare
+# `src_123` are the same marker written three ways; the negative lookbehind
+# keeps an id inside a URL path (`https://x.test/src_1`) and a longer word
+# (`notsrc_1`) out of it, because those are not citation markers.
+_INTERNAL_ID = re.compile(r"\[src_\w+\]|\(src_\w+\)|(?<![\w/])src_\w+")
+
+
+def strip_internal_ids(body: str) -> str:
+    """Remove citation markers from a body that is going to be published.
+
+    The writer is asked to attribute facts in `claims`, and a model that also
+    stamps its own ids into the prose publishes `[src_2034224686]` to a reader.
+    The words stay; the marker goes. External links and ordinary prose are not
+    touched.
+    """
+    cleaned = _INTERNAL_ID.sub("", body or "")
+    # The marker usually stood between two spaces or before a full stop.
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" +([.,;:!?])", r"\1", cleaned)
+    return cleaned
+
+
 def _artifact_from_payload(
     data: dict[str, Any],
     *,
@@ -309,7 +333,7 @@ def _artifact_from_payload(
     model: str,
 ) -> Artifact:
     title = str(data.get("title") or "").strip()[:160]
-    body = str(data.get("body_markdown") or "").strip()
+    body = strip_internal_ids(str(data.get("body_markdown") or "").strip())
     if len(title) < 8:
         raise WriterError("draft has no usable title")
     if len(body) < 120:
