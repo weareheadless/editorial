@@ -59,6 +59,13 @@ def test_the_assignment_is_the_question_and_the_reader():
     assert "buyers and investors considering the Riviera Maya" in prompt
 
 
+def test_the_excerpt_is_a_standfirst_with_a_length():
+    prompt = _write_prompt(brief=brief(), locale="en", sources=sources())
+    assert "at most 300 characters" in prompt
+    assert "standfirst" in prompt
+    assert "ending on a full stop" in prompt
+
+
 def test_it_is_told_which_language_it_is_writing_in():
     """The one thing that must be said, because the sources are in another."""
     english = _write_prompt(brief=brief(), locale="en", sources=sources())

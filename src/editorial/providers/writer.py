@@ -208,6 +208,8 @@ def _write_prompt(
         "at most 60 characters, meta_description is one or two sentences of 120 to "
         "160 characters that say what the piece establishes, and the title is the "
         "headline on the page itself.\n"
+        "excerpt is the standfirst a reader sees under the headline: one or two "
+        "sentences, at most 300 characters, ending on a full stop.\n"
         "In images, give one entry with an empty heading for the cover and one per "
         "section. query is 2-4 concrete nouns for a photograph of this subject: "
         "\"upholstery workshop\", not a sentence and not a brand. alt is the "
@@ -232,6 +234,145 @@ def _json_object(raw: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise WriterError("writer returned a non-object")
     return data
+
+
+# Abbreviations whose full stop is not the end of a sentence. A title is
+# always an abbreviation; the others are only one when a word still follows,
+# because "etc." may legitimately close a sentence.
+_TITLES = frozenset(
+    {"sr", "sra", "srta", "dr", "dra", "prof", "lic", "ud", "uds", "vds", "excmo", "ilmo", "dña", "dna"}
+)
+_ABBREVIATIONS = frozenset(
+    {
+        "etc", "ej", "p", "núm", "num", "art", "aprox", "pág", "pag", "cap", "tel", "av",
+        "ltda", "sa", "sl", "cia", "ee", "uu", "s", "l", "c", "a", "d",
+    }
+)
+# A standfirst may not stop on a word that is still asking for one.
+_CONJUNCTIONS = frozenset(
+    {
+        "and", "or", "but", "nor", "yet", "so", "because", "although", "though", "while",
+        "whereas", "y", "e", "o", "u", "pero", "sino", "aunque", "porque", "mientras", "que", "ni",
+    }
+)
+_CLOSERS = "\"'”’»)]}"
+
+
+def _is_abbreviation_dot(text: str, index: int) -> bool:
+    """Is the full stop at `index` part of an abbreviation rather than a sentence end?
+
+    The published defect was a cut that left "... EE." in front of "UU.": a
+    fragment ending in a dot that was never a full stop. Only the shapes that
+    actually occur are recognised — a single-letter initial, a title, an
+    all-capitals acronym followed by another capitalised word, and a short
+    lower-case abbreviation followed by a lower-case word. Anything else is
+    treated as a real full stop; when the shape is ambiguous the caller falls
+    back to a word boundary, so a wrong guess loses a sentence end, never adds
+    one.
+    """
+    before = text[:index]
+    match = re.search(r"([^\W\d_]+)$", before, re.UNICODE)
+    token = match.group(1) if match else ""
+    if not token:
+        return False
+    following = text[index + 1 :].lstrip()[:1]
+    if not following:
+        return False
+    lower = token.lower()
+    if len(token) == 1 and following.isalnum():
+        return True
+    if lower in _TITLES:
+        return True
+    if token.isupper() and len(token) <= 4 and following.isupper():
+        return True
+    return lower in _ABBREVIATIONS and (following.islower() or following.isdigit())
+
+
+def _abbreviation_is_incomplete(text: str, index: int) -> bool:
+    """Is the full stop at `index` in the middle of a written abbreviation?
+
+    "EE." in "EE. UU." is; "UU." is not, because the abbreviation is already
+    whole. This is the narrower question the word-boundary fallback asks: only
+    an unfinished abbreviation must be stepped back over.
+    """
+    before = text[:index]
+    match = re.search(r"([^\W\d_]+)$", before, re.UNICODE)
+    token = match.group(1) if match else ""
+    if not token:
+        return False
+    following = text[index + 1 :].lstrip()[:1]
+    if not following:
+        return False
+    if len(token) == 1:
+        return following.isalnum()
+    return token.isupper() and len(token) <= 4 and following.isupper()
+
+
+def _is_sentence_end(text: str, index: int) -> bool:
+    """A terminal mark that actually closes a sentence.
+
+    `¿` and `¡` open one; only `?`, `!`, `…` and a full stop close it. A run of
+    marks (`?!`, `...`) ends on its last mark, and a dot inside a number, a
+    domain or an abbreviation is not an end at all.
+    """
+    char = text[index]
+    if char == "…":
+        return True
+    if char in "!?":
+        following = text[index + 1 : index + 2]
+        return not (following and following in ".!?…")
+    if char == ".":
+        following = text[index + 1 : index + 2]
+        if following and not (following.isspace() or following in _CLOSERS):
+            return False
+        return not _is_abbreviation_dot(text, index)
+    return False
+
+
+def _without_dangling(text: str) -> str:
+    """Drop a trailing comma, colon or conjunction, and whatever it hangs from."""
+    while text:
+        stripped = text.rstrip()
+        without_punctuation = stripped.rstrip(",;:")
+        if without_punctuation != stripped:
+            text = without_punctuation
+            continue
+        match = re.search(r"([^\W\d_]+)$", stripped, re.UNICODE)
+        if match and match.group(1).lower() in _CONJUNCTIONS:
+            text = stripped[: match.start(1)].rstrip()
+            continue
+        return stripped
+    return ""
+
+
+def trim_excerpt(text: str, limit: int = 400) -> str:
+    """The standfirst a reader sees under the headline, never a cut sentence.
+
+    Text within the limit is returned as it is. Past it, the cut lands on the
+    last sentence end at or before the limit and keeps its mark; with no sentence
+    end to land on, it falls back to the last whole word and adds nothing. The
+    result never stops on a comma, semicolon, colon or conjunction, and never on
+    the dot of an abbreviation — "EE. UU." either survives whole or is dropped,
+    it is not split.
+    """
+    if len(text) <= limit:
+        return text
+    window = text[:limit]
+    for index in range(len(window) - 1, -1, -1):
+        if _is_sentence_end(text, index):
+            end = index + 1
+            while end < len(text) and text[end] in _CLOSERS:
+                end += 1
+            return text[:end]
+    if text[limit : limit + 1].isspace():
+        cut = window.rstrip()
+    else:
+        boundary = max(window.rfind(" "), window.rfind("\n"), window.rfind("\t"))
+        cut = window[:boundary].rstrip() if boundary > 0 else ""
+    while cut.endswith(".") and _abbreviation_is_incomplete(text, len(cut) - 1):
+        previous = re.search(r"\s+\S+$", cut)
+        cut = cut[: previous.start()].rstrip() if previous else ""
+    return _without_dangling(cut)
 
 
 def restrict_internal_links(body: str, allowed: list[str]) -> tuple[str, list[str]]:
@@ -407,7 +548,7 @@ def _artifact_from_payload(
         slug=slugify(str(data.get("slug") or title)),
         body_markdown=body,
         outline=outline,
-        excerpt=str(data.get("excerpt") or "").strip()[:400],
+        excerpt=trim_excerpt(str(data.get("excerpt") or "").strip()),
         meta_title=_seo_text(data.get("meta_title"), title, 60),
         meta_description=_seo_text(data.get("meta_description"), "", 160),
         primary_keyword=brief.topic.primary_keyword,
@@ -602,7 +743,7 @@ class FakeWriter:
             slug=slugify(title),
             body_markdown=body,
             outline=[s.title for s in sources[:3]],
-            excerpt=(brief.topic.angle or topic)[:400],
+            excerpt=trim_excerpt(brief.topic.angle or topic),
             meta_title=title[:120],
             meta_description=(brief.topic.angle or topic)[:240],
             primary_keyword=brief.topic.primary_keyword,
