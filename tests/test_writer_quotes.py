@@ -1,10 +1,21 @@
+"""The writer's contract: it writes the piece and attributes its facts.
+
+There is no extraction stage any more, and nothing asks the writer to reproduce
+its sources. What replaces both is one requirement — name the document behind
+each fact — and verification that proves the fact from that document.
+"""
+
 from __future__ import annotations
 
 import pytest
 
-from editorial.models import Artifact, Source
+from editorial.models import Artifact, Brief, Claim, Coverage, Source
 from editorial.providers.verify import verify
-from editorial.providers.writer import WriterHold, _verified_quotes
+from editorial.providers.writer import (
+    WriterError,
+    _artifact_from_payload,
+    restrict_internal_links,
+)
 
 TEXT = (
     "Le kit contient un cercle nu et un cercle à jeton avec pieds en epoxy blanc. "
@@ -14,54 +25,68 @@ TEXT = (
 
 
 def source(source_id: str = "src_1") -> Source:
-    return Source(id=source_id, url="https://example.org/kit", text=TEXT)
+    return Source(id=source_id, url="https://example.org/kit", text=TEXT, passages=[TEXT])
 
 
-def test_only_quotes_found_verbatim_survive():
-    payload = {
-        "quotes": [
-            {
-                "source_id": "src_1",
-                "quote": "Le tissu est collé sur une feuille de PVC rigide appelée polyphane, puis fixé sur les cercles métalliques.",
-            },
-            {
-                "source_id": "src_1",
-                "quote": "Le kit comprend aussi la colle et une notice illustrée.",
-            },
-        ]
+def brief() -> Brief:
+    return Brief.model_validate(
+        {"tenant": "demo", "mode": "brief", "topic": {"question": "Comment monter le kit ?"}}
+    )
+
+
+def payload(**overrides) -> dict:
+    data = {
+        "title": "Monter le kit en moins d'une heure",
+        "body_markdown": (
+            "## Le geste\n\nLe tissu se colle sur une feuille de PVC rigide appelée "
+            "polyphane, puis se fixe sur les cercles métalliques. C'est ce collage "
+            "qui tient l'ensemble."
+        ),
+        "claims": [{"text": "Le tissu se colle sur du polyphane.",
+                    "source_id": "src_1"}],
     }
-    verified = _verified_quotes(payload, [source()])
-    assert len(verified) == 1
-    assert verified[0].verdict == "supported"
-    assert "polyphane" in verified[0].quote
+    data.update(overrides)
+    return data
 
 
-def test_a_quote_from_the_wrong_source_is_rejected():
-    payload = {
-        "quotes": [
-            {
-                "source_id": "src_2",
-                "quote": "Le tissu est collé sur une feuille de PVC rigide appelée polyphane, puis fixé sur les cercles métalliques.",
-            }
-        ]
-    }
-    with pytest.raises(WriterHold):
-        _verified_quotes(payload, [source("src_1")])
+def build(data: dict, sources: list[Source] | None = None) -> Artifact:
+    return _artifact_from_payload(
+        data, brief=brief(), locale="fr", sources=sources or [source()], model="test"
+    )
 
 
-def test_no_quotes_at_all_is_an_editorial_hold_not_a_draft():
-    with pytest.raises(WriterHold):
-        _verified_quotes({"quotes": []}, [source()])
+def test_a_claim_is_the_statement_and_the_document_that_proves_it():
+    """No sentence copying. The claim is what the article says."""
+    artifact = build(payload())
+    claim = artifact.claims[0]
+    assert claim.text == "Le tissu se colle sur du polyphane."
+    assert claim.source_id == "src_1"
+    assert claim.quote == "", "a quote is not asked for and nothing needs one"
 
 
-def test_a_draft_without_claims_fails_verification():
-    artifact = Artifact(title="A title", body_markdown="Un texte sans preuve.", slug="a-title")
-    assert verify(artifact) == ["the draft states no verifiable claim"]
+def test_a_fact_the_document_does_not_carry_fails():
+    data = payload(claims=[{
+        "text": "Le montage prend 3 heures et exige 4 personnes.",
+        "source_id": "src_1",
+    }])
+    artifact = build(data)
+    assert verify(artifact) != []
+
+
+def test_a_fact_from_a_source_that_was_not_read_fails():
+    data = payload(claims=[{"text": "Le tissu se colle sur du polyphane.",
+                            "source_id": "src_2"}])
+    artifact = build(data)
+    assert any("src_2" in issue for issue in verify(artifact))
+
+
+def test_no_attribution_at_all_is_a_writer_failure_not_a_hold():
+    with pytest.raises(WriterError) as failure:
+        build(payload(claims=[]))
+    assert "attributed none" in str(failure.value)
 
 
 def test_only_the_callers_internal_paths_survive():
-    from editorial.providers.writer import restrict_internal_links
-
     body = (
         "Dans [notre atelier](/atelier-tapisserie-normandie) nous pratiquons ces gestes. "
         "Pour un projet, [demandez un devis](/devis). "
@@ -75,58 +100,44 @@ def test_only_the_callers_internal_paths_survive():
     assert "(https://example.org/crin)" in cleaned
 
 
-def test_a_draft_that_ignores_its_verified_quotes_is_a_writer_failure_not_a_hold():
-    """Insufficient evidence and a careless draft are different outcomes.
+@pytest.mark.parametrize("locale", ["en", "es"])
+def test_internal_citation_markers_never_reach_the_published_body(locale):
+    """A published body carries no internal ids, in either locale.
 
-    The evidence was already extracted and verified before the writer ran. A
-    draft that cites none of it is a writer defect worth retrying; calling it a
-    hold told the owner the subject could not be supported, which was untrue.
+    The Spanish weekly kept `[src_2034224686]` in the prose, which is a reader
+    seeing the pipeline's plumbing and the verifier reading it as a number.
     """
-    import pytest
-
-    from editorial.models import Brief, Coverage, Source
-    from editorial.providers.writer import WriterError, WriterHold, _artifact_from_payload
-
-    source = Source(id="src_1", url="https://example.test/a", text="A long enough sentence to quote.")
-    quote = type("Q", (), {"quote": "A long enough sentence to quote.", "source_id": "src_1"})()
-    brief = Brief.model_validate(
-        {"tenant": "demo", "mode": "brief", "topic": {"question": "What changed in Tulum?"}}
+    body = (
+        "## Le geste\n\nLe tissu se colle sur une feuille de PVC rigide [src_1] "
+        "appelée polyphane (src_2), puis se fixe sur les cercles métalliques "
+        "src_3 comme le montre [le guide](https://example.org/guide)."
     )
+    artifact = _artifact_from_payload(
+        payload(body_markdown=body),
+        brief=brief(),
+        locale=locale,
+        sources=[source()],
+        model="test",
+    )
+    for marker in ("src_1", "src_2", "src_3"):
+        assert marker not in artifact.body_markdown, marker
+    assert "Le tissu se colle sur une feuille de PVC rigide" in artifact.body_markdown
+    assert "appelée polyphane" in artifact.body_markdown
+    assert "[le guide](https://example.org/guide)" in artifact.body_markdown
 
-    with pytest.raises(WriterError) as failure:
-        _artifact_from_payload(
-            {
-                "title": "A usable title",
-                "body_markdown": "x" * 200,
-                "claims": [],
-            },
-            brief=brief,
-            locale="en",
-            sources=[source],
-            coverage=Coverage(),
-            quotes=[quote],
-            model="test",
-        )
 
-    assert not isinstance(failure.value, WriterHold)
-    assert "verified quote" in str(failure.value)
+def test_a_draft_without_claims_fails_verification():
+    artifact = Artifact(title="A title", body_markdown="Un texte sans preuve.", slug="a-title")
+    assert verify(artifact) == ["the draft states no verifiable claim"]
 
 
 def test_a_malformed_completion_is_retried_not_failed(monkeypatch):
-    """A model that answers in prose is one bad completion, not a verdict.
-
-    The retry loop caught connection and parsing errors but not the WriterError
-    raised for "no JSON object", so the most likely upstream fumble escaped
-    every attempt and failed a post that had already been researched.
-    """
+    """A model that answers in prose is one bad completion, not a verdict."""
     import httpx
 
-    from editorial.providers.writer import OpenAIWriter, WriterError
+    from editorial.providers.writer import OpenAIWriter
 
-    responses = [
-        "I'm sorry, I can't produce that.",  # not JSON
-        '{"title": "ok"}',
-    ]
+    responses = ["I'm sorry, I can't produce that.", '{"title": "ok"}']
 
     class Response:
         status_code = 200
@@ -143,6 +154,5 @@ def test_a_malformed_completion_is_retried_not_failed(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", lambda *a, **k: Response(responses.pop(0)))
     writer = OpenAIWriter(base_url="https://example.test", api_key="key", model="model")
-
     assert writer._call("system", "user") == {"title": "ok"}
     assert not responses

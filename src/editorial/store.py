@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .models import Artifact, Brief, Post, PostState, Receipt, utcnow
+from .models import Artifact, Brief, Post, PostState, Receipt, Source, utcnow
 
 # How much longer than the brief's own deadline a claimed job stays leased. It
 # covers the request in flight and the final write; it is not a deadline itself.
@@ -77,6 +77,24 @@ CREATE TABLE IF NOT EXISTS receipts (
     at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS receipts_post ON receipts(post_id);
+
+-- The text each source was read as, content-addressed by its own hash.
+--
+-- `Source.text` is excluded from the artifact document on purpose: an artifact
+-- is what a destination consumes, and shipping 50 kB of newspaper per citation
+-- into a Wix draft is waste. But dropping the text meant the audit trail ended
+-- at publish — re-verifying a published article returned "not found verbatim"
+-- for every claim, because the thing the quote was checked against was never
+-- stored. A verification nobody can repeat is not an audit.
+--
+-- Keyed by sha256, so the eight sources of a weekly post cost one copy each and
+-- a re-run that reads the same page again costs nothing.
+CREATE TABLE IF NOT EXISTS source_texts (
+    sha256 TEXT PRIMARY KEY,
+    url TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL,
+    at TEXT NOT NULL
+);
 """
 
 
@@ -295,6 +313,51 @@ class Store:
                     _iso(),
                 ),
             )
+
+    # -- source text -----------------------------------------------------
+    def put_sources(self, sources: list[Source]) -> None:
+        """Keep the text a source was read as, so the check can be repeated.
+
+        Called once per post, before drafting. Keyed on the hash the source
+        already carries for exactly this purpose.
+        """
+        rows = [
+            (source.sha256, source.url or source.final_url, source.text, _iso())
+            for source in sources
+            if source.text and source.sha256
+        ]
+        if not rows:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT INTO source_texts (sha256, url, text, at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(sha256) DO NOTHING",
+                rows,
+            )
+
+    def load_source_text(self, source: Source) -> str:
+        """The stored text for one source, or "" when this host never kept it."""
+        if not source.sha256:
+            return ""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT text FROM source_texts WHERE sha256 = ?", (source.sha256,)
+            ).fetchone()
+        return str(row["text"]) if row else ""
+
+    def rehydrate(self, artifact: Artifact) -> Artifact:
+        """An artifact with its sources' text restored, for a repeat check.
+
+        A published artifact is stored without the text it was verified against.
+        This puts it back from the content-addressed store, so anyone can re-run
+        the verification on what actually shipped rather than taking the receipt
+        on trust. Sources whose text was never kept are left empty and are
+        reported as such by the caller.
+        """
+        for source in artifact.sources:
+            if not source.text:
+                source.text = self.load_source_text(source)
+        return artifact
 
     # -- jobs ------------------------------------------------------------
     def enqueue(self, job_id: str, post_id: str) -> None:

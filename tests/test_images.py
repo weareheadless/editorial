@@ -160,7 +160,9 @@ def test_voice_identity_is_carried_into_the_system_prompt(tmp_path):
     voice = load_voice(str(tmp_path), "atelier")
     prompt = _system_prompt(voice, "fr")
     assert "première personne du pluriel" in prompt
-    assert "Never use the third person for the site itself" in prompt
+    # The identity is context. The rule that used to follow it was one of the
+    # sentences removed when the pipeline stopped legislating about prose.
+    assert "Never use the third person for the site itself" not in prompt
 
 
 def test_a_cover_query_too_specific_for_the_library_still_yields_a_cover(monkeypatch):

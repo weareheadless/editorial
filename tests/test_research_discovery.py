@@ -233,20 +233,17 @@ def test_a_quote_the_page_did_not_contain_is_refused(store, orchestrator):
     class SummarisingWriter(FakeWriter):
         name = "summarising"
 
-        def write(self, *, brief, sources, coverage, locale, **kwargs):
+        def write(self, *, brief, sources, locale, **kwargs):
             from editorial.models import Claim
 
             artifact = super().write(
-                brief=brief,
-                voice=None,
-                locale=locale,
-                sources=sources,
-                coverage=coverage,
+                brief=brief, voice=None, locale=locale, sources=sources
             )
+            # The page never says she used 40 percent more product on tour. A
+            # fluent sentence with a number in it is not evidence.
             artifact.claims = [
                 Claim(
-                    text="She wore the YSL Lash Clash mascara",
-                    quote="She wore the YSL Lash Clash mascara in the arena",
+                    text="She used 40 percent more of the liner on tour than at home.",
                     source_id=sources[0].id,
                 )
             ]
@@ -261,25 +258,26 @@ def test_a_quote_the_page_did_not_contain_is_refused(store, orchestrator):
     result = orchestrator.run(new_post(store, topic_brief()).id)
 
     assert result.state == PostState.HELD
-    assert "unsupported claim" in result.error
+    assert "unproved fact" in result.error
 
 
 def test_the_verifier_accepts_a_quote_the_fetched_page_contained(store, orchestrator):
     class QuotingWriter(FakeWriter):
         name = "quoting"
 
-        def write(self, *, brief, sources, coverage, locale, **kwargs):
+        def write(self, *, brief, sources, locale, **kwargs):
             from editorial.models import Claim
 
             artifact = super().write(
-                brief=brief,
-                voice=None,
-                locale=locale,
-                sources=sources,
-                coverage=coverage,
+                brief=brief, voice=None, locale=locale, sources=sources
             )
-            quote = "Bronzer in shade Buff Dune 02 and the Kiss Shaper liner in Spicy Smoke 106"
-            artifact.claims = [Claim(text=quote, quote=quote, source_id=sources[0].id)]
+            # Stated in the article's own words, proved by the page it read.
+            artifact.claims = [
+                Claim(
+                    text="The bronzer is Buff Dune 02 and the liner is Spicy Smoke 106.",
+                    source_id=sources[0].id,
+                )
+            ]
             return artifact
 
     orchestrator.discovery = FakeDiscovery(

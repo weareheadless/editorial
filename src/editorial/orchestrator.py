@@ -1,4 +1,11 @@
-"""The pipeline: research → plan → draft → verify → package → approve → publish."""
+"""The pipeline: research → write → check the facts → publish.
+
+There is nothing else in it. It used to have a commissioning editor before the
+research, a review that could send a finished draft back, and an editor-in-chief
+that could refuse it after that — five model calls and four opinions on one
+article. None of them improved a piece; the input did. What remains is the work:
+read the research, write the article, prove the facts, publish it.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +20,7 @@ from . import social as social_artifacts
 from . import state
 from .adapters import AdapterError, Registry
 from .config import Settings
-from .models import Artifact, Brief, Coverage, Plan, Post, PostState, Topic, Verdict, slugify, utcnow
+from .models import Artifact, Brief, Post, PostState, Topic, Verdict, slugify, utcnow
 from .providers import candidates as candidate_feed
 from .providers import images as image_provider
 from .providers import research as research_provider
@@ -166,7 +173,6 @@ class Orchestrator:
             if post.brief.format == "social":
                 return self._run_social(post)
 
-            # Plan and commission before spending anything on research.
             self._move(post, PostState.PLANNING)
             if post.brief.mode == "pick":
                 post.brief.topic = self._pick(post)
@@ -183,9 +189,6 @@ class Orchestrator:
             if post.brief.format == "page_update" and coverage.disposition != "update_existing":
                 raise Hold("format=page_update needs an existing target or a close match")
 
-            plan = self._commission(post, voice)
-            guard()
-
             self._move(post, PostState.RESEARCHING)
             sources, errors = research_provider.gather(post.brief, discovery=self.discovery)
             self._event(
@@ -199,6 +202,11 @@ class Orchestrator:
                     f"only {len(sources)} readable source(s); "
                     f"the brief requires {post.brief.evidence.min_sources}"
                 )
+            # The text each source was read as, kept so this post's verification
+            # can be repeated after it publishes. Without it the audit trail ended
+            # at the receipt and re-checking a live article reported every claim
+            # as unverified, because the text was never stored.
+            self.store.put_sources(sources)
             guard()
 
             self._move(post, PostState.DRAFTING)
@@ -211,8 +219,6 @@ class Orchestrator:
                     voice=voice,
                     locale=locale,
                     sources=sources,
-                    coverage=coverage,
-                    plan=plan,
                 )
                 artifact.post_id = post.id
                 artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
@@ -224,88 +230,7 @@ class Orchestrator:
                     }
                 )
                 self._move(post, PostState.VERIFYING)
-                artifact = self._verify_loop(post, artifact, voice, plan)
-
-                # The opportunity's instruction is a spec, not a mood. A review
-                # against the commission catches a piece that touches its
-                # subject without delivering what it was assigned.
-                #
-                # This runs for every article, not only when the brief happens
-                # to name an action or an audience. It used to be conditional on
-                # exactly that, so a brief built without either skipped the
-                # review entirely and a flat survey of quotations passed every
-                # gate — which is what shipped in 2026-W49. A check that can be
-                # switched off by an absent field is not a gate.
-                review_gaps: list[str] = []
-                if post.brief.format == "article":
-                    review_gaps = self.writer.review(
-                        brief=post.brief,
-                        voice=voice,
-                        locale=locale,
-                        artifact=artifact,
-                        plan=plan,
-                    )
-                    for link in post.brief.requirements.must_link:
-                        if link not in artifact.body_markdown:
-                            review_gaps.append(f"The required link {link} is missing.")
-                    self._event(
-                        post,
-                        "artifact.review",
-                        locale=locale,
-                        gaps=len(review_gaps),
-                        sample=review_gaps[:5],
-                    )
-
-                thin = thin_sections(artifact.body_markdown, 90)
-                target_words = int(post.brief.policy.min_words * 0.9)
-                under_target = artifact.word_count() < target_words
-                # A brief gap is always worth a rewrite. Depth only applies to
-                # a real article; a short fixture is not a thin guide.
-                needs_rewrite = bool(review_gaps) or (
-                    post.brief.policy.min_words >= 200 and (under_target or bool(thin))
-                )
-                if needs_rewrite:
-                    issues = list(review_gaps)
-                    if under_target:
-                        issues.append(
-                            f"The draft has {artifact.word_count()} words; the brief asks for "
-                            f"at least {post.brief.policy.min_words}. Teach each step instead of "
-                            "summarising it."
-                        )
-                    issues.extend(
-                        f"Section « {heading} » has {words} words: develop it rather than "
-                        "announcing it."
-                        for heading, words in thin[:12]
-                    )
-                    artifact = self.writer.write(
-                        brief=post.brief,
-                        voice=voice,
-                        locale=locale,
-                        sources=artifact.sources,
-                        coverage=coverage,
-                        plan=plan,
-                        previous=artifact,
-                        issues=issues,
-                        refresh_quotes=True,
-                    )
-                    artifact.post_id = post.id
-                    artifact.revision += 1
-                    # The id is the primary key, so it carries the revision. A
-                    # rewrite that reused `art_{post}_{locale}` collided with
-                    # the artifact it was replacing and failed the run with
-                    # "UNIQUE constraint failed: artifacts.id" — the first time
-                    # the review gate asked for a rewrite, which is why it went
-                    # unnoticed until the gate was made to always run.
-                    artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
-                    artifact = self._verify_loop(post, artifact, voice, plan)
-                    self._event(
-                        post,
-                        "artifact.depth",
-                        locale=locale,
-                        words=artifact.word_count(),
-                        thin=len(thin),
-                        review_gaps=len(review_gaps),
-                    )
+                artifact = self._verify_loop(post, artifact, voice)
 
                 # The caller's paths are the only internal ones that exist on
                 # the site. An invented one would ship a broken link.
@@ -330,6 +255,7 @@ class Orchestrator:
                     tenant=post.tenant,
                     seed=f"{post.id}:{artifact.revision}",
                     queries=artifact.editorial.get("image_queries") or {},
+                    alts=artifact.editorial.get("image_alts") or {},
                 )
                 if body != artifact.body_markdown:
                     artifact.body_markdown = body
@@ -348,51 +274,21 @@ class Orchestrator:
                         ids=[asset.get("id") for asset in assets],
                     )
 
+                # A draft far below the requested length is not a piece that can
+                # publish. This is the only length rule left: the writer was told
+                # what it was writing, and there is no second opinion waiting to
+                # send it back.
                 if artifact.word_count() < int(post.brief.policy.min_words * 0.6):
                     raise Hold(
                         f"{locale} draft is {artifact.word_count()} words, below the "
                         f"{post.brief.policy.min_words} requested"
                     )
 
-                # The editor-in-chief. Every mechanical check has passed by now:
-                # the quotes are verbatim, the shape conforms, the length is met.
-                # This is the only stage that can say no to a competent article
-                # that is not worth publishing, and without it such an article
-                # always ran. Only an article faces this: a requested metadata or
-                # page change has no publication judgement to make.
-                verdict = Verdict()
-                if post.brief.format == "article":
-                    verdict = self.writer.verdict(
-                        brief=post.brief,
-                        voice=voice,
-                        locale=locale,
-                        artifact=artifact,
-                        plan=plan,
-                    )
-                self._event(
-                    post,
-                    "artifact.verdict",
-                    locale=locale,
-                    decision=verdict.decision,
-                    reason=verdict.reason,
-                    rationale=verdict.rationale[:300],
-                )
-                if verdict.refused:
-                    # The draft is retained before it is refused, so the owner and
-                    # the operator can read what was declined rather than only
-                    # being told that something was.
-                    artifact.status = "held"
-                    artifact.editorial["refusal"] = verdict.model_dump()
-                    artifact.editorial["finished_at"] = utcnow().isoformat()
-                    self.store.put_artifact(artifact)
-                    post.artifacts[locale] = artifact
-                    raise Refused(verdict, stage=f"verdict/{locale}")
-
                 artifact.slug = self._unique_slug(post, artifact)
                 artifact.content_hash = artifact.fingerprint()
                 artifact.status = "verified"
-                artifact.editorial["finished_at"] = utcnow().isoformat()
                 artifact.coverage = coverage
+                artifact.editorial["finished_at"] = utcnow().isoformat()
                 artifact.meta_title = artifact.meta_title or artifact.title
                 artifact.meta_description = artifact.meta_description or artifact.excerpt
                 self.store.put_artifact(artifact)
@@ -465,42 +361,10 @@ class Orchestrator:
         self._move(post, PostState.READY)
         return self.store.get_post(post.id) or post
 
-    def _commission(self, post: Post, voice: Voice) -> Plan | None:
-        """Ask the assignment editor before any research is bought.
-
-        Cheap refusal is the whole point of doing this first: a subject this
-        site has no standing to publish is declined in one call, instead of
-        after a research pass and a draft that then has to be thrown away.
-
-        Only an article is commissioned. A metadata rewrite or an edit to an
-        existing page is not a piece that runs or does not run: the owner asked
-        for it, and there is no publication judgement to make about whether it
-        should exist.
-        """
-        if post.brief.format != "article":
-            return None
-        plan: Plan | None = None
-        for locale in post.brief.locales[:1]:
-            plan, verdict = self.writer.commission(
-                brief=post.brief, voice=voice, locale=locale
-            )
-            self._event(
-                post,
-                "commission.decided",
-                locale=locale,
-                decision=verdict.decision,
-                reason=verdict.reason,
-                rationale=verdict.rationale[:300],
-                shape=plan.shape if plan is not None else "",
-                thesis=(plan.thesis if plan is not None else "")[:300],
-            )
-            if verdict.refused or plan is None:
-                raise Refused(verdict, stage=f"commission/{locale}")
-        return plan
-
-    def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice, plan: Plan | None = None) -> Artifact:
+    def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice) -> Artifact:
         rounds = max(0, post.brief.policy.fact_check_rounds)
-        issues = verifier.verify(artifact)
+        context = post.brief.evidence.context
+        issues = verifier.verify(artifact, context=context)
         self._event(
             post,
             "verification.pass",
@@ -517,15 +381,13 @@ class Orchestrator:
                 voice=voice,
                 locale=artifact.locale,
                 sources=artifact.sources,
-                coverage=artifact.coverage,
-                plan=plan,
                 previous=artifact,
                 issues=issues,
             )
             artifact.post_id = post.id
             artifact.revision += 1
             artifact.id = f"art_{post.id}_{artifact.locale}_r{artifact.revision}"
-            issues = verifier.verify(artifact)
+            issues = verifier.verify(artifact, context=context)
             self._event(
                 post,
                 "verification.pass",
@@ -535,25 +397,30 @@ class Orchestrator:
                 unsupported=[claim.text[:120] for claim in verifier.unsupported(artifact)],
             )
         if issues:
-            if post.brief.policy.on_unverified == "hold":
-                raise Hold(
-                    f"{artifact.locale} still has {len(issues)} unsupported claim(s) "
-                    f"after {attempt} correction round(s)"
-                )
-            removed = verifier.strip(artifact)
-            remaining = verifier.verify(artifact)
-            self._event(
-                post,
-                "verification.stripped",
-                locale=artifact.locale,
-                removed=[claim.text[:120] for claim in removed],
-                remaining=len(remaining),
+            # The draft is kept before the post is held. A hold is an editorial
+            # outcome, and the only way to review one is to read what was refused
+            # — otherwise "held" is a word and the reason for the decision
+            # disappears with the process.
+            artifact.status = "held"
+            artifact.editorial["hold"] = {
+                "reason": f"{len(issues)} unproved fact(s) after {attempt} correction round(s)",
+                # The issues themselves, not just a count: the aggregate figure
+                # issue names no claim, so `unsupported` alone left a hold
+                # record that said what was wrong nowhere.
+                "issues": [str(issue)[:300] for issue in issues],
+                "unsupported": [
+                    {"text": claim.text[:300], "source_id": claim.source_id,
+                     "note": claim.note}
+                    for claim in verifier.unsupported(artifact)
+                ],
+            }
+            artifact.post_id = post.id
+            self.store.put_artifact(artifact)
+            post.artifacts[artifact.locale] = artifact
+            raise Hold(
+                f"{artifact.locale} has {len(issues)} unproved fact(s) after "
+                f"{attempt} correction round(s)"
             )
-            if remaining:
-                raise Hold(
-                    f"{artifact.locale} still has {len(remaining)} unsupported claim(s) "
-                    "after stripping"
-                )
         return artifact
 
     def _hold(
@@ -612,7 +479,14 @@ class Orchestrator:
         post = self.store.get_post(post_id)
         if post is None:
             raise KeyError(post_id)
-        if post.state not in {PostState.READY, PostState.VERIFYING, PostState.PUBLISHING}:
+        allowed = {PostState.READY, PostState.VERIFYING, PostState.PUBLISHING}
+        # A revision of an article that is already live can be applied again: the
+        # first pass may have shipped and still need a correction, and the update
+        # path replaces the post rather than creating a second one. A *new* post
+        # is never re-published this way, because that would duplicate it.
+        if post.brief.target.mode == "update":
+            allowed.add(PostState.PUBLISHED)
+        if post.state not in allowed:
             raise state.TransitionError(f"post {post_id} is {post.state.value}, not ready to publish")
         if not post.artifacts:
             raise state.TransitionError(f"post {post_id} has no verified artifact")

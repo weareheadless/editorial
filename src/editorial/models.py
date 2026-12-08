@@ -189,7 +189,13 @@ class Policy(BaseModel):
     min_words: int = 350
     max_words: int = 1600
     fact_check_rounds: int = 2
-    on_unverified: Literal["hold", "strip"] = "hold"
+    # What to do when a fact cannot be proved. `hold` stops the post and keeps the
+    # draft for a human to read. `strip` used to delete the offending sentence from
+    # the body, which was possible while a claim was a copied quotation that could
+    # be found and cut. A claim is now the statement the article makes, so there is
+    # nothing to locate and nothing that can be safely removed by a regex; the
+    # option is gone rather than left looking like it works.
+    on_unverified: Literal["hold"] = "hold"
     max_cost_usd: float = 0.75
     deadline_seconds: int = 900
 
@@ -355,8 +361,19 @@ class Source(BaseModel):
 
 
 class Claim(BaseModel):
+    """A factual statement the article makes, and the document that proves it.
+
+    ``quote`` used to be mandatory and is now optional. Requiring a verbatim
+    quotation of every claim is what turned an English article about Spanish
+    reporting into a Spanish transcript: the only reliable way to satisfy it was
+    to copy the source's sentence into the prose. A claim now carries what the
+    article asserts and which document establishes it, and verification proves the
+    fact from that document. A writer that volunteers a supporting passage has it
+    kept as provenance, and nothing depends on it.
+    """
+
     text: str
-    quote: str
+    quote: str = ""
     source_id: str = ""
     verdict: Literal["pending", "supported", "unsupported", "removed"] = "pending"
     note: str = ""

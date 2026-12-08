@@ -25,8 +25,7 @@ def test_holds_when_a_claim_cannot_be_found_verbatim(store, orchestrator):
             artifact = super().write(**kwargs)
             artifact.claims = [
                 Claim(
-                    text="Prices fell 90 percent",
-                    quote="Prices fell 90 percent according to the report",
+                    text="Prices fell 90 percent in the demo dataset.",
                     source_id=artifact.sources[0].id,
                 )
             ]
@@ -36,20 +35,24 @@ def test_holds_when_a_claim_cannot_be_found_verbatim(store, orchestrator):
     post = new_post(store, make_brief())
     result = orchestrator.run(post.id)
     assert result.state == PostState.HELD
-    assert "unsupported claim" in result.error
+    assert "unproved fact" in result.error
 
 
-def test_strip_policy_removes_the_flagged_passage_and_publishes(store, orchestrator):
+def test_an_unprovable_fact_holds_and_the_draft_is_kept(store, orchestrator):
+    """There is no longer a mode that deletes the sentence and publishes.
+
+    `strip` existed while a claim was a copied quotation that could be found in
+    the body and cut out. A claim is now the statement the article makes, so a
+    regex has nothing to aim at — and silently removing the wrong sentence from
+    a fact-checked article is worse than not publishing it.
+    """
     class LiarWriter(FakeWriter):
         def write(self, **kwargs):
             artifact = super().write(**kwargs)
-            artifact.body_markdown += (
-                "\n\nPrices fell 90 percent according to the report, which is false."
-            )
+            artifact.body_markdown += "\n\nPrices fell 90 percent."
             artifact.claims = [
                 Claim(
-                    text="Prices fell 90 percent",
-                    quote="Prices fell 90 percent according to the report",
+                    text="Prices fell 90 percent in the demo dataset.",
                     source_id=artifact.sources[0].id,
                 )
             ]
@@ -57,19 +60,41 @@ def test_strip_policy_removes_the_flagged_passage_and_publishes(store, orchestra
 
     orchestrator.writer = LiarWriter()
     brief = make_brief(
-        policy={
-            "approval": "none",
-            "publish": True,
-            "min_words": 20,
-            "fact_check_rounds": 0,
-            "on_unverified": "strip",
-        }
+        policy={"approval": "none", "publish": True, "min_words": 20,
+                "fact_check_rounds": 0}
     )
     result = orchestrator.run(new_post(store, brief).id)
-    assert result.state == PostState.PUBLISHED
+    assert result.state == PostState.HELD
+    # The draft survives, so a person can read what was refused.
     artifact = result.artifacts["en"]
-    assert artifact.claims[0].verdict == "removed"
-    assert "90 percent" not in artifact.body_markdown
+    assert artifact.status == "held"
+    assert artifact.editorial["hold"]["unsupported"]
+    # The hold names the issue itself, not only a count.
+    assert any("90" in issue for issue in artifact.editorial["hold"]["issues"])
+
+
+def test_a_hold_names_its_cause_even_when_no_claim_is_unsupported(store, orchestrator):
+    """The aggregate figure issue belongs to no claim, so `unsupported` is empty.
+
+    This is the shape of the Spanish weekly: every claim supported, and a hold
+    whose record named nothing. The issues are what a person can act on.
+    """
+    class LeakingWriter(FakeWriter):
+        def write(self, **kwargs):
+            artifact = super().write(**kwargs)
+            artifact.body_markdown += "\n\nSales reached 987 units."
+            return artifact
+
+    orchestrator.writer = LeakingWriter()
+    brief = make_brief(
+        policy={"approval": "none", "publish": True, "min_words": 20,
+                "fact_check_rounds": 0}
+    )
+    result = orchestrator.run(new_post(store, brief).id)
+    assert result.state == PostState.HELD
+    hold = result.artifacts["en"].editorial["hold"]
+    assert hold["unsupported"] == []
+    assert any("987" in issue for issue in hold["issues"]), hold
 
 
 def test_holds_when_the_brief_requires_more_sources_than_were_read(store, orchestrator):
@@ -147,28 +172,3 @@ def test_a_named_target_url_fixes_the_slug():
     # brief names the URL.
     orchestrator = Orchestrator.__new__(Orchestrator)
     assert orchestrator._unique_slug(post, artifact) == "le-vrai-slug"
-
-
-def test_a_brief_gap_forces_one_rewrite(store, orchestrator):
-    class ReviewerWriter(FakeWriter):
-        def __init__(self):
-            self.issues: list[list[str]] = []
-
-        def review(self, **kwargs):
-            return ["The guide names the steps but never teaches them."]
-
-        def write(self, **kwargs):
-            self.issues.append(list(kwargs.get("issues") or []))
-            return super().write(**kwargs)
-
-    writer = ReviewerWriter()
-    orchestrator.writer = writer
-    brief = make_brief(
-        requirements={"action": "Écrire un guide pas à pas avec la liste des matériaux."},
-        business={"audience": "Particuliers et décorateurs"},
-        policy={"approval": "none", "publish": False, "min_words": 40, "fact_check_rounds": 0},
-    )
-    result = orchestrator.run(new_post(store, brief).id)
-    assert result.state in {PostState.READY, PostState.HELD}
-    assert len(writer.issues) == 2
-    assert any("never teaches them" in issue for issue in writer.issues[1])

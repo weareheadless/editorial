@@ -177,6 +177,7 @@ def _asset(
     locale: str,
     tenant: str,
     anchor: str = "",
+    alt: str = "",
 ) -> dict[str, Any]:
     user = photo.get("user") or {}
     photographer = str(user.get("name") or "Unsplash contributor")
@@ -188,7 +189,10 @@ def _asset(
         "url": str((photo.get("urls") or {}).get("regular") or ""),
         "width": int(photo.get("width") or 1600),
         "height": int(photo.get("height") or 1067),
-        "alt": str(photo.get("alt_description") or photo.get("description") or query)[:300],
+        # What the writer said the picture shows, when it said anything. Falling
+        # back to the stock library's own description is how a photograph of bank
+        # notes became the alt text of a piece about Mexican property trusts.
+        "alt": str(alt or photo.get("alt_description") or photo.get("description") or query)[:300],
         "caption": "",
         "credit": _credit(photographer, locale),
         "credit_url": _with_utm(str((user.get("links") or {}).get("html") or ""), tenant),
@@ -240,6 +244,7 @@ def plan_images(
     tenant: str,
     seed: str = "",
     queries: dict[str, str] | None = None,
+    alts: dict[str, str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Choose a cover and inline pictures, and mark where they belong.
 
@@ -260,6 +265,7 @@ def plan_images(
     assets: list[dict[str, Any]] = []
 
     queries = queries or {}
+    alts = alts or {}
     cover_query = (queries.get("") or "").strip() or keyword
     cover = _pick(_search(cover_query), f"{seed}:cover:{cover_query}", used, cover_query)
     if cover is None:
@@ -295,6 +301,7 @@ def plan_images(
                 query=cover_query,
                 locale=locale,
                 tenant=tenant,
+                alt=alts.get("", ""),
             )
         )
         _download(cover)
@@ -324,6 +331,7 @@ def plan_images(
                     locale=locale,
                     tenant=tenant,
                     anchor=heading,
+                    alt=alts.get(heading, ""),
                 )
             )
             _download(photo)
