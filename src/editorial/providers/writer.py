@@ -9,9 +9,10 @@ from typing import Any, Protocol
 
 import httpx
 
-from ..deliverables import MODES, Mode, mode as deliverable_mode
-from ..models import Artifact, Brief, Claim, Source, slugify
+from ..deliverables import MODES, Mode, document_for, mode as deliverable_mode
+from ..models import Artifact, Brief, Claim, SocialArtifact, SocialFact, Source, slugify
 from ..prompts import Prompts
+from ..social import _shape_issues
 from . import llm
 from .verify import normalize
 from .voice import Voice
@@ -270,6 +271,41 @@ def _copy_prompt(
         parts.append(f"Your previous draft:\n{json.dumps(where, ensure_ascii=False)[:14000]}")
     parts.append("The reporting, passage by passage:\n\n" + _passage_catalogue(sources))
     parts.append(instructions)
+    return "\n\n".join(parts)
+
+
+def _social_prompt(
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    previous: Artifact | None = None,
+    issues: list[str] | None = None,
+    instructions: str | None = None,
+) -> str:
+    """A social post: the assignment, the reporting, and the surface it lands on.
+
+    The same scaffolding as ``_copy_prompt``, because a caption is a copy mode
+    and not a second pipeline. The one thing the assignment does not carry is
+    which channel renders the strings — Facebook and Instagram differ in how a
+    caption is read — so that is named here as context, not as a rule.
+    """
+    parts = _assignment(brief)
+    parts.append(f"Channel: {brief.social.channel}")
+    if previous is not None and issues:
+        parts.append(
+            "The fact check rejected these, so fix or remove them:\n- "
+            + "\n- ".join(issues[:20])
+        )
+    if previous is not None:
+        where = previous.document or previous.body_markdown or previous.excerpt
+        parts.append(f"Your previous draft:\n{json.dumps(where, ensure_ascii=False)[:14000]}")
+    parts.append("The reporting, passage by passage:\n\n" + _passage_catalogue(sources))
+    parts.append(
+        instructions
+        if instructions is not None
+        else Prompts().render("writer.social", locale=locale)
+    )
     return "\n\n".join(parts)
 
 
@@ -770,6 +806,92 @@ def _entry_from_payload(
     )
 
 
+def _social_from_payload(
+    data: dict[str, Any],
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    model: str,
+) -> Artifact:
+    """One social post, as the strings a channel renders.
+
+    The document is the frozen ``social_copy`` shape, not an article with the
+    caption in the body. The channel is the caller's decision, so it is taken
+    from the brief and never from the model.
+
+    Grounding is deterministic: a cover fact survives only when the URL it cites
+    is a source this run actually read. A fact citing a page nobody supplied is
+    dropped rather than kept, because a citation the service cannot check is the
+    model's word about its own work. The kept facts become the artifact's claims,
+    so the same ``_verify_loop`` an article goes through assesses them.
+    """
+    channel = brief.social.channel
+    kicker = str(data.get("kicker") or "").strip()[:120]
+    headline = str(data.get("headline") or "").strip()[:220]
+    subline = str(data.get("subline") or "").strip()[:220]
+    caption = str(data.get("caption") or "").strip()
+    if not headline:
+        raise WriterError("social post has no usable headline")
+    if not caption:
+        raise WriterError("social post has no usable caption")
+    shape = _shape_issues(channel, caption)
+    if shape:
+        # A layout the surface cannot render is a failed draft, not an
+        # unverified post: the writer gets the reason and another attempt.
+        raise WriterError("; ".join(issue["detail"] for issue in shape))
+
+    by_url: dict[str, Source] = {}
+    for source in sources:
+        for url in (source.url, source.final_url):
+            key = (url or "").strip().rstrip("/")
+            if key:
+                by_url.setdefault(key, source)
+    facts: list[SocialFact] = []
+    claims: list[Claim] = []
+    for row in data.get("facts") or []:
+        if not isinstance(row, dict):
+            continue
+        text_value = str(row.get("text") or "").strip()[:300]
+        cited = str(row.get("source_url") or "").strip()
+        if not text_value or not cited:
+            continue
+        source = by_url.get(cited.rstrip("/"))
+        if source is None:
+            continue
+        facts.append(
+            SocialFact(text=text_value, source_url=source.url or source.final_url or cited)
+        )
+        claims.append(Claim(text=text_value, source_id=source.id))
+
+    artifact = Artifact(
+        locale=locale,
+        title=headline,
+        dek=subline,
+        excerpt=caption,
+        primary_keyword=brief.topic.primary_keyword,
+        sources=sources,
+        claims=claims,
+        social=SocialArtifact(
+            channel=channel,
+            locale=locale,
+            kicker=kicker,
+            headline=headline,
+            subline=subline,
+            caption=caption,
+            facts=facts,
+            page_url=brief.social.page_url,
+            images=[],
+        ),
+        editorial={"model": model, "writer": "llm"},
+    )
+    # The writer produces the document it promises, validated here rather than
+    # in a destination: a social artifact that is not a social_copy document is
+    # a writer defect.
+    artifact.document = document_for(artifact)
+    return artifact
+
+
 def _artifact_from_payload(
     data: dict[str, Any],
     *,
@@ -1045,15 +1167,6 @@ class OpenAIWriter:
         # second pipeline.
         kind = brief.artifact_kind
         shape = deliverable_mode(kind)
-        if kind == "social_copy":
-            # Social copy arrives from its caller already grounded, and its own
-            # gate (cover facts, caption limits, representation) is not this
-            # writer. A mode with no writer must say so rather than quietly
-            # borrow the article instruction.
-            raise WriterError(
-                "social_copy is verified, not written: send copy_by_locale or "
-                "request it through the social lane"
-            )
         part = shape.prompt
         instructions = self.prompts.render(part, locale=locale)
         if kind == "guide":
@@ -1067,6 +1180,15 @@ class OpenAIWriter:
             )
         elif kind == "article":
             prompt = _write_prompt(
+                brief=brief,
+                locale=locale,
+                previous=previous,
+                issues=issues or [],
+                sources=sources,
+                instructions=instructions,
+            )
+        elif kind == "social_copy":
+            prompt = _social_prompt(
                 brief=brief,
                 locale=locale,
                 previous=previous,
@@ -1090,6 +1212,7 @@ class OpenAIWriter:
             "newsletter_edition": _edition_from_payload,
             "site_copy": _page_from_payload,
             "collection_entry": _entry_from_payload,
+            "social_copy": _social_from_payload,
         }
         build = builders[kind]
         artifact = build(
@@ -1120,13 +1243,18 @@ class FakeWriter:
         previous: Artifact | None = None,
         issues: list[str] | None = None,
     ) -> Artifact:
-        if not sources:
-            raise WriterError("no sources to write from")
         topic = brief.topic.question or brief.topic.primary_keyword
         title = topic.rstrip("?").strip().capitalize()[:120]
         if len(title) < 8:
             title = f"An update on {title or 'the week'}"
         kind = brief.artifact_kind
+        if kind == "social_copy":
+            # A social post can be drafted without a readable source (its facts
+            # are then empty, not invented), so it does not take the article's
+            # no-sources route.
+            return self._social(brief=brief, locale=locale, sources=sources)
+        if not sources:
+            raise WriterError("no sources to write from")
         if kind == "guide":
             return self._guide(brief=brief, locale=locale, sources=sources,
                                title=title, previous=previous)
@@ -1221,6 +1349,66 @@ class FakeWriter:
             document={"intro": intro[:4000], "items": items},
             editorial={"model": "fake", "writer": "fake"},
         )
+
+    def _social(
+        self,
+        *,
+        brief: Brief,
+        locale: str,
+        sources: list[Source],
+    ) -> Artifact:
+        """A deterministic post: strings from the topic, one fact from a source.
+
+        The fact is the first sentence of the first passage, cited by the URL it
+        actually came from, so the claim the verifier assesses is the source's
+        own sentence. With no source the post says what it can and claims
+        nothing; it never turns a topic into a figure.
+        """
+        channel = brief.social.channel
+        subject = brief.topic.question or brief.topic.primary_keyword
+        headline = (brief.topic.angle or subject).split(".")[0][:70].strip() or "An update"
+        kicker = (brief.topic.primary_keyword or brief.social.subject or subject).upper()[:40]
+        caption = headline if headline.endswith(".") else headline + "."
+        shape = _shape_issues(channel, caption)
+        if shape:
+            raise WriterError("; ".join(issue["detail"] for issue in shape))
+        facts: list[SocialFact] = []
+        claims: list[Claim] = []
+        if sources:
+            source = sources[0]
+            passage = (source.passages or [source.text[:600]])[0]
+            sentences = [
+                sentence.strip()
+                for sentence in re.split(r"(?<=[.!?])\s+", passage)
+                if len(sentence.strip()) > 40
+            ]
+            statement = (sentences[0] if sentences else passage[:300]).strip()
+            if statement:
+                facts = [SocialFact(text=statement[:300], source_url=source.url)]
+                claims = [Claim(text=statement[:300], source_id=source.id)]
+        artifact = Artifact(
+            locale=locale,
+            title=headline,
+            dek="",
+            excerpt=caption,
+            primary_keyword=brief.topic.primary_keyword,
+            sources=sources,
+            claims=claims,
+            social=SocialArtifact(
+                channel=channel,
+                locale=locale,
+                kicker=kicker,
+                headline=headline,
+                subline="",
+                caption=caption,
+                facts=facts,
+                page_url=brief.social.page_url,
+                images=[],
+            ),
+            editorial={"model": "fake", "writer": "fake"},
+        )
+        artifact.document = document_for(artifact)
+        return artifact
 
     def _page(
         self,

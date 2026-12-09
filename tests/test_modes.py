@@ -47,13 +47,11 @@ def _source():
 
 
 def test_every_mode_names_a_block_that_exists():
-    written = {kind for kind in MODES if kind != "social_copy"}
-    assert written == set(MODES) - {"social_copy"}
     for kind, shape in MODES.items():
         assert shape.prompt in BY_NAME, (kind, shape.prompt)
         assert shape.kind == kind
-    # The social block exists ahead of its lane: the mode is declared, the
-    # writer is the piece that is not built yet.
+    # Social is a mode with its own instruction block, written by the same
+    # writer as every other shape.
     assert MODES["social_copy"].prompt == "writer.social"
 
 
@@ -186,19 +184,50 @@ def test_an_item_that_rests_on_no_supplied_source_is_refused():
         )
 
 
-def test_social_copy_is_refused_by_the_writer_rather_than_written():
-    """A mode with no writer says so; it does not borrow the article block."""
-    # A social brief with no commissioned copy is what the writer must refuse;
-    # the brief validator already refuses format=social without copy, so the
-    # mode is named explicitly and the format stays the neutral one.
-    brief = make_brief(deliverable="social_copy")
-    with pytest.raises(WriterError, match="verified, not written"):
-        OpenAIWriter().write(
-            brief=brief,
-            voice=_voice(),
-            locale="en",
-            sources=[_source()],
-        )
+def test_social_copy_is_written_by_the_same_writer():
+    """A social brief is a mode with a writer, not a verification-only surface."""
+    capture: dict = {}
+
+    def fake_call(system: str, user: str):
+        capture["user"] = user
+        return {
+            "kicker": "TULUM",
+            "headline": "The correction is real.",
+            "subline": "",
+            "caption": "The correction is real, and the rental case is not better.",
+            "facts": [
+                {
+                    "text": "A page of reporting states a fact.",
+                    "source_url": "https://example.org/a",
+                }
+            ],
+            "images": [],
+        }
+
+    writer = OpenAIWriter()
+    writer._call = fake_call  # type: ignore[assignment]
+    brief = make_brief(
+        deliverable="social_copy",
+        policy={
+            "approval": "none",
+            "publish": False,
+            "min_words": 40,
+            "fact_check_rounds": 0,
+        },
+    )
+    artifact = writer.write(
+        brief=brief,
+        voice=_voice(),
+        locale="en",
+        sources=[_source()],
+    )
+
+    assert Prompts().render("writer.social", locale="en") in capture["user"]
+    deliverables.validate("social_copy", artifact.document)
+    assert artifact.social is not None
+    assert artifact.social.channel == "facebook_page"
+    assert artifact.social.facts[0].source_url == "https://example.org/a"
+    assert [claim.source_id for claim in artifact.claims] == ["src_1"]
 
 
 def _payload(kind: str) -> dict:
