@@ -442,12 +442,26 @@ class Brief(BaseModel):
                 raise ValueError(
                     "a translation produces exactly one locale; declare it, do not infer it"
                 )
-        if self.format == "social":
-            missing = [locale for locale in self.locales if locale not in self.social.copy_by_locale]
-            if missing:
-                raise ValueError(f"format=social is missing copy for {missing}")
+        if self.format == "social" or self.kind == Deliverable.SOCIAL_COPY.value:
+            # Editorial verifies and drafts social copy; it never publishes it.
+            # The refusal is the same whether the caller spells the request as
+            # `format=social` or as `deliverable=social_copy`, because it is a
+            # statement about the surface, not about the field that named it.
             if self.policy.publish:
                 raise ValueError("format=social is never published by editorial")
+            # Copy the caller supplied is verified; a locale it did not supply is
+            # drafted by the writer, and a writer with no subject would guess at
+            # one. Same rule as mode=brief, refused here rather than after a paid
+            # draft comes back about something nobody asked for.
+            missing = [
+                locale for locale in self.locales if locale not in self.social.copy_by_locale
+            ]
+            if missing and not (self.topic.question.strip() or self.topic.primary_keyword.strip()):
+                raise ValueError(
+                    f"format=social is missing copy for {missing}; a locale that will "
+                    "be written needs a subject: set topic.question or "
+                    "topic.primary_keyword"
+                )
             return self
         if self.mode == "brief" and not (self.topic.question or self.topic.primary_keyword):
             raise ValueError("mode=brief needs topic.question or topic.primary_keyword")

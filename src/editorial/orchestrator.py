@@ -341,7 +341,7 @@ class Orchestrator:
             # hold, and would change the hash the first locale was delivered at.
             if post.state == PostState.PUBLISHING:
                 return self.publish(post.id)
-            if post.brief.format == "social":
+            if self._is_social(post.brief) and not self._social_to_draft(post.brief):
                 return self._run_social(post)
             # A localisation is derived from its parent artifact: no research, no
             # second author, no new sources. It runs before planning because
@@ -429,6 +429,18 @@ class Orchestrator:
                 ):
                     # A completed locale is not drafted again. This is the other
                     # half of resume: the work that finished stays finished.
+                    continue
+                if (
+                    artifact is None
+                    and self._is_social(post.brief)
+                    and locale in post.brief.social.copy_by_locale
+                ):
+                    # One brief, two kinds of locale: the copy the caller
+                    # supplied is verified as it always was, and the writer is
+                    # not asked to write over it. The locale without copy falls
+                    # through to the shared draft below.
+                    self._ensure(post, PostState.DRAFTING)
+                    self._verify_social_copy(post, locale)
                     continue
                 if artifact is None:
                     self._ensure(post, PostState.DRAFTING)
@@ -579,53 +591,22 @@ class Orchestrator:
             return self._fail(post, f"{type(exc).__name__}: {exc}")
 
     def _run_social(self, post: Post) -> Post:
-        """A social post carries no research and no draft: verify and hold.
+        """A social post whose copy all arrived grounded: verify and hold.
 
         The copy arrived grounded; the service's job is to refuse it when the
         claim is unsupported, the copy drifted, or the brand has no right to
-        promote the subject.
+        promote the subject. Locales the brief did not supply are not part of
+        this path: they are drafted by the same writer an article uses, in the
+        normal loop, so they carry sources, claims, a hash and (with a manifest)
+        pinned evidence. That is why this path only runs when nothing is left to
+        write.
         """
         if post.state == PostState.QUEUED:
             self._move(post, PostState.PLANNING)
         if post.state in {PostState.PLANNING, PostState.RESEARCHING}:
             self._move(post, PostState.DRAFTING)
         for locale in post.brief.locales:
-            if locale not in post.brief.social.copy_by_locale:
-                raise Hold(f"{locale} has no commissioned copy")
-            artifact = social_artifacts.build_artifact(post.brief, locale, post.id)
-            issues = social_artifacts.verify(post.brief, artifact, locale)
-            artifact.deliverable = "social_copy"
-            artifact.document = deliverables.document_for(artifact)
-            social_claims = artifact.social.claims if artifact.social else []
-            supported = sum(1 for claim in social_claims if claim.verdict == "supported")
-            unsupported = sum(1 for claim in social_claims if claim.verdict != "supported")
-            artifact.evidence = {
-                "status": "unsupported" if unsupported else ("supported" if supported else "none"),
-                "supported": supported,
-                "unassessed": 0,
-                "unsupported": unsupported,
-                "needs_input": [],
-                "advisory": list(artifact.social.uncited) if artifact.social else [],
-            }
-            if issues:
-                artifact.status = "held"
-                artifact.editorial["social_issues"] = issues
-                self.store.put_artifact(artifact)
-                post.artifacts[locale] = artifact
-                raise Hold("; ".join(f"{i['code']}: {i['detail']}" for i in issues))
-            artifact.content_hash = artifact.fingerprint()
-            artifact.status = "verified"
-            self.store.put_artifact(artifact)
-            post.artifacts[locale] = artifact
-            self._event(
-                post,
-                "artifact.verified",
-                locale=locale,
-                revision=artifact.revision,
-                content_hash=artifact.content_hash,
-                claims=len(artifact.social.claims) if artifact.social else 0,
-                surface="social",
-            )
+            self._verify_social_copy(post, locale)
         self._ensure(post, PostState.VERIFYING)
         self._record_evidence(post)
         post.outcome = self._outcome(post)
@@ -633,6 +614,67 @@ class Orchestrator:
         self.store.update_post(post)
         self._move(post, PostState.READY)
         return self.store.get_post(post.id) or post
+
+    @staticmethod
+    def _is_social(brief: Brief) -> bool:
+        """Is this a social brief, under either spelling of the request?"""
+        return brief.format == "social" or brief.artifact_kind == "social_copy"
+
+    @staticmethod
+    def _social_to_draft(brief: Brief) -> list[str]:
+        """The locales the writer has to write, because the caller supplied none.
+
+        A locale with copy is verified; a locale without is drafted. The two may
+        sit in one brief, and the writer never touches the one that arrived
+        grounded.
+        """
+        if not Orchestrator._is_social(brief):
+            return []
+        return [
+            locale
+            for locale in brief.locales
+            if locale not in brief.social.copy_by_locale
+        ]
+
+    def _verify_social_copy(self, post: Post, locale: str) -> Artifact:
+        """Verify one supplied locale, exactly as the social lane always has."""
+        if locale not in post.brief.social.copy_by_locale:
+            raise Hold(f"{locale} has no commissioned copy")
+        artifact = social_artifacts.build_artifact(post.brief, locale, post.id)
+        issues = social_artifacts.verify(post.brief, artifact, locale)
+        artifact.deliverable = "social_copy"
+        artifact.document = deliverables.document_for(artifact)
+        social_claims = artifact.social.claims if artifact.social else []
+        supported = sum(1 for claim in social_claims if claim.verdict == "supported")
+        unsupported = sum(1 for claim in social_claims if claim.verdict != "supported")
+        artifact.evidence = {
+            "status": "unsupported" if unsupported else ("supported" if supported else "none"),
+            "supported": supported,
+            "unassessed": 0,
+            "unsupported": unsupported,
+            "needs_input": [],
+            "advisory": list(artifact.social.uncited) if artifact.social else [],
+        }
+        if issues:
+            artifact.status = "held"
+            artifact.editorial["social_issues"] = issues
+            self.store.put_artifact(artifact)
+            post.artifacts[locale] = artifact
+            raise Hold("; ".join(f"{i['code']}: {i['detail']}" for i in issues))
+        artifact.content_hash = artifact.fingerprint()
+        artifact.status = "verified"
+        self.store.put_artifact(artifact)
+        post.artifacts[locale] = artifact
+        self._event(
+            post,
+            "artifact.verified",
+            locale=locale,
+            revision=artifact.revision,
+            content_hash=artifact.content_hash,
+            claims=len(artifact.social.claims) if artifact.social else 0,
+            surface="social",
+        )
+        return artifact
 
     # -- the guide deliverable -------------------------------------------
     def _prepare_guide(

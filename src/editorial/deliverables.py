@@ -293,10 +293,27 @@ def _guide_document(artifact: Any) -> dict[str, Any]:
     }
 
 
+def _declared_image(image: Any) -> bool:
+    """Whether an image is an asset the caller declared, or the empty default.
+
+    ``SocialArtifact`` always carries an ``image`` field, so an artifact with no
+    picture holds a placeholder. Documenting that placeholder would tell a
+    renderer the post has a picture with no asset id, no provenance and no alt
+    text; the honest document lists no image at all.
+    """
+    return bool(
+        str(getattr(image, "asset_id", "") or "").strip()
+        or str(getattr(image, "credit", "") or "").strip()
+        or str(getattr(image, "alt", "") or "").strip()
+        or getattr(image, "provenance", "none") != "none"
+    )
+
+
 def _social_document(artifact: Any) -> dict[str, Any]:
     social = artifact.social
     if social is None:
         raise DeliverableError("a social_copy artifact carries no social surface")
+    images = social.images or [social.image]
     return {
         "schemaVersion": SCHEMA_VERSION,
         "kind": "social_copy",
@@ -308,7 +325,7 @@ def _social_document(artifact: Any) -> dict[str, Any]:
         "caption": social.caption,
         "facts": [fact.model_dump() for fact in social.facts],
         "page_url": social.page_url,
-        "images": [image.model_dump() for image in social.images or [social.image]],
+        "images": [image.model_dump() for image in images if _declared_image(image)],
     }
 
 
