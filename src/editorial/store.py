@@ -64,6 +64,18 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_post ON events(post_id);
 
+-- Every prompt version that was ever in force. A save appends; nothing is
+-- rewritten, so an artifact's stamped version still resolves after a change.
+CREATE TABLE IF NOT EXISTS prompt_versions (
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    text TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (name, version)
+);
+
 CREATE TABLE IF NOT EXISTS receipts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_id TEXT NOT NULL,
@@ -290,6 +302,27 @@ class Store:
                 }
             )
         return out
+
+    # -- prompt versions --------------------------------------------------
+    def record_prompt(
+        self, name: str, version: str, text: str, *, actor: str = "", note: str = ""
+    ) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO prompt_versions"
+                " (name, version, text, actor, note, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (name, version, text, actor, note[:2000], _iso()),
+            )
+
+    def prompt_history(self, name: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name, version, actor, note, created_at FROM prompt_versions"
+                " WHERE name = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (name, max(1, min(limit, 200))),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # -- the operator console --------------------------------------------
     def tenant_states(self) -> list[dict[str, Any]]:

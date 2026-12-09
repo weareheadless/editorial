@@ -23,6 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .config import Settings, Token
+from .prompts import PARTS, Prompts
 from .service import Caller, NotFound, PermissionDenied
 
 COOKIE = "editorial_console"
@@ -183,6 +184,7 @@ def _page(*, title: str, body: str, active: str, caller: Caller) -> HTMLResponse
             ("overview", "/console", "Overview"),
             ("posts", "/console/posts", "Posts"),
             ("queue", "/console/queue", "Queue"),
+            ("prompts", "/console/prompts", "Prompts"),
         )
     )
     html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -682,5 +684,140 @@ running or stuck — the rest of the history is the trace on each post.</p>
 <th>Available</th><th>Lease until</th><th>Last error</th></tr></thead>
 <tbody>{body_rows}</tbody></table>"""
         return _page(title="Queue", body=body, active="queue", caller=caller)
+
+    @router.get("/prompts", response_class=HTMLResponse)
+    def prompts_page(request: Request, saved: str = "") -> Any:
+        try:
+            caller = require(request)
+        except _NeedsLogin:
+            return RedirectResponse("/console/login", status_code=303)
+        settings: Settings = request.app.state.settings
+        store = request.app.state.store
+        book = Prompts(settings.prompt_dir)
+        writable = caller.allows("write")
+        flash = ""
+        if saved:
+            flash = (
+                '<div class="panel"><p class="err" style="color:var(--good)">'
+                f"Saved as <span class=\"mono\">{_e(saved)}</span>. The next "
+                "generation uses it; a finished artifact keeps the version it was "
+                "written under.</p></div>"
+            )
+
+        panels = []
+        for part in PARTS:
+            current = book.version(part.name)
+            overridden = book.overridden(part.name)
+            history = store.prompt_history(part.name, limit=8)
+            history_rows = "".join(
+                "<tr>"
+                f'<td class="mono">{_e(row["version"])}</td>'
+                f'<td class="muted">{_when(row["created_at"])}</td>'
+                f'<td class="muted">{_e(row["actor"])}</td>'
+                f'<td>{_short(row["note"], 140) or "—"}</td></tr>'
+                for row in history
+            )
+            history_block = ""
+            if history_rows:
+                history_block = (
+                    '<h3 style="margin-top:16px">Versions in force before</h3>'
+                    '<table><thead><tr><th>Version</th><th>When</th><th>By</th>'
+                    f'<th>Note</th></tr></thead><tbody>{history_rows}</tbody></table>'
+                )
+            state = "changed on this host" if overridden else "code default"
+            if writable:
+                form = (
+                    f'<form method="post" action="/console/prompts/{_e(part.name)}">'
+                    f'<textarea name="text" rows="14" spellcheck="false" '
+                    f'style="width:100%;font-family:ui-monospace,Menlo,monospace;'
+                    f'font-size:12px;background:var(--bg);color:var(--ink);'
+                    f'border:1px solid var(--line);border-radius:8px;padding:10px">'
+                    f"{_e(book.text(part.name))}</textarea>"
+                    '<div class="filters" style="margin-top:8px">'
+                    '<input name="note" placeholder="why this change" '
+                    'style="flex:1;min-width:220px;padding:6px 9px;border:1px solid var(--line);'
+                    'border-radius:8px;background:var(--bg);color:var(--ink)">'
+                    '<button name="action" value="save" '
+                    'style="padding:7px 12px;border:0;border-radius:8px;'
+                    'background:var(--accent);color:#fff;font-weight:600">Save</button>'
+                    '<button name="action" value="reset" '
+                    'style="padding:7px 12px;border:1px solid var(--line);'
+                    'border-radius:8px;background:transparent;color:var(--mute)">'
+                    "Back to the code default</button></div></form>"
+                )
+            else:
+                form = f"<pre>{_e(book.text(part.name))}</pre>"
+            panels.append(
+                f'<div class="panel"><h3>{_e(part.title)}</h3>'
+                f'<p class="muted">{_e(part.stage)} · <span class="mono">{_e(part.name)}</span> · '
+                f'<span class="mono">{_e(current)}</span> · {_e(state)}</p>'
+                f"{form}{history_block}</div>"
+            )
+
+        note = (
+            '<p class="lede">A prompt is fleet-wide: one text for every tenant, picked up '
+            "by the next generation. A save appends a version, and the version an artifact "
+            "was written under is stamped on it.</p>"
+        )
+        if not writable:
+            note += (
+                '<div class="panel"><p class="err">This token can read the prompts but not '
+                "change them: saving needs the <span class=\"mono\">write</span> scope.</p></div>"
+            )
+        body = f"<h1>Prompts</h1>{note}{flash}{''.join(panels)}"
+        return _page(title="Prompts", body=body, active="prompts", caller=caller)
+
+    @router.post("/prompts/{name}")
+    async def save_prompt(name: str, request: Request) -> Any:
+        caller = _caller_of(request)
+        if caller is None:
+            return RedirectResponse("/console/login", status_code=303)
+        if not caller.allows("write"):
+            return HTMLResponse(
+                f'<!doctype html><meta charset="utf-8"><style>{CSS}</style>'
+                '<main><h1>Not allowed</h1><p class="lede">Saving a prompt needs the '
+                "write scope. Ask for a token that has it.</p></main>",
+                status_code=403,
+            )
+        from .prompts import BY_NAME, DEFAULTS
+
+        if name not in BY_NAME:
+            return HTMLResponse(
+                f'<!doctype html><meta charset="utf-8"><style>{CSS}</style>'
+                f'<main><h1>No such part</h1><p class="lede">{_e(name)} is not a prompt '
+                'part this service knows.</p><p><a href="/console/prompts">Back</a></p></main>',
+                status_code=404,
+            )
+        settings: Settings = request.app.state.settings
+        store = request.app.state.store
+        form = await request.form()
+        action = str(form.get("action") or "save")
+        note = str(form.get("note") or "").strip()
+        book = Prompts(settings.prompt_dir)
+
+        if action == "reset":
+            book.reset(name)
+            text = DEFAULTS[name]
+            from .prompts import version_of
+
+            version = version_of(text)
+            store.record_prompt(
+                name, version, text,
+                actor=caller.identity,
+                note=note or "back to the code default",
+            )
+        else:
+            text = str(form.get("text") or "")
+            try:
+                version = book.save(name, text, actor=caller.identity, note=note)
+            except ValueError as exc:
+                return HTMLResponse(
+                    f'<!doctype html><meta charset="utf-8"><style>{CSS}</style>'
+                    f'<main><h1>Not saved</h1><p class="err">{_e(exc)}</p>'
+                    '<p><a href="/console/prompts">Back</a></p></main>',
+                    status_code=400,
+                )
+            store.record_prompt(name, version, text, actor=caller.identity, note=note)
+        return RedirectResponse(f"/console/prompts?saved={version}", status_code=303)
 
     return router
