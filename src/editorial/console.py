@@ -68,6 +68,9 @@ td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:hover td{background:var(--panel)}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 td.clip{max-width:620px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A phone is a real place to read this: a wide table scrolls inside itself
+   instead of pushing the page sideways. */
+@media (max-width:760px){table{display:block;overflow-x:auto;white-space:nowrap}td.clip{max-width:none;white-space:normal;min-width:180px}main{padding:14px}}
 code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .chip{display:inline-block;padding:1px 7px;border-radius:999px;border:1px solid var(--line);font-size:11.5px;white-space:nowrap}
 .chip.s-good{color:var(--good);border-color:var(--good)}
