@@ -17,17 +17,21 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 import httpx
 
 from . import deliverables
+from . import guides
 from . import social as social_artifacts
 from . import state
+from . import translations
 from .adapters import AdapterError, Registry
 from .config import Settings
 from .models import (
     Artifact,
+    Coverage,
     Post,
     PostState,
     Source,
@@ -39,7 +43,9 @@ from .models import (
 from .providers import candidates as candidate_feed
 from .providers import images as image_provider
 from .providers import research as research_provider
+from .providers import translate as translate_provider
 from .providers import verify as verifier
+from .providers.evidence import EvidenceClient, EvidenceError, sources_from_manifest
 from .providers.plan import decide
 from .providers.research import DeepSeekDiscovery
 from .providers.voice import Voice, derive_voice, load_voice
@@ -92,6 +98,25 @@ class Timeout(RuntimeError):
     pass
 
 
+def _expired(value: str) -> bool:
+    """Whether a manifest's own expiry has passed at the moment it is read.
+
+    Not a refusal: a re-run of an assignment pinned last week is a legitimate
+    operation and the digest is still exact. It is recorded, because evidence
+    that is past its horizon should be visible in the result rather than
+    discovered later.
+    """
+    if not value:
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed <= utcnow()
+
+
 class Orchestrator:
     def __init__(
         self,
@@ -102,6 +127,8 @@ class Orchestrator:
         adapters: Registry,
         candidate_source: candidate_feed.CandidateSource | None = None,
         discovery: DeepSeekDiscovery | None = None,
+        evidence: EvidenceClient | None = None,
+        translator: translate_provider.Translator | None = None,
         on_event: Callable[[str, str, dict[str, Any]], None] | None = None,
     ):
         self.store = store
@@ -110,6 +137,19 @@ class Orchestrator:
         self.adapters = adapters
         self.candidate_source = candidate_source or candidate_feed.NoCandidates()
         self.discovery = discovery
+        # A localisation reads the parent artifact, never the research, so it is
+        # a separate provider rather than a second author. Fake settings get the
+        # deterministic one, exactly as the writer does.
+        self.translator = (
+            translator
+            if translator is not None
+            else translate_provider.build_translator(settings)
+        )
+        # The provider client is built from settings, and only refuses when a
+        # brief actually names a manifest. A host with no provider configured is
+        # not a degraded mode: it fails that post with `evidence_not_configured`
+        # rather than drafting from nothing.
+        self.evidence = evidence if evidence is not None else EvidenceClient.from_settings(settings)
         self.on_event = on_event
 
     # -- helpers ---------------------------------------------------------
@@ -154,7 +194,14 @@ class Orchestrator:
             raise Hold("mode=pick found no candidates for this tenant")
         chosen = candidates[0]
         self._event(post, "candidate.chosen", id=chosen.id, question=chosen.question)
-        if chosen.evidence.source_urls and not post.brief.evidence.source_urls:
+        if (
+            chosen.evidence.source_urls
+            and not post.brief.evidence.source_urls
+            # A brief that pins a manifest already names its evidence. Copying a
+            # candidate's URLs into it would break the one-of-two rule the brief
+            # is validated against, and a resumed post would then fail to load.
+            and not post.brief.evidence.manifest_hash
+        ):
             post.brief.evidence.source_urls = list(chosen.evidence.source_urls)
         return Topic(
             question=chosen.question,
@@ -190,6 +237,57 @@ class Orchestrator:
             candidate = f"{base}-{suffix}"
             suffix += 1
         return candidate
+
+    def _manifest_sources(self, post: Post) -> list[Source]:
+        """The evidence a pinned manifest supplies, and nothing else.
+
+        The brief named a digest; the provider answers the document it stored at
+        that digest, and its passages become the sources. A passage the manifest
+        does not quote adds no source — the piece is drafted from what was
+        actually read, which is the same floor the URL and bundle paths have.
+        """
+        manifest_hash = post.brief.evidence.manifest_hash
+        document = self.evidence.read(tenant=post.tenant, manifest_hash=manifest_hash)
+        sources, summary = sources_from_manifest(document)
+        pins = document.get("pins") or {}
+        gaps = [
+            {"field": str(row.get("field") or ""), "why": str(row.get("why") or "")}
+            for row in (document.get("gaps") or [])
+            if isinstance(row, dict)
+        ]
+        expires_at = str(document.get("expiresAt") or "")
+        expired = _expired(expires_at)
+        self._event(
+            post,
+            "evidence.manifest",
+            hash=document.get("hash") or manifest_hash,
+            manifest_id=document.get("id") or "",
+            pins=pins,
+            gaps=gaps,
+            passages=summary["passages"],
+            sources=summary["sources"],
+            internal_withheld=summary["internal_withheld"],
+            expired=expired,
+        )
+        if not sources:
+            named = ", ".join(sorted({row["field"] for row in gaps if row["field"]}))
+            raise Hold(
+                f"the pinned manifest {manifest_hash} names no readable passage"
+                + (f"; it reports: {named}" if named else "")
+            )
+        post.evidence_source = {
+            "kind": "manifest",
+            "hash": document.get("hash") or manifest_hash,
+            "id": document.get("id") or "",
+            "purpose": document.get("purpose") or "",
+            "pins": pins,
+            "gaps": gaps,
+            "created_at": document.get("createdAt") or "",
+            "expires_at": expires_at,
+            "expired": expired,
+            **summary,
+        }
+        return sources
 
     # -- persisted stage results -----------------------------------------
     def _stored_sources(self, post: Post) -> list[Source]:
@@ -240,6 +338,11 @@ class Orchestrator:
                 return self.publish(post.id)
             if post.brief.format == "social":
                 return self._run_social(post)
+            # A localisation is derived from its parent artifact: no research, no
+            # second author, no new sources. It runs before planning because
+            # there is nothing to plan and nothing to look up.
+            if post.brief.kind == "translation":
+                return self._run_translation(post)
 
             if post.state == PostState.QUEUED:
                 self._move(post, PostState.PLANNING)
@@ -262,9 +365,16 @@ class Orchestrator:
             if not sources:
                 if post.state == PostState.PLANNING:
                     self._move(post, PostState.RESEARCHING)
-                sources, errors = research_provider.gather(
-                    post.brief, discovery=self.discovery
-                )
+                if post.brief.evidence.manifest_hash:
+                    # The caller pinned the evidence instead of fetching it. A
+                    # failure here is operational, not an editorial outcome: the
+                    # post must not continue with an empty evidence set.
+                    sources = self._manifest_sources(post)
+                    errors: list[str] = []
+                else:
+                    sources, errors = research_provider.gather(
+                        post.brief, discovery=self.discovery
+                    )
                 self._event(
                     post,
                     "research.done",
@@ -292,6 +402,7 @@ class Orchestrator:
                         fetched_at=s.fetched_at,
                         sha256=s.sha256,
                         passages=list(s.passages),
+                        passage_ids=list(s.passage_ids),
                     )
                     for s in sources
                 ]
@@ -331,6 +442,11 @@ class Orchestrator:
                     # A stored draft can be reached from planning only by way of
                     # drafting; there is no planning → verifying edge.
                     self._move(post, PostState.DRAFTING)
+                if post.brief.artifact_kind == "guide":
+                    # Resolved on every pass, not only on the draft that first
+                    # wrote it: a stored draft with a reference the manifest does
+                    # not carry must not become publishable by being resumed.
+                    artifact = self._prepare_guide(post, artifact, sources)
                 self._ensure(post, PostState.VERIFYING)
                 if not artifact.content_hash:
                     # A draft restored from the store carries no source text (an
@@ -415,31 +531,7 @@ class Orchestrator:
                 )
 
             self._ensure(post, PostState.VERIFYING)
-            self._record_evidence(post)
-            if post.brief.policy.publish:
-                if post.brief.policy.approval == "owner":
-                    post.outcome = self._outcome(post)
-                    post.delivery = {"state": "pending", "reason": "awaiting owner approval"}
-                    self.store.update_post(post)
-                    self._move(post, PostState.AWAITING_APPROVAL)
-                    self._event(post, "approval.requested", policy="owner")
-                else:
-                    # The brief asked the pipeline to publish. That is a grant the
-                    # creating caller had to hold; a resumed job must not acquire
-                    # a permission the request never had.
-                    if post.authority and not post.authority.get("publish"):
-                        raise state.TransitionError(
-                            "this post was created without permission to publish"
-                        )
-                    post.outcome = self._outcome(post)
-                    self.store.update_post(post)
-                    return self.publish(post.id)
-            else:
-                post.outcome = self._outcome(post)
-                post.delivery = {"state": "not_requested"}
-                self.store.update_post(post)
-                self._move(post, PostState.READY)
-            return self.store.get_post(post.id) or post
+            return self._settle(post)
 
         except Refused as exc:
             return self._hold(post, str(exc), refusal=exc.verdict, stage=exc.stage)
@@ -447,7 +539,18 @@ class Orchestrator:
             return self._hold(post, str(exc))
         except WriterHold as exc:
             return self._hold(post, str(exc))
-        except (Timeout, WriterError, AdapterError, research_provider.ResearchError) as exc:
+        except (
+            Timeout,
+            WriterError,
+            AdapterError,
+            research_provider.ResearchError,
+            translations.TranslationError,
+        ) as exc:
+            return self._fail(post, str(exc))
+        except EvidenceError as exc:
+            # A pinned manifest that could not be read is an outage, not an
+            # empty evidence set. The code travels with the failure so the lane
+            # can tell a timeout from a wiring problem without reading prose.
             return self._fail(post, str(exc))
         except Exception as exc:  # noqa: BLE001 - one bad post must not stop the worker
             return self._fail(post, f"{type(exc).__name__}: {exc}")
@@ -507,6 +610,221 @@ class Orchestrator:
         self.store.update_post(post)
         self._move(post, PostState.READY)
         return self.store.get_post(post.id) or post
+
+    # -- the guide deliverable -------------------------------------------
+    def _prepare_guide(
+        self, post: Post, artifact: Artifact, sources: list[Source]
+    ) -> Artifact:
+        """Resolve the guide's paragraph references, or hold the post.
+
+        A guide names the passage behind each paragraph. That reference is only a
+        reference if this run was given the passage: one that names something the
+        manifest does not carry is not dropped and is not support, it is a guide
+        that cannot ship. The destination's own floor (four sections, two
+        paragraphs each) is checked here too, because a guide that cannot be
+        written into the item is not a delivered guide.
+        """
+        pinned = bool(post.brief.evidence.manifest_hash)
+        sections = guides.guide_sections(artifact.document) or guides.sections_from_body(
+            artifact.body_markdown
+        )
+        try:
+            sections, report = guides.resolve(sections, sources, pinned=pinned)
+            problems = guides.shape_problems(sections)
+            if problems:
+                raise guides.GuideError("; ".join(problems))
+        except guides.GuideError as exc:
+            artifact.editorial["guide"] = {
+                "status": "refused",
+                "namespace": "manifest_passage" if pinned else "source",
+                "reason": str(exc)[:600],
+            }
+            # The draft is kept, and kept as held: it is the only thing a person
+            # can read to see which reference was refused. It is not a draft that
+            # can be resumed into a publish.
+            artifact.status = "held"
+            artifact.post_id = post.id
+            artifact.evidence = self._artifact_evidence(artifact)
+            self.store.put_artifact(artifact)
+            post.artifacts[artifact.locale] = artifact
+            raise Hold(f"{artifact.locale} guide: {exc}") from exc
+        artifact.document = {"sections": sections}
+        # One representation: the body a reader-facing connector renders and the
+        # typed document a CMS stores are built from the same sections.
+        artifact.body_markdown = guides.body_from_sections(sections)
+        artifact.editorial["guide"] = {"status": "resolved", **report}
+        self._event(
+            post,
+            "guide.references",
+            locale=artifact.locale,
+            namespace=report["namespace"],
+            sections=report["sections"],
+            paragraphs=report["paragraphs"],
+            references=len(report["references"]),
+            unreferenced=report["unreferenced_paragraphs"],
+        )
+        return artifact
+
+    def _settle(self, post: Post) -> Post:
+        """Finish a generated post: record the evidence, then obey the policy.
+
+        Shared by the generation pipeline and the localisation pass so the two
+        cannot disagree about what "ready", approval and publishing mean.
+        """
+        self._record_evidence(post)
+        if post.brief.policy.publish:
+            if post.brief.policy.approval == "owner":
+                post.outcome = self._outcome(post)
+                post.delivery = {"state": "pending", "reason": "awaiting owner approval"}
+                self.store.update_post(post)
+                self._move(post, PostState.AWAITING_APPROVAL)
+                self._event(post, "approval.requested", policy="owner")
+            else:
+                # The brief asked the pipeline to publish. That is a grant the
+                # creating caller had to hold; a resumed job must not acquire
+                # a permission the request never had.
+                if post.authority and not post.authority.get("publish"):
+                    raise state.TransitionError(
+                        "this post was created without permission to publish"
+                    )
+                post.outcome = self._outcome(post)
+                self.store.update_post(post)
+                return self.publish(post.id)
+        else:
+            post.outcome = self._outcome(post)
+            post.delivery = {"state": "not_requested"}
+            self.store.update_post(post)
+            self._move(post, PostState.READY)
+        return self.store.get_post(post.id) or post
+
+    def _run_translation(self, post: Post) -> Post:
+        """Derive one locale from the artifact the brief names, and prove parity.
+
+        Nothing is researched and nothing is written from evidence: the parent
+        artifact is the input. The parent is found by its content hash in this
+        tenant's store, its sources are copied rather than re-read, and its
+        references are carried onto the Spanish document instead of being taken
+        from the translator. What the translator supplies is text.
+        """
+        locale = post.brief.locales[0]
+        parent = self.store.artifact_by_hash(post.tenant, post.brief.parent_artifact_hash)
+        if parent is None:
+            raise Hold(
+                f"no artifact with content hash {post.brief.parent_artifact_hash!r} "
+                f"is stored for tenant {post.tenant!r}, so there is nothing to localise"
+            )
+        if post.state == PostState.QUEUED:
+            self._move(post, PostState.PLANNING)
+        self._event(
+            post,
+            "translation.parent",
+            parent_artifact=parent.id,
+            parent_locale=parent.locale,
+            content_hash=parent.content_hash,
+        )
+        if post.state in {PostState.PLANNING, PostState.RESEARCHING}:
+            self._move(post, PostState.DRAFTING)
+        self._ensure(post, PostState.VERIFYING)
+
+        # The stored text a claim is checked against is the parent's, so it is
+        # put back here: rehydrating the parent is not reading anything new.
+        parent = self.store.rehydrate(parent)
+        answer = self.translator.translate(parent=parent, brief=post.brief, locale=locale)
+        artifact = translations.build(
+            parent=parent, answer=answer, brief=post.brief, locale=locale
+        )
+        artifact.post_id = post.id
+        artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
+        artifact.editorial.update(
+            {
+                "question": post.brief.topic.question,
+                "angle": post.brief.topic.angle,
+                "started_at": utcnow().isoformat(),
+            }
+        )
+        parity = artifact.editorial.get("parity") or {}
+        verifier.verify(artifact, context=post.brief.evidence.context)
+        # A localisation is the same page in another locale, so the slug is the
+        # parent's. `-2` would be a second URL for a page that already has one.
+        artifact.slug = artifact.slug or parent.slug
+        artifact.content_hash = artifact.fingerprint()
+        gaps = verifier.gaps(artifact)
+        artifact.evidence = self._artifact_evidence(artifact)
+        artifact.coverage = Coverage(
+            disposition="update_existing",
+            existing_post_id=parent.post_id,
+            similarity=1.0,
+            rationale="a localisation is the same page in another locale",
+        )
+        artifact.editorial["finished_at"] = utcnow().isoformat()
+        artifact.meta_title = artifact.meta_title or artifact.title
+        artifact.meta_description = artifact.meta_description or artifact.excerpt
+        artifact.status = (
+            "verified"
+            if not gaps and parity.get("status") == "verified"
+            else "incomplete"
+        )
+        artifact.document = deliverables.document_for(artifact)
+        self.store.put_artifact(artifact)
+        post.artifacts[locale] = artifact
+        self._event(
+            post,
+            "artifact.verified",
+            locale=locale,
+            revision=artifact.revision,
+            content_hash=artifact.content_hash,
+            claims=len(artifact.claims),
+            unassessed=len(gaps),
+            words=artifact.word_count(),
+            role=artifact.role,
+            parent_hash=artifact.parent_hash,
+            parity=parity.get("status", ""),
+            parity_missing=(parity.get("missing") or {}),
+        )
+        if parity.get("status") != "verified":
+            missing = parity.get("missing") or {}
+            reasons = []
+            if missing.get("figures"):
+                reasons.append(
+                    "figures the English edition states and the localisation does not: "
+                    + ", ".join(
+                        f"{row['value']:g}{'%' if row.get('percent') else ''}"
+                        for row in missing["figures"][:6]
+                    )
+                )
+            if missing.get("claims"):
+                reasons.append(
+                    f"{len(missing['claims'])} English claim(s) with no counterpart"
+                )
+            if missing.get("sections") or missing.get("paragraphs"):
+                reasons.append(
+                    f"{missing.get('sections', 0)} section(s) and "
+                    f"{missing.get('paragraphs', 0)} paragraph(s) were dropped"
+                )
+            if (
+                missing.get("extra_sections")
+                or missing.get("extra_paragraphs")
+                or missing.get("extra_claims")
+            ):
+                reasons.append(
+                    "the localisation carries material the English edition does not: "
+                    f"{missing.get('extra_sections', 0)} section(s), "
+                    f"{missing.get('extra_paragraphs', 0)} paragraph(s), "
+                    f"{missing.get('extra_claims', 0)} claim(s)"
+                )
+            artifact.status = "held"
+            artifact.editorial["hold"] = {
+                "reason": "parity incomplete",
+                "issues": reasons,
+            }
+            self.store.put_artifact(artifact)
+            post.artifacts[locale] = artifact
+            self._record_evidence(post)
+            raise Hold(
+                f"{locale} localisation is not in parity with {parent.content_hash}: "
+                + ("; ".join(reasons) or "the parity check did not pass")
+            )
+        return self._settle(post)
 
     def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice) -> Artifact:
         rounds = max(0, post.brief.policy.fact_check_rounds)
@@ -591,11 +909,38 @@ class Orchestrator:
             status = "supported"
         else:
             status = "none"
-        return {
+        evidence: dict[str, Any] = {
             "status": status,
             **counts,
             "needs_input": gaps[:20],
         }
+        # A guide's references and a localisation's parity are evidence checks
+        # with their own record. They travel with the counts rather than instead
+        # of them: neither replaces the claim check, and neither is a promise.
+        if artifact.editorial.get("guide"):
+            evidence["guide"] = dict(artifact.editorial["guide"])
+        parity = artifact.editorial.get("parity")
+        if parity:
+            evidence["parity"] = dict(parity)
+            for row in (parity.get("missing") or {}).get("figures") or []:
+                evidence["needs_input"].append(
+                    {
+                        "locale": artifact.locale,
+                        "assertion": f"{row['value']:g}{'%' if row.get('percent') else ''}",
+                        "why": "the English artifact states this figure; the localisation does not",
+                        "check": "parity",
+                    }
+                )
+            for index in (parity.get("missing") or {}).get("claims") or []:
+                evidence["needs_input"].append(
+                    {
+                        "locale": artifact.locale,
+                        "assertion": f"claim {index}",
+                        "why": "the English artifact carries this claim; the localisation does not",
+                        "check": "parity",
+                    }
+                )
+        return evidence
 
     def _record_evidence(self, post: Post) -> None:
         """What the checks established, kept apart from what the destination did.
