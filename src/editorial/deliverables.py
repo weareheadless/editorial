@@ -15,6 +15,7 @@ writes, because a list of locale codes is not a statement about parentage.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,89 @@ KINDS = (
 
 class DeliverableError(ValueError):
     """The document is not the shape its kind promises."""
+
+
+@dataclass(frozen=True)
+class Mode:
+    """One deliverable kind, and the only things that differ about writing it.
+
+    A kind is a mode: it picks one instruction block and one output shape. The
+    pipeline around it — research, sources, claims, holds, hashing — is shared,
+    so a mode that needs its own fact check or its own evidence rules is the
+    wrong place for that idea. What genuinely differs is here: whether there is
+    a body to plan pictures into, whether a word floor makes sense, whether an
+    SEO pair is asked for, and which block the writer is given.
+    """
+
+    kind: str
+    prompt: str
+    # An article and a guide are pages: prose with headings, pictures and a
+    # length a caller can ask for. A caption is not.
+    writes_body: bool
+    plans_images: bool
+    word_floor: bool
+    seo_pair: bool
+    # A page has a URL: a slug, a title and a description a search result can
+    # show. A caption and a newsletter edition are delivered into someone
+    # else's page, so they do not pretend to be one.
+    renders_as_page: bool = False
+
+
+MODES: dict[str, Mode] = {
+    "article": Mode(
+        kind="article",
+        prompt="writer.article",
+        writes_body=True,
+        plans_images=True,
+        word_floor=True,
+        seo_pair=True,
+        renders_as_page=True,
+    ),
+    "guide": Mode(
+        kind="guide",
+        prompt="writer.guide",
+        writes_body=True,
+        plans_images=True,
+        word_floor=True,
+        seo_pair=True,
+        renders_as_page=True,
+    ),
+    "social_copy": Mode(
+        kind="social_copy",
+        prompt="writer.social",
+        writes_body=False,
+        plans_images=False,
+        word_floor=False,
+        seo_pair=False,
+    ),
+    "newsletter_edition": Mode(
+        kind="newsletter_edition",
+        prompt="writer.newsletter",
+        writes_body=False,
+        plans_images=False,
+        word_floor=False,
+        seo_pair=False,
+    ),
+    "site_copy": Mode(
+        kind="site_copy",
+        prompt="writer.page",
+        writes_body=False,
+        plans_images=False,
+        word_floor=False,
+        # The frozen site_copy contract carries title and excerpt, not a search
+        # pair. Adding one is a contract change, not a prompt.
+        seo_pair=False,
+        renders_as_page=True,
+    ),
+}
+
+
+def mode(kind: str) -> Mode:
+    """The mode for a deliverable kind. An unknown kind is a contract error."""
+    try:
+        return MODES[kind]
+    except KeyError as exc:
+        raise DeliverableError(f"unknown deliverable: {kind!r}") from exc
 
 
 def load_schemas() -> dict[str, dict[str, Any]]:

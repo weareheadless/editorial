@@ -9,6 +9,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from ..deliverables import MODES, Mode, mode as deliverable_mode
 from ..models import Artifact, Brief, Claim, Source, slugify
 from ..prompts import Prompts
 from . import llm
@@ -211,6 +212,67 @@ def _write_prompt(
     return "\n\n".join(parts)
 
 
+def _passage_catalogue(sources: list[Source]) -> str:
+    """The reporting as the model reads it: a source, and the passages in it.
+
+    The passage id is what a mode cites back (a guide paragraph, a newsletter
+    item, a fact on a social cover). A source that kept no passage is offered as
+    one, so a mode can still cite the document by its id.
+    """
+    catalogue = []
+    for source in sources:
+        if not source.text:
+            continue
+        blocks = []
+        for position, passage in enumerate(source.passages or [source.text[:6000]]):
+            passage_id = (
+                source.passage_ids[position]
+                if position < len(source.passage_ids or [])
+                else ""
+            )
+            opened = (
+                f"<passage id=\"{passage_id}\">" if passage_id else "<passage>"
+            )
+            blocks.append(f"{opened}{passage}</passage>")
+        catalogue.append(
+            f"<source id=\"{source.id}\" url=\"{source.url}\" "
+            f"title=\"{source.title}\" published=\"{source.published_at}\">\n"
+            + "\n".join(blocks)
+            + "\n</source>"
+        )
+    return "\n\n".join(catalogue)
+
+
+def _copy_prompt(
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    previous: Artifact | None = None,
+    issues: list[str] | None = None,
+    instructions: str,
+) -> str:
+    """The prompt for a mode that is not a page: a caption, an edition, fields.
+
+    It is the article's assignment and the same reporting; what changes is the
+    instruction block the caller passes, which asks for that mode's JSON. A
+    correction round gets the previous document back, because a rewrite of a
+    one-hundred-word caption cannot work from the fact check alone.
+    """
+    parts = _assignment(brief)
+    if previous is not None and issues:
+        parts.append(
+            "The fact check rejected these, so fix or remove them:\n- "
+            + "\n- ".join(issues[:20])
+        )
+    if previous is not None:
+        where = previous.document or previous.body_markdown or previous.excerpt
+        parts.append(f"Your previous draft:\n{json.dumps(where, ensure_ascii=False)[:14000]}")
+    parts.append("The reporting, passage by passage:\n\n" + _passage_catalogue(sources))
+    parts.append(instructions)
+    return "\n\n".join(parts)
+
+
 def _guide_prompt(
     *,
     brief: Brief,
@@ -238,28 +300,7 @@ def _guide_prompt(
         where = (previous.document or {}).get("sections") or previous.body_markdown
         parts.append(f"Your previous draft:\n{json.dumps(where, ensure_ascii=False)[:14000]}")
 
-    catalogue = []
-    for source in sources:
-        if not source.text:
-            continue
-        blocks = []
-        for position, passage in enumerate(source.passages or [source.text[:6000]]):
-            passage_id = (
-                source.passage_ids[position]
-                if position < len(source.passage_ids or [])
-                else ""
-            )
-            opened = (
-                f"<passage id=\"{passage_id}\">" if passage_id else "<passage>"
-            )
-            blocks.append(f"{opened}{passage}</passage>")
-        catalogue.append(
-            f"<source id=\"{source.id}\" url=\"{source.url}\" "
-            f"title=\"{source.title}\" published=\"{source.published_at}\">\n"
-            + "\n".join(blocks)
-            + "\n</source>"
-        )
-    parts.append("The reporting, passage by passage:\n\n" + "\n\n".join(catalogue))
+    parts.append("The reporting, passage by passage:\n\n" + _passage_catalogue(sources))
     parts.append(
         instructions
         if instructions is not None
@@ -526,6 +567,34 @@ def strip_internal_ids(body: str) -> str:
     return cleaned
 
 
+def _attributed_from_payload(data: dict[str, Any]) -> list[Claim]:
+    """The claims a copy mode attributed, and no refusal when it made none.
+
+    An article that attributes none has not done its job: it was given sources
+    and told to name the document behind every fact. A newsletter item already
+    names its sources in its own field, and a button label may assert nothing at
+    all, so zero claims is a fact about the copy, not a writer defect. What is
+    never allowed is a figure with no source, and that is caught by the same
+    check an article's figures go through.
+    """
+    claims: list[Claim] = []
+    for row in data.get("claims") or []:
+        if not isinstance(row, dict):
+            continue
+        text_value = str(row.get("text") or "").strip()[:500]
+        source_id = str(row.get("source_id") or "").strip()
+        if not text_value:
+            continue
+        claims.append(
+            Claim(
+                text=text_value,
+                quote=str(row.get("quote") or "").strip()[:1200],
+                source_id=source_id,
+            )
+        )
+    return claims
+
+
 def _claims_from_payload(data: dict[str, Any]) -> list[Claim]:
     """The facts the draft attributes, and a refusal when it attributes none."""
     claims: list[Claim] = []
@@ -555,6 +624,107 @@ def _claims_from_payload(data: dict[str, Any]) -> list[Claim]:
             "the draft attributed none of its facts to a source, so it has no evidence"
         )
     return claims
+
+
+def _edition_from_payload(
+    data: dict[str, Any],
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    model: str,
+) -> Artifact:
+    """A newsletter edition: an introduction and the items it selects.
+
+    An item is not a paragraph of an article that was cut in half; it says what
+    one piece of reporting establishes, and names the source it rests on. The
+    caller attaches the link, so the writer is asked for the source and the URL
+    is taken from it — an item whose source was not supplied is refused rather
+    than published as a dead end.
+    """
+    title = str(data.get("title") or "").strip()[:160]
+    intro = str(data.get("intro") or "").strip()
+    if len(title) < 8:
+        raise WriterError("newsletter has no usable title")
+    if len(intro) < 40:
+        raise WriterError("newsletter has no usable introduction")
+    by_id = {source.id: source for source in sources}
+    items: list[dict[str, Any]] = []
+    claims: list[Claim] = []
+    for row in data.get("items") or []:
+        if not isinstance(row, dict):
+            continue
+        summary = str(row.get("summary") or "").strip()
+        references = [str(item) for item in row.get("source_ids") or [] if str(item).strip()]
+        if len(summary) < 30:
+            continue
+        known = [reference for reference in references if reference in by_id]
+        if not known:
+            raise WriterError(
+                f"an item rests on no supplied source: {summary[:80]!r}"
+            )
+        source = by_id[known[0]]
+        items.append(
+            {
+                "title": str(row.get("title") or source.title or summary[:80]).strip()[:200],
+                "url": source.url,
+                "summary": summary[:1200],
+                "source_ids": known,
+            }
+        )
+        claims.append(Claim(text=summary[:300], source_id=source.id))
+    if not items:
+        raise WriterError("the newsletter selected no items")
+    return Artifact(
+        locale=locale,
+        title=title,
+        dek=intro[:300],
+        excerpt=trim_excerpt(intro),
+        primary_keyword=brief.topic.primary_keyword,
+        sources=sources,
+        claims=claims,
+        document={"intro": intro[:4000], "items": items},
+        editorial={"model": model, "writer": "llm"},
+    )
+
+
+def _page_from_payload(
+    data: dict[str, Any],
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    model: str,
+) -> Artifact:
+    """Site copy: named slots, filled from the reporting and nothing else.
+
+    The caller owns the layout and the slot names. A slot the writer would have
+    to invent to fill is left out, and a slot with no value is not "empty
+    prose": it is a request the reporting could not answer.
+    """
+    title = str(data.get("title") or "").strip()[:160]
+    if len(title) < 4:
+        raise WriterError("site copy has no usable title")
+    fields: list[dict[str, Any]] = []
+    for row in data.get("fields") or []:
+        if not isinstance(row, dict):
+            continue
+        slot = str(row.get("slot") or "").strip()[:120]
+        value = str(row.get("value") or "").strip()
+        if slot and value:
+            fields.append({"slot": slot, "value": value[:4000]})
+    if not fields:
+        raise WriterError("site copy filled no fields")
+    return Artifact(
+        locale=locale,
+        title=title,
+        excerpt=trim_excerpt(str(data.get("excerpt") or "").strip()),
+        primary_keyword=brief.topic.primary_keyword,
+        sources=sources,
+        claims=_attributed_from_payload(data),
+        document={"fields": fields},
+        editorial={"model": model, "writer": "llm"},
+    )
 
 
 def _artifact_from_payload(
@@ -825,31 +995,59 @@ class OpenAIWriter:
         """
         if not sources:
             raise WriterHold("there are no readable sources to write from")
-        guide = brief.artifact_kind == "guide"
-        part = "writer.guide" if guide else "writer.article"
-        data = self._call(
-            _system_prompt(voice, locale),
-            (
-                _guide_prompt(
-                    brief=brief,
-                    locale=locale,
-                    previous=previous,
-                    issues=issues or [],
-                    sources=sources,
-                    instructions=self.prompts.render(part, locale=locale),
-                )
-                if guide
-                else _write_prompt(
-                    brief=brief,
-                    locale=locale,
-                    previous=previous,
-                    issues=issues or [],
-                    sources=sources,
-                    instructions=self.prompts.render(part, locale=locale),
-                )
-            ),
-        )
-        build = _guide_from_payload if guide else _artifact_from_payload
+        # The deliverable kind is the mode. It chooses exactly two things here:
+        # the instruction block, and the shape the answer is parsed into. The
+        # assignment, the reporting and the fact check are the same for all of
+        # them, which is what makes a second mode a block and a parser, not a
+        # second pipeline.
+        kind = brief.artifact_kind
+        shape = deliverable_mode(kind)
+        if kind == "social_copy":
+            # Social copy arrives from its caller already grounded, and its own
+            # gate (cover facts, caption limits, representation) is not this
+            # writer. A mode with no writer must say so rather than quietly
+            # borrow the article instruction.
+            raise WriterError(
+                "social_copy is verified, not written: send copy_by_locale or "
+                "request it through the social lane"
+            )
+        part = shape.prompt
+        instructions = self.prompts.render(part, locale=locale)
+        if kind == "guide":
+            prompt = _guide_prompt(
+                brief=brief,
+                locale=locale,
+                previous=previous,
+                issues=issues or [],
+                sources=sources,
+                instructions=instructions,
+            )
+        elif kind == "article":
+            prompt = _write_prompt(
+                brief=brief,
+                locale=locale,
+                previous=previous,
+                issues=issues or [],
+                sources=sources,
+                instructions=instructions,
+            )
+        else:
+            prompt = _copy_prompt(
+                brief=brief,
+                locale=locale,
+                previous=previous,
+                issues=issues or [],
+                sources=sources,
+                instructions=instructions,
+            )
+        data = self._call(_system_prompt(voice, locale), prompt)
+        builders = {
+            "article": _artifact_from_payload,
+            "guide": _guide_from_payload,
+            "newsletter_edition": _edition_from_payload,
+            "site_copy": _page_from_payload,
+        }
+        build = builders[kind]
         artifact = build(
             data,
             brief=brief,
@@ -884,9 +1082,16 @@ class FakeWriter:
         title = topic.rstrip("?").strip().capitalize()[:120]
         if len(title) < 8:
             title = f"An update on {title or 'the week'}"
-        if brief.artifact_kind == "guide":
+        kind = brief.artifact_kind
+        if kind == "guide":
             return self._guide(brief=brief, locale=locale, sources=sources,
                                title=title, previous=previous)
+        if kind == "newsletter_edition":
+            return self._edition(brief=brief, locale=locale, sources=sources,
+                                 title=title)
+        if kind == "site_copy":
+            return self._page(brief=brief, locale=locale, sources=sources,
+                              title=title)
         paragraphs = []
         claims = []
         for source in sources[:3]:
@@ -921,6 +1126,92 @@ class FakeWriter:
             tags=[brief.topic.cluster] if brief.topic.cluster else [],
             sources=sources,
             claims=claims,
+            editorial={"model": "fake", "writer": "fake"},
+        )
+
+    def _edition(
+        self,
+        *,
+        brief: Brief,
+        locale: str,
+        sources: list[Source],
+        title: str,
+    ) -> Artifact:
+        """A deterministic edition: one item per source, cited to it."""
+        items: list[dict[str, Any]] = []
+        claims: list[Claim] = []
+        for source in sources[:5]:
+            passage = (source.passages or [source.text[:600]])[0]
+            sentences = [
+                sentence.strip()
+                for sentence in re.split(r"(?<=[.!?])\s+", passage)
+                if len(sentence.strip()) > 40
+            ]
+            summary = sentences[0] if sentences else passage[:300]
+            items.append(
+                {
+                    "title": (source.title or "Reported")[:200],
+                    "url": source.url,
+                    "summary": summary[:600],
+                    "source_ids": [source.id],
+                }
+            )
+            claims.append(Claim(text=summary[:300], source_id=source.id))
+        if not items:
+            raise WriterError("no source carries an item")
+        intro = (
+            f"{brief.topic.angle or brief.topic.question} "
+            "This edition collects what the reporting establishes, one item at a time."
+        )
+        return Artifact(
+            locale=locale,
+            title=title,
+            dek=intro[:300],
+            excerpt=trim_excerpt(intro),
+            primary_keyword=brief.topic.primary_keyword,
+            sources=sources,
+            claims=claims,
+            document={"intro": intro[:4000], "items": items},
+            editorial={"model": "fake", "writer": "fake"},
+        )
+
+    def _page(
+        self,
+        *,
+        brief: Brief,
+        locale: str,
+        sources: list[Source],
+        title: str,
+    ) -> Artifact:
+        """Deterministic site copy: one field per source, and a heading."""
+        fields: list[dict[str, Any]] = []
+        claims: list[Claim] = []
+        for source in sources[:5]:
+            passage = (source.passages or [source.text[:600]])[0]
+            sentences = [
+                sentence.strip()
+                for sentence in re.split(r"(?<=[.!?])\s+", passage)
+                if len(sentence.strip()) > 40
+            ]
+            value = sentences[0] if sentences else passage[:300]
+            fields.append(
+                {
+                    "slot": f"section.{slugify(source.title or 'reported')[:40]}",
+                    "value": value[:600],
+                }
+            )
+            claims.append(Claim(text=value[:300], source_id=source.id))
+        if not fields:
+            raise WriterError("no source fills a field")
+        excerpt = trim_excerpt(brief.topic.angle or brief.topic.question)
+        return Artifact(
+            locale=locale,
+            title=title,
+            excerpt=excerpt,
+            primary_keyword=brief.topic.primary_keyword,
+            sources=sources,
+            claims=claims,
+            document={"fields": fields},
             editorial={"model": "fake", "writer": "fake"},
         )
 
