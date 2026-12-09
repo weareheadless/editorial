@@ -55,6 +55,9 @@ class Settings:
     artifact_dir: str = "var/artifacts"
     voice_dir: str = "voices"
     candidate_file: str = "var/candidates.json"
+    # Instruction blocks an operator may override. Fleet-wide: one text for every
+    # tenant. A file here replaces the code default; deleting it restores it.
+    prompt_dir: str = "var/prompts"
     writer: str = "fake"
     research: str = "auto"
     deepseek_api_key: str = ""
@@ -153,6 +156,7 @@ class Settings:
     def ensure_dirs(self) -> None:
         for path in (self.db_path, self.artifact_dir, self.candidate_file):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(self.prompt_dir).mkdir(parents=True, exist_ok=True)
 
     def token(self, value: str) -> Token | None:
         return self.tokens.get(value)

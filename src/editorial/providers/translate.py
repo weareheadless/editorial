@@ -20,6 +20,7 @@ from typing import Any, Protocol
 
 from ..guides import guide_sections
 from ..models import Artifact, Brief
+from ..prompts import Prompts
 from . import llm
 
 
@@ -48,8 +49,10 @@ class LLMTranslator:
         model: str = "",
         timeout: float = 120.0,
         providers: list[llm.Provider] | None = None,
+        prompts: Prompts | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.prompts = prompts or Prompts()
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
@@ -99,17 +102,12 @@ class LLMTranslator:
             ],
             "claims": [{"text": claim.text} for claim in parent.claims],
         }
-        system = (
-            f"You translate a published piece into {locale}. You are not writing it: "
-            "keep every fact, figure, date, name, unit, caveat and attribution "
-            "exactly as the original states them, and keep the sections in order. "
-            f"Return only the JSON object requested, written in {locale}."
-        )
+        # The two instruction blocks are named parts so a change is a version,
+        # not a release; the payload below is derived and never editable.
+        system = self.prompts.render("translator.system", locale=locale)
         user = (
-            f"Translate this into {locale}. Return JSON: {{title, dek, slug, excerpt, "
-            "sections: [{heading, paragraphs: [{text}]}], claims: [{text}]}. "
-            "One claim for each claim given, in the same order, with the same "
-            "figures as its original.\n\n"
+            self.prompts.render("translator.user", locale=locale)
+            + "\n\n"
             + _json(payload)
         )
         data, provider = llm.chat(
@@ -174,6 +172,7 @@ def build_translator(settings: Any) -> Translator:
         api_key=api_key,
         model=str(getattr(settings, "llm_model", "") or ""),
         providers=None if api_key else llm.chain(),
+        prompts=Prompts(getattr(settings, "prompt_dir", "") or None),
     )
 
 

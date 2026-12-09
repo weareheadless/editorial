@@ -10,6 +10,7 @@ from typing import Any, Protocol
 import httpx
 
 from ..models import Artifact, Brief, Claim, Source, slugify
+from ..prompts import Prompts
 from . import llm
 from .verify import normalize
 from .voice import Voice
@@ -162,6 +163,7 @@ def _write_prompt(
     sources: list[Source],
     previous: Artifact | None = None,
     issues: list[str] | None = None,
+    instructions: str | None = None,
 ) -> str:
     """What the writer is told.
 
@@ -202,30 +204,9 @@ def _write_prompt(
         )
     parts.append("The reporting:\n\n" + "\n\n".join(catalogue))
     parts.append(
-        f"Write it in {locale}. The reporting is in another language, so write what "
-        f"it establishes in your own {locale} — it is the reporting you are using, "
-        "not the language you are writing in.\n\n"
-        "Return JSON: {title, dek, slug, body_markdown, excerpt, meta_title, "
-        "meta_description, tags, category, quote_pull, claims: [{text, source_id}], "
-        "images: [{heading, query, alt}]}.\n"
-        "In claims, text is a factual statement the article makes and source_id is "
-        "the document that establishes it — that is how the facts are checked, and "
-        "a statement you cannot attribute is one you must not make. Do not put "
-        "internal source ids in the body; attribution belongs in claims, not in "
-        "the prose.\n"
-        "The metadata is what a reader sees in a search result before they decide to "
-        "click, so it is written, not truncated: meta_title is a short headline of "
-        "at most 60 characters, meta_description is one or two sentences of 120 to "
-        "160 characters that say what the piece establishes, and the title is the "
-        "headline on the page itself.\n"
-        "excerpt is the standfirst a reader sees under the headline: one or two "
-        "sentences, at most 300 characters, ending on a full stop.\n"
-        "In images, give one entry with an empty heading for the cover and one per "
-        "section. query is 2-4 concrete nouns for a photograph of this subject: "
-        "\"upholstery workshop\", not a sentence and not a brand. alt is the "
-        "sentence a screen reader says and a search engine reads, describing what "
-        "the photograph shows in the context of this piece — one plain sentence, "
-        "no \"image of\", no keyword stuffing."
+        instructions
+        if instructions is not None
+        else Prompts().render("writer.article", locale=locale)
     )
     return "\n\n".join(parts)
 
@@ -237,6 +218,7 @@ def _guide_prompt(
     sources: list[Source],
     previous: Artifact | None = None,
     issues: list[str] | None = None,
+    instructions: str | None = None,
 ) -> str:
     """The guide's own instruction, and the passage ids a paragraph may name.
 
@@ -279,18 +261,9 @@ def _guide_prompt(
         )
     parts.append("The reporting, passage by passage:\n\n" + "\n\n".join(catalogue))
     parts.append(
-        f"Write it in {locale}. This is the city guide page itself: at least four "
-        "sections, each with at least two paragraphs, and distinct headings.\n\n"
-        "Return JSON: {title, dek, slug, excerpt, sections: [{heading, paragraphs: "
-        "[{text, source_ids}]}], claims: [{text, source_id}]}.\n"
-        "In sections, source_ids is the list of passage ids a paragraph rests on, "
-        "exactly as they appear in the reporting. A paragraph that states a fact no "
-        "passage supports must name none rather than an id it was not given.\n"
-        "In claims, text is a factual statement the guide makes and source_id is the "
-        "document that establishes it — that is how the facts are checked, and a "
-        "statement you cannot attribute is one you must not make.\n"
-        "excerpt is the standfirst a reader sees under the headline: one or two "
-        "sentences, at most 300 characters, ending on a full stop."
+        instructions
+        if instructions is not None
+        else Prompts().render("writer.guide", locale=locale)
     )
     return "\n\n".join(parts)
 
@@ -748,8 +721,12 @@ class OpenAIWriter:
         model: str = "",
         timeout: float = 120.0,
         providers: list[llm.Provider] | None = None,
+        prompts: Prompts | None = None,
     ):
         self.base_url = base_url.rstrip("/")
+        # The instruction blocks, as this host has them. A save in the console
+        # is picked up by the next generation; nothing is cached across calls.
+        self.prompts = prompts or Prompts()
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
@@ -849,6 +826,7 @@ class OpenAIWriter:
         if not sources:
             raise WriterHold("there are no readable sources to write from")
         guide = brief.artifact_kind == "guide"
+        part = "writer.guide" if guide else "writer.article"
         data = self._call(
             _system_prompt(voice, locale),
             (
@@ -858,6 +836,7 @@ class OpenAIWriter:
                     previous=previous,
                     issues=issues or [],
                     sources=sources,
+                    instructions=self.prompts.render(part, locale=locale),
                 )
                 if guide
                 else _write_prompt(
@@ -866,17 +845,22 @@ class OpenAIWriter:
                     previous=previous,
                     issues=issues or [],
                     sources=sources,
+                    instructions=self.prompts.render(part, locale=locale),
                 )
             ),
         )
         build = _guide_from_payload if guide else _artifact_from_payload
-        return build(
+        artifact = build(
             data,
             brief=brief,
             locale=locale,
             sources=sources,
             model=self.last_model,
         )
+        # Which instruction block produced this, and its version: without it a
+        # refusal cannot be traced to the wording that caused it.
+        artifact.editorial["prompts"] = {part: self.prompts.version(part)}
+        return artifact
 
 
 class FakeWriter:
@@ -1022,6 +1006,7 @@ def build_writer(settings: Any) -> Writer:
             api_key=api_key,
             model=str(getattr(settings, "llm_model", "") or ""),
             providers=None if api_key else llm.chain(),
+            prompts=Prompts(getattr(settings, "prompt_dir", "") or None),
         )
     raise WriterError(f"unknown writer: {settings.writer}")
 
