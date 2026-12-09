@@ -81,6 +81,53 @@ statement you cannot attribute is one you must not make.
 excerpt is the standfirst a reader sees under the headline: one or two \
 sentences, at most 300 characters, ending on a full stop."""
 
+SOCIAL = """Write it in {locale}. This is one social post: the strings a channel \
+renders, not a paragraph of an article, and not a summary of one.
+
+Return JSON: {kicker, headline, subline, caption, \
+facts: [{text, source_url}], images: [{query, alt}]}.
+kicker is a two-to-four word label; headline is one sentence a reader could \
+scroll past and still understand; subline is one short line under it. caption is \
+the post itself: its first line is the whole post for most readers, so it must \
+stand alone in under 140 characters, and the whole caption stays under 600. Do \
+not put a link in the caption unless the reporting gives you one.
+In facts, text is a factual statement the post makes and source_url is the page \
+that establishes it. Every figure in the copy is a fact and must appear here; a \
+statement you cannot attribute is one you must not make.
+In images, one entry: query is 2-4 concrete nouns for a photograph of this \
+subject, alt is the sentence a screen reader says describing what it shows."""
+
+NEWSLETTER = """Write it in {locale}. This is one newsletter edition: an editor's \
+introduction and the items selected from the reporting, each with what it \
+establishes in a sentence or two.
+
+Return JSON: {title, intro, items: [{title, summary, source_ids}], \
+claims: [{text, source_id}]}.
+intro is written to the reader who has not read anything yet: what this edition \
+is about and why it is worth their morning, in at most 120 words, in the site's \
+voice. In items, summary states what the item establishes, not what it is \
+about; source_ids lists the passage ids or source ids from the reporting that \
+summary rests on, exactly as they appear, and an item that rests on none is one \
+you must not include.
+In claims, text is a factual statement the edition makes and source_id is the \
+document that establishes it. Every figure in the intro is a claim. Do not \
+repeat the article's links in items: the caller attaches them from the sources."""
+
+PAGE = """Write it in {locale}. This is copy for named fields of one website page, \
+not an article: the caller decides the layout and the slots, and inserts this \
+text.
+
+Return JSON: {title, excerpt, fields: [{slot, value}], \
+claims: [{text, source_id}]}.
+title is the page's own heading, excerpt is the standfirst a visitor reads \
+under it. In fields, slot is the name the caller asked for and value is the \
+copy that fills it — a sentence or two for a card, a line for a button, a \
+paragraph for a section opener; write to the slot's name, and write nothing for \
+a slot the reporting cannot fill rather than inventing a claim.
+In claims, text is a factual statement the copy makes and source_id is the \
+document that establishes it. A statement you cannot attribute is one you must \
+not make."""
+
 TRANSLATOR_SYSTEM = """You translate a published piece into {locale}. You are not writing it: \
 keep every fact, figure, date, name, unit, caveat and attribution exactly as the \
 original states them, and keep the sections in order. Return only the JSON object \
@@ -103,6 +150,24 @@ PARTS: tuple[Part, ...] = (
         title="Guide: the instruction block",
         stage="draft",
         text=GUIDE,
+    ),
+    Part(
+        name="writer.social",
+        title="Social: one post's strings",
+        stage="draft",
+        text=SOCIAL,
+    ),
+    Part(
+        name="writer.newsletter",
+        title="Newsletter: one edition",
+        stage="draft",
+        text=NEWSLETTER,
+    ),
+    Part(
+        name="writer.page",
+        title="Site copy: named fields of a page",
+        stage="draft",
+        text=PAGE,
     ),
     Part(
         name="translator.system",

@@ -23,6 +23,7 @@ from typing import Any, Callable
 import httpx
 
 from . import deliverables
+from .deliverables import mode as deliverable_mode
 from . import guides
 from . import social as social_artifacts
 from . import state
@@ -414,6 +415,10 @@ class Orchestrator:
                 self.store.update_post(post)
             guard()
 
+            # The deliverable kind is the mode, resolved once for the post: it
+            # decides which steps exist at all (a body, pictures, a word floor,
+            # a slug) and the writer decides which instruction block to use.
+            mode = deliverable_mode(post.brief.artifact_kind)
             for locale in post.brief.locales:
                 guard()
                 artifact = post.artifacts.get(locale)
@@ -457,61 +462,75 @@ class Orchestrator:
                     # artifact never does); put it back so the resumed check is
                     # the same check.
                     self.store.rehydrate(artifact)
-                artifact = self._verify_loop(post, artifact, voice)
+                # A copy mode (a caption, an edition, page fields) asserts what
+                # its claims say it asserts. When it asserts nothing — a button
+                # label, a heading — there is nothing to hold, and the evidence
+                # records "none" rather than inventing a pass.
+                if mode.writes_body or artifact.claims:
+                    artifact = self._verify_loop(post, artifact, voice)
 
-                # The caller's paths are the only internal ones that exist on
-                # the site. An invented one would ship a broken link.
-                body, removed_links = restrict_internal_links(
-                    artifact.body_markdown, post.brief.requirements.must_link
-                )
-                if removed_links:
-                    artifact.body_markdown = body
-                    self._event(
-                        post,
-                        "artifact.links",
-                        locale=locale,
-                        removed=removed_links[:6],
+                if mode.writes_body:
+                    # The caller's paths are the only internal ones that exist on
+                    # the site. An invented one would ship a broken link.
+                    body, removed_links = restrict_internal_links(
+                        artifact.body_markdown, post.brief.requirements.must_link
                     )
+                    if removed_links:
+                        artifact.body_markdown = body
+                        self._event(
+                            post,
+                            "artifact.links",
+                            locale=locale,
+                            removed=removed_links[:6],
+                        )
 
-                # Pictures are chosen once, here, so every connector renders the
-                # same piece. Markers in the body point at the asset list.
-                body, assets = image_provider.plan_images(
-                    brief=post.brief,
-                    locale=locale,
-                    body=artifact.body_markdown,
-                    tenant=post.tenant,
-                    seed=f"{post.id}:{artifact.revision}",
-                    queries=artifact.editorial.get("image_queries") or {},
-                    alts=artifact.editorial.get("image_alts") or {},
-                )
-                if body != artifact.body_markdown:
-                    artifact.body_markdown = body
-                artifact.assets = assets
-                if assets:
-                    artifact.editorial["images"] = {
-                        "source": "unsplash",
-                        "count": len(assets),
-                        "inline": sum(1 for asset in assets if asset.get("role") == "inline"),
-                    }
-                    self._event(
-                        post,
-                        "artifact.images",
+                if mode.plans_images:
+                    # Pictures are chosen once, here, so every connector renders
+                    # the same piece. Markers in the body point at the asset list.
+                    body, assets = image_provider.plan_images(
+                        brief=post.brief,
                         locale=locale,
-                        count=len(assets),
-                        ids=[asset.get("id") for asset in assets],
+                        body=artifact.body_markdown,
+                        tenant=post.tenant,
+                        seed=f"{post.id}:{artifact.revision}",
+                        queries=artifact.editorial.get("image_queries") or {},
+                        alts=artifact.editorial.get("image_alts") or {},
                     )
+                    if body != artifact.body_markdown:
+                        artifact.body_markdown = body
+                    artifact.assets = assets
+                    if assets:
+                        artifact.editorial["images"] = {
+                            "source": "unsplash",
+                            "count": len(assets),
+                            "inline": sum(
+                                1 for asset in assets if asset.get("role") == "inline"
+                            ),
+                        }
+                        self._event(
+                            post,
+                            "artifact.images",
+                            locale=locale,
+                            count=len(assets),
+                            ids=[asset.get("id") for asset in assets],
+                        )
+                elif not mode.writes_body:
+                    artifact.assets = []
 
                 # A draft far below the requested length is not a piece that can
                 # publish. This is the only length rule left: the writer was told
                 # what it was writing, and there is no second opinion waiting to
-                # send it back.
-                if artifact.word_count() < int(post.brief.policy.min_words * 0.6):
+                # send it back. A caption is not short of an article's words.
+                if mode.word_floor and (
+                    artifact.word_count() < int(post.brief.policy.min_words * 0.6)
+                ):
                     raise Hold(
                         f"{locale} draft is {artifact.word_count()} words, below the "
                         f"{post.brief.policy.min_words} requested"
                     )
 
-                artifact.slug = self._unique_slug(post, artifact)
+                if mode.renders_as_page:
+                    artifact.slug = self._unique_slug(post, artifact)
                 artifact.content_hash = artifact.fingerprint()
                 gaps = verifier.gaps(artifact)
                 artifact.status = "verified" if not gaps else "incomplete"
