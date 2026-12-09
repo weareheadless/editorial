@@ -138,6 +138,7 @@ def generation_envelope(post: Post) -> dict[str, Any]:
         "artifactsAvailable": bool(post.artifacts),
         "artifacts": artifacts,
         "evidence": post.evidence,
+        "evidenceSource": post.evidence_source or None,
         "delivery": post.delivery,
         "error": post.error,
         "nextActions": next_actions(post),
@@ -354,7 +355,7 @@ class EditorialService:
             "formats": ["article", "page_update", "metadata", "social_copy"],
             "deliverables": list(KINDS),
             "approval": ["none", "auto", "owner"],
-            "evidence": ["url", "bundle"],
+            "evidence": ["url", "bundle", "manifest"],
         }
 
 
@@ -371,6 +372,7 @@ def build(
     """
     from .adapters import Registry  # noqa: F401 - documented dependency
     from .providers import candidates as candidate_feed
+    from .providers.evidence import EvidenceClient
     from .providers.research import build_discovery_chain
     from .providers.writer import build_writer
 
@@ -387,6 +389,7 @@ def build(
         adapters=registry,
         candidate_source=candidate_feed.build_candidate_source(settings),
         discovery=build_discovery_chain(settings),
+        evidence=EvidenceClient.from_settings(settings),
     )
     service = EditorialService(
         store=store, settings=settings, orchestrator=orchestrator, adapters=registry

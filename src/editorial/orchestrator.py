@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 import httpx
@@ -40,6 +41,7 @@ from .providers import candidates as candidate_feed
 from .providers import images as image_provider
 from .providers import research as research_provider
 from .providers import verify as verifier
+from .providers.evidence import EvidenceClient, EvidenceError, sources_from_manifest
 from .providers.plan import decide
 from .providers.research import DeepSeekDiscovery
 from .providers.voice import Voice, derive_voice, load_voice
@@ -92,6 +94,25 @@ class Timeout(RuntimeError):
     pass
 
 
+def _expired(value: str) -> bool:
+    """Whether a manifest's own expiry has passed at the moment it is read.
+
+    Not a refusal: a re-run of an assignment pinned last week is a legitimate
+    operation and the digest is still exact. It is recorded, because evidence
+    that is past its horizon should be visible in the result rather than
+    discovered later.
+    """
+    if not value:
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed <= utcnow()
+
+
 class Orchestrator:
     def __init__(
         self,
@@ -102,6 +123,7 @@ class Orchestrator:
         adapters: Registry,
         candidate_source: candidate_feed.CandidateSource | None = None,
         discovery: DeepSeekDiscovery | None = None,
+        evidence: EvidenceClient | None = None,
         on_event: Callable[[str, str, dict[str, Any]], None] | None = None,
     ):
         self.store = store
@@ -110,6 +132,11 @@ class Orchestrator:
         self.adapters = adapters
         self.candidate_source = candidate_source or candidate_feed.NoCandidates()
         self.discovery = discovery
+        # The provider client is built from settings, and only refuses when a
+        # brief actually names a manifest. A host with no provider configured is
+        # not a degraded mode: it fails that post with `evidence_not_configured`
+        # rather than drafting from nothing.
+        self.evidence = evidence if evidence is not None else EvidenceClient.from_settings(settings)
         self.on_event = on_event
 
     # -- helpers ---------------------------------------------------------
@@ -154,7 +181,14 @@ class Orchestrator:
             raise Hold("mode=pick found no candidates for this tenant")
         chosen = candidates[0]
         self._event(post, "candidate.chosen", id=chosen.id, question=chosen.question)
-        if chosen.evidence.source_urls and not post.brief.evidence.source_urls:
+        if (
+            chosen.evidence.source_urls
+            and not post.brief.evidence.source_urls
+            # A brief that pins a manifest already names its evidence. Copying a
+            # candidate's URLs into it would break the one-of-two rule the brief
+            # is validated against, and a resumed post would then fail to load.
+            and not post.brief.evidence.manifest_hash
+        ):
             post.brief.evidence.source_urls = list(chosen.evidence.source_urls)
         return Topic(
             question=chosen.question,
@@ -190,6 +224,57 @@ class Orchestrator:
             candidate = f"{base}-{suffix}"
             suffix += 1
         return candidate
+
+    def _manifest_sources(self, post: Post) -> list[Source]:
+        """The evidence a pinned manifest supplies, and nothing else.
+
+        The brief named a digest; the provider answers the document it stored at
+        that digest, and its passages become the sources. A passage the manifest
+        does not quote adds no source — the piece is drafted from what was
+        actually read, which is the same floor the URL and bundle paths have.
+        """
+        manifest_hash = post.brief.evidence.manifest_hash
+        document = self.evidence.read(tenant=post.tenant, manifest_hash=manifest_hash)
+        sources, summary = sources_from_manifest(document)
+        pins = document.get("pins") or {}
+        gaps = [
+            {"field": str(row.get("field") or ""), "why": str(row.get("why") or "")}
+            for row in (document.get("gaps") or [])
+            if isinstance(row, dict)
+        ]
+        expires_at = str(document.get("expiresAt") or "")
+        expired = _expired(expires_at)
+        self._event(
+            post,
+            "evidence.manifest",
+            hash=document.get("hash") or manifest_hash,
+            manifest_id=document.get("id") or "",
+            pins=pins,
+            gaps=gaps,
+            passages=summary["passages"],
+            sources=summary["sources"],
+            internal_withheld=summary["internal_withheld"],
+            expired=expired,
+        )
+        if not sources:
+            named = ", ".join(sorted({row["field"] for row in gaps if row["field"]}))
+            raise Hold(
+                f"the pinned manifest {manifest_hash} names no readable passage"
+                + (f"; it reports: {named}" if named else "")
+            )
+        post.evidence_source = {
+            "kind": "manifest",
+            "hash": document.get("hash") or manifest_hash,
+            "id": document.get("id") or "",
+            "purpose": document.get("purpose") or "",
+            "pins": pins,
+            "gaps": gaps,
+            "created_at": document.get("createdAt") or "",
+            "expires_at": expires_at,
+            "expired": expired,
+            **summary,
+        }
+        return sources
 
     # -- persisted stage results -----------------------------------------
     def _stored_sources(self, post: Post) -> list[Source]:
@@ -262,9 +347,16 @@ class Orchestrator:
             if not sources:
                 if post.state == PostState.PLANNING:
                     self._move(post, PostState.RESEARCHING)
-                sources, errors = research_provider.gather(
-                    post.brief, discovery=self.discovery
-                )
+                if post.brief.evidence.manifest_hash:
+                    # The caller pinned the evidence instead of fetching it. A
+                    # failure here is operational, not an editorial outcome: the
+                    # post must not continue with an empty evidence set.
+                    sources = self._manifest_sources(post)
+                    errors: list[str] = []
+                else:
+                    sources, errors = research_provider.gather(
+                        post.brief, discovery=self.discovery
+                    )
                 self._event(
                     post,
                     "research.done",
@@ -448,6 +540,11 @@ class Orchestrator:
         except WriterHold as exc:
             return self._hold(post, str(exc))
         except (Timeout, WriterError, AdapterError, research_provider.ResearchError) as exc:
+            return self._fail(post, str(exc))
+        except EvidenceError as exc:
+            # A pinned manifest that could not be read is an outage, not an
+            # empty evidence set. The code travels with the failure so the lane
+            # can tell a timeout from a wiring problem without reading prose.
             return self._fail(post, str(exc))
         except Exception as exc:  # noqa: BLE001 - one bad post must not stop the worker
             return self._fail(post, f"{type(exc).__name__}: {exc}")

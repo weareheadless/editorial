@@ -188,6 +188,12 @@ class Deliverable(str, Enum):
 class EvidenceInput(BaseModel):
     source_urls: list[str] = Field(default_factory=list)
     bundle_path: str = ""
+    # A pinned ``manifest/1`` document, by digest. The service reads it from the
+    # evidence provider and drafts from the passages it carries, so the caller
+    # no longer has to hand over the pages as well: the brief names evidence it
+    # did not fetch. Empty means the older paths (``source_urls``/``bundle_path``
+    # or discovery) apply, unchanged.
+    manifest_hash: str = ""
     min_sources: int = 1
     # What the caller's research already understands, in its own words: the
     # thesis it reached, the context behind it, the position it takes and the
@@ -199,6 +205,30 @@ class EvidenceInput(BaseModel):
     # quote it. A writer given the research's own reading has something to say;
     # one given only quotations has only quotations to offer.
     context: str = ""
+
+    @model_validator(mode="after")
+    def _one_evidence_source(self) -> "EvidenceInput":
+        """One brief, one account of where its evidence came from.
+
+        A caller that names a pinned manifest *and* its own URLs has told the
+        service two different things about what the piece may quote. Quietly
+        preferring either one writes an article from evidence the other half of
+        the brief contradicts, so the request is refused instead.
+        """
+        self.manifest_hash = (self.manifest_hash or "").strip()
+        if not self.manifest_hash:
+            return self
+        if self.source_urls or self.bundle_path.strip():
+            raise ValueError(
+                "evidence names a manifest_hash and also source_urls/bundle_path; "
+                "a pinned manifest already supplies the evidence, so name one or the other"
+            )
+        if not self.manifest_hash.startswith("sha256:"):
+            raise ValueError(
+                "evidence.manifest_hash is the sha256: digest the evidence provider "
+                "answered when it composed the manifest"
+            )
+        return self
 
 
 class Policy(BaseModel):
@@ -634,6 +664,11 @@ class Post(BaseModel):
     # The sources this post read, kept so a resume after a killed worker does not
     # pay for the research twice. Their text lives in `source_texts` by hash.
     sources: list[Source] = Field(default_factory=list)
+    # Where the evidence came from, when it was not the service's own read: the
+    # pinned manifest's digest, the revisions it pinned and the gaps it carried.
+    # A generation result is traceable to the exact composition it was written
+    # from, not to "whatever the provider said that week".
+    evidence_source: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     approval: dict[str, Any] = Field(default_factory=dict)

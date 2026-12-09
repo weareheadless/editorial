@@ -37,6 +37,7 @@ caller (crawlseo / site-agent / schedule / agent via MCP)
 | `cli.py` | An operator adapter over the same service. |
 | `deliverables.py` + `contracts/` | The six typed documents and their frozen JSON schemas. |
 | `providers/research.py` | Read the pages a caller names, or research a topic (DeepSeek deep search + Fetch); refuse private hosts. |
+| `providers/evidence.py` | The one provider client: compose and read `manifest/1`, and turn its passages into sources. Typed operational failures. |
 | `providers/plan.py` | New vs update vs no-publish. |
 | `providers/writer.py` | OpenAI-compatible writer plus a deterministic fake. |
 | `providers/verify.py` | Quotation authenticity and semantic support, as two separate answers; strip policy. |
@@ -47,7 +48,12 @@ caller (crawlseo / site-agent / schedule / agent via MCP)
 ## Boundaries
 
 - The service does not read another system's database. Evidence arrives as a
-  bundle path, source URLs, or (later) a provider call.
+  bundle path, source URLs, a topic it researches, or a pinned `manifest/1`
+  document read from the evidence provider through one app-to-app credential.
+  A manifest read that times out, is refused or cannot be parsed is a failure
+  with a stable code (`evidence_timeout`, `evidence_refused`,
+  `evidence_bad_response`, `evidence_not_found`, `evidence_not_configured`) —
+  never an empty evidence set.
 - The service does not authenticate owners. It records the identity a caller
   asserts on approval, with its reference, and leaves owner authentication to
   the system that has the session.

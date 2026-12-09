@@ -233,6 +233,35 @@ consuming it.
 markdown body, and no code infers that `["en","es"]` means one translates the
 other.
 
+## 018 — Evidence arrives as a pinned manifest, and the caller does not fetch it
+
+**Context.** P3 moves the weekly article lane off its local research and its
+local CLI. The lane used to hand Editorial twelve URLs and let it read them; the
+pages that answer a Riviera Maya question increasingly answer a plain crawler with
+403, and two callers reading the same week twice was two reads and two opinions
+about what the evidence was. The provider composes one `manifest/1` from the
+owner profile, the knowledge document, the crawl and the finished research runs,
+and pins it by digest.
+
+**Decision.** A brief may carry `evidence.manifest_hash`. The service reads that
+one document through `providers/evidence.py` (`POST /v1/manifests` to compose,
+`GET /v1/manifests/{hash}?tenantId=` to read) and turns its passages into the
+sources the writer and verifier already use: one source per `sourceId`, carrying
+the URL, title, `fetched_at`, `contentHash` and the passage quote as its text. A
+manifest that quotes no passage for a source adds no source. Naming a manifest
+*and* the brief's own URLs or bundle is refused at validation, rather than one
+silently winning.
+
+**Consequence.** The invariant of 003 survives unchanged where it can be checked:
+a claim is still supported only by a quotation that appears literally in the text
+this run was given, and a writer cannot attach a real quotation to the wrong
+source to make it count. What moved is *who read the page*. Editorial cannot
+prove a passage is in the page that it names — that statement is the provider's,
+and it is pinned by the manifest digest, which is why the digest, the pinned
+revisions and the manifest's own gaps travel in `evidenceSource` on the result.
+A passage marked `internalUseOnly` is not given to the writer: it may inform a
+manifest without becoming publishable prose.
+
 ## Deliberately deferred
 
 - Image generation and alt text (artifact has `assets`, unused).

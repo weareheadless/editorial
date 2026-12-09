@@ -77,11 +77,23 @@ publish it explicitly.
   ],
   "evidence": {"status": "partial", "supported": 4, "unassessed": 1,
                "unsupported": 0, "needs_input": [{"assertion": "…", "why": "…"}]},
+  "evidenceSource": {"kind": "manifest", "hash": "sha256:…", "id": "m_…",
+                     "pins": {"context": {"profileRevision": 2}, "knowledge": null,
+                              "crawl": [], "research": []},
+                     "gaps": [{"field": "crawl_unavailable", "why": "…"}],
+                     "sources": 2, "passages": 2, "expired": false},
   "delivery": {"state": "delivered", "locales": {"en": "delivered"}, "receipts": []},
   "error": "",
   "nextActions": ["read_artifact", "deliver"]
 }
 ```
+
+`evidenceSource` is `null` when the service read the evidence itself (URLs, a
+bundle or its own research). When the brief pinned a `manifest/1`
+(`evidence.manifest_hash`), it names the exact composition the piece was written
+from — digest, pinned revisions, the gaps the manifest carried and how many of its
+passages became sources — so a result is never attributable to "whatever the
+provider said that week".
 
 `outcome`, `evidence` and `delivery` are separate fields on purpose: an artifact
 can exist, have been delivered, and still carry an assertion the checks could
@@ -103,7 +115,9 @@ byte.
 - `job`, for queue state;
 - `outcome`, `evidence` and `delivery`, the three results that used to be one
   status. `held` with no artifact is `outcome: "needs_input"`; `held` with a
-  preserved draft is `outcome: "held"`.
+  preserved draft is `outcome: "held"`;
+- `evidence_source`, the pinned manifest (`hash`, `id`, `pins`, `gaps`) when the
+  brief named one instead of naming pages.
 
 ## Errors
 
@@ -114,6 +128,14 @@ byte.
 | 404 | No such post — including another tenant's. |
 | 409 | Illegal state transition, a publish without the required approval, an artifact revised after approval, or an idempotency key reused with a different payload. |
 | 422 | Brief does not validate. |
+
+A brief whose `evidence` names a `manifest_hash` that cannot be read fails the
+post with the provider's code (`evidence_timeout`, `evidence_refused`,
+`evidence_bad_response`, `evidence_not_found`) rather than drafting from an empty
+evidence set; `evidence_not_configured` means the host has no
+`EVIDENCE_PROVIDER_URL`/`EVIDENCE_PROVIDER_TOKEN`. A manifest that carries no
+passage holds the post as `needs_input` and names the gaps it reported — that is
+an editorial outcome, not an outage.
 | 502 | Destination failed or stored a different revision. |
 | 503 | Destination adapter is not implemented or not configured. |
 

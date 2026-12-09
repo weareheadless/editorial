@@ -60,6 +60,12 @@ class Settings:
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"
+    # The evidence provider: one app-to-app connection for every tenant. There is
+    # no per-tenant token and no enable flag; a host without it cannot draft a
+    # brief that pins a manifest, and says so with `evidence_not_configured`.
+    evidence_provider_url: str = ""
+    evidence_provider_token: str = ""
+    evidence_timeout_seconds: float = 30.0
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-v4-flash"
@@ -128,6 +134,9 @@ class Settings:
             deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", "").strip(),
             deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
             deepseek_model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
+            evidence_provider_url=os.getenv("EVIDENCE_PROVIDER_URL", "").strip(),
+            evidence_provider_token=os.getenv("EVIDENCE_PROVIDER_TOKEN", "").strip(),
+            evidence_timeout_seconds=_float("EVIDENCE_TIMEOUT_SECONDS", 30.0),
             llm_base_url=os.getenv("EDITORIAL_LLM_BASE_URL", "https://api.openai.com/v1"),
             llm_api_key=os.getenv("EDITORIAL_LLM_API_KEY", ""),
             llm_model=os.getenv("EDITORIAL_LLM_MODEL", "deepseek-v4-flash"),

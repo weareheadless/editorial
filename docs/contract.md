@@ -16,7 +16,7 @@ post. No caller reads the database and no adapter decides editorial policy.
 | `topic` | `question`, `angle`, `primary_keyword`, `cluster`, `notes`. | The question or keyword is mandatory in `brief` mode. The `angle` is the instruction, not a mood: an angle with no figure and no thesis produces a survey of quotations, so the caller assembles it from its own research rather than emitting a boilerplate sentence. |
 | `business` | `name`, `domain`, `audience`, `topics`, `services`, `location`, `locale`. | What the caller already knows about the site. The writer uses it to write for the right reader; empty fields are simply unknown. `audience` and `requirements.action` are also what the review pass checks the draft against, and the review runs for every article regardless — a check that an absent field can switch off is not a gate. `location` anchors the cover image's search, so a place-named brief gets a picture of that place. |
 | `requirements` | `action`, `why_now`, `must_link[]`. | The caller's instruction is a spec: every named step and element must appear, and `must_link` paths must be linked. The draft is reviewed against it before it can ship. |
-| `evidence` | `source_urls`, `bundle_path`, `min_sources`. | A post cannot be drafted from fewer readable sources than `min_sources`. When both are empty the brief names only a topic, and the service researches it: deep search finds the pages that know the subject, Fetch returns their own text, and quotes are verified against that text. A host without a research credential fails the post rather than drafting from nothing. |
+| `evidence` | `source_urls`, `bundle_path`, `manifest_hash`, `min_sources`. | A post cannot be drafted from fewer readable sources than `min_sources`. A caller that names a pinned `manifest/1` (`manifest_hash`) has its evidence read from the evidence provider and drafted from the passages that document quotes; naming a manifest *and* its own `source_urls`/`bundle_path` is refused, because it states two different things about what the piece may quote. When all are empty the brief names only a topic, and the service researches it: deep search finds the pages that know the subject, Fetch returns their own text, and quotes are verified against that text. A host without a research credential fails the post rather than drafting from nothing. |
 | `voice` | Name of a JSON profile in `voices/`. | Voice is data; the same tenant can have several. The profile's `identity` is who is speaking: the article is written as the site, first person, never about it in the third person. |
 | `target` | `mode` (`new`/`update`/`auto`), `url`, `external_id`. | `update` requires identity; the artifact keeps the URL. |
 | `policy` | approval, publish, length, fact-check rounds, hold/strip, budget, deadline. | Every value is applied, not advisory. `deadline_seconds` is per locale: a post in two languages gets two of them, because each edition is extracted, drafted, verified and reviewed on its own. |
@@ -52,6 +52,10 @@ An artifact is the unit one destination consumes. It carries:
   (`quote_status`: `none`, `verbatim`, `absent`), semantic `support`
   (`supported`, `unsupported`, `unassessed`) and the publish-facing `verdict`;
 - `evidence` for this artifact: counts and the specific needs-input gaps;
+- `evidenceSource`, on the generation envelope rather than the artifact, when the
+  evidence came from a pinned manifest: its `hash`, `id`, the revisions it pinned,
+  its gaps and how many passages became sources. A result is traceable to the
+  composition it was written from;
 - `coverage` with `new` / `update_existing` / `no_publish`, the closest existing
   post, the similarity and the reason;
 - `editorial` with the question, angle, model, verification rounds and timing;
