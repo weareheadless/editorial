@@ -29,7 +29,7 @@ editorial = "editorial.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-editorial = ["py.typed"]
+editorial = ["py.typed", "contracts/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

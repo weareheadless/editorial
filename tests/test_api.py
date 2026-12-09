@@ -108,7 +108,10 @@ def test_approval_route_and_illegal_transition(tmp_path):
 
         approved = client.post(
             f"/v1/posts/{post_id}/approve",
-            json={"approved_by": "susi", "reference": "chat-1"},
+            # The identity is the token's, not the body's: a caller cannot
+            # approve as somebody else. The regression test for that is in
+            # test_security.py.
+            json={"approved_by": "demo", "reference": "chat-1"},
             headers=auth,
         )
         assert approved.status_code == 200, approved.text
@@ -160,6 +163,10 @@ def test_a_host_connection_may_name_tenants_without_gaining_publish(tmp_path):
         auth = {"authorization": "Bearer host-token"}
         brief = _brief()
         brief["tenant"] = "some-other-tenant"
+        # A brief that asks to publish needs the publish scope, which this token
+        # does not have; so it creates a generation-only post. (The refusal of a
+        # publish-requesting brief is its own regression test.)
+        brief["policy"]["publish"] = False
         brief["idempotency_key"] = "api-host-1"
         created = client.post("/v1/posts", json=brief, headers=auth)
         assert created.status_code == 202, created.text

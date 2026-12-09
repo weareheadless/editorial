@@ -1,0 +1,394 @@
+"""The application service: one queue, one place that decides.
+
+HTTP, MCP and the command line are three faces of this. They translate their own
+kind of authentication into a :class:`Caller`, then call the same methods. The
+point is not tidiness: three copies of "create, replay, enqueue" is three places
+where an idempotency key, a tenant check or a permission can drift, and the
+audit found each of those in a different copy.
+
+Nothing here is per tenant. A caller can name tenants because that is what a
+host connection is for; naming one never carries permission to approve or
+publish it, which are separate capabilities it either has or does not.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .config import Settings, Token
+from .deliverables import KINDS
+from .models import Brief, Post, PostState
+from .orchestrator import Orchestrator
+from .store import Store
+
+ALL_SCOPES = frozenset({"read", "write", "publish", "approve"})
+
+
+class PermissionDenied(RuntimeError):
+    """This caller may not do this, here."""
+
+
+class Conflict(RuntimeError):
+    """The idempotency key already names a different request."""
+
+
+class NotFound(RuntimeError):
+    """No such post, or not one this caller may see."""
+
+
+@dataclass(frozen=True)
+class Caller:
+    """Who is asking, what they may do, and which tenants they may name.
+
+    ``actor`` is the identity an approval is recorded against. It comes from the
+    authenticated connection, never from a request body: a caller that can write
+    its own name into an approval has approved itself.
+    """
+
+    tenant: str
+    actor: str = ""
+    scopes: frozenset[str] = frozenset({"read", "write"})
+    tenants: frozenset[str] = frozenset()
+
+    def allows(self, scope: str) -> bool:
+        return scope in self.scopes
+
+    def may_name(self, tenant: str) -> bool:
+        return tenant == self.tenant or "*" in self.tenants or tenant in self.tenants
+
+    @property
+    def identity(self) -> str:
+        return self.actor or self.tenant
+
+    @classmethod
+    def operator(cls, tenant: str) -> "Caller":
+        """The command line and the test harness: the host, acting for a tenant."""
+        return cls(
+            tenant=tenant,
+            actor=f"operator:{tenant}",
+            scopes=ALL_SCOPES,
+            tenants=frozenset({"*"}),
+        )
+
+    @classmethod
+    def from_token(cls, token: Token) -> "Caller":
+        return cls(
+            tenant=token.tenant,
+            actor=token.actor or token.tenant,
+            scopes=frozenset(token.scopes),
+            tenants=frozenset(token.tenants),
+        )
+
+
+@dataclass
+class Created:
+    post: Post
+    replay: bool = False
+    job_id: str = ""
+
+
+def payload_hash(brief: Brief) -> str:
+    """A stable hash of the request body, excluding the key that identifies it.
+
+    The key says "this is the same request"; the hash proves it. Without the
+    hash, a key reused for a different payload returns the first result and one
+    caller's retry becomes another caller's article.
+    """
+    body = brief.model_dump(mode="json")
+    body.pop("idempotency_key", None)
+    canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def generation_envelope(post: Post) -> dict[str, Any]:
+    """One generation, with its four results kept apart.
+
+    ``artifactsAvailable`` says whether there is anything to read;
+    ``outcome`` says how generation ended; ``evidence`` says what the checks
+    could establish; ``delivery`` says what a destination received. A reader
+    never has to infer one from another.
+    """
+    artifacts = []
+    for locale in sorted(post.artifacts):
+        artifact = post.artifacts[locale]
+        artifacts.append(
+            {
+                "locale": artifact.locale,
+                "deliverable": artifact.deliverable,
+                "role": artifact.role,
+                "parentRevision": artifact.parent_hash,
+                "hash": artifact.content_hash,
+                "status": artifact.status,
+                "revision": artifact.revision,
+                "document": artifact.document,
+            }
+        )
+    return {
+        "schemaVersion": "generation/1",
+        "requestId": post.id,
+        "tenant": post.tenant,
+        "state": post.state.value,
+        "outcome": post.outcome or None,
+        "artifactsAvailable": bool(post.artifacts),
+        "artifacts": artifacts,
+        "evidence": post.evidence,
+        "delivery": post.delivery,
+        "error": post.error,
+        "nextActions": next_actions(post),
+    }
+
+
+def next_actions(post: Post) -> list[str]:
+    """What the caller may legitimately do next, from the state alone."""
+    if post.state == PostState.AWAITING_APPROVAL:
+        return ["approve", "cancel"]
+    if post.state in {PostState.READY}:
+        return (["publish"] if post.artifacts else []) + ["cancel"]
+    if post.state in {PostState.HELD, PostState.FAILED}:
+        return ["retry", "read_artifact"]
+    if post.state == PostState.PUBLISHED:
+        return ["read_artifact", "deliver"]
+    if post.state == PostState.CANCELLED:
+        return []
+    return ["wait", "cancel"]
+
+
+class EditorialService:
+    def __init__(
+        self,
+        *,
+        store: Store,
+        settings: Settings,
+        orchestrator: Orchestrator,
+        adapters: Any = None,
+    ):
+        self.store = store
+        self.settings = settings
+        self.orchestrator = orchestrator
+        self.adapters = adapters if adapters is not None else orchestrator.adapters
+
+    # -- guards ----------------------------------------------------------
+    def _require(self, caller: Caller, scope: str) -> None:
+        if not caller.allows(scope):
+            raise PermissionDenied(f"this caller has no {scope!r} scope")
+
+    def _visible(self, post_id: str, caller: Caller) -> Post:
+        post = self.store.get_post(post_id)
+        if post is None or not caller.may_name(post.tenant):
+            # A post that exists in another tenant does not exist for this
+            # caller. The distinction is not observable.
+            raise NotFound(f"post not found: {post_id}")
+        return post
+
+    def _actionable(self, post_id: str, caller: Caller) -> Post:
+        post = self.store.get_post(post_id)
+        if post is None:
+            raise KeyError(post_id)
+        if not caller.may_name(post.tenant):
+            raise PermissionDenied("this caller cannot act on another tenant's post")
+        return post
+
+    # -- generation ------------------------------------------------------
+    def create_post(self, brief: Brief, caller: Caller) -> Created:
+        self._require(caller, "write")
+        if not caller.may_name(brief.tenant):
+            raise PermissionDenied("this caller cannot name that tenant")
+        if brief.policy.publish and not caller.allows("publish"):
+            # The audited bypass: a write-scoped credential created a brief with
+            # `publish: true` and the queue published it. Generating is not
+            # publishing; ask for the scope rather than quietly granting it.
+            raise PermissionDenied(
+                "creating a post that publishes needs the publish scope; "
+                "create it with policy.publish=false and publish it explicitly"
+            )
+        digest = payload_hash(brief)
+        existing = self.store.idempotent_record(brief.tenant, brief.idempotency_key)
+        if existing:
+            return self._replay(existing, digest)
+        post = Post(
+            id=f"post_{uuid.uuid4().hex[:16]}",
+            tenant=brief.tenant,
+            state=PostState.QUEUED,
+            brief=brief,
+            authority={"publish": caller.allows("publish"), "actor": caller.identity},
+            delivery={"state": "pending"},
+        )
+        job_id = f"job_{uuid.uuid4().hex[:12]}"
+        try:
+            self.store.create_post(
+                post, idempotency_key=brief.idempotency_key, payload_hash=digest
+            )
+        except sqlite3.IntegrityError:
+            # Two requests with one key raced. The loser reports what the winner
+            # wrote — or a conflict if the payloads differ.
+            existing = self.store.idempotent_record(brief.tenant, brief.idempotency_key)
+            if existing:
+                return self._replay(existing, digest)
+            raise
+        self.store.enqueue(job_id, post.id)
+        self.store.add_event(post.id, "created", {"mode": brief.mode, "format": brief.format})
+        return Created(post=post, job_id=job_id)
+
+    def _replay(self, existing: dict[str, str], digest: str) -> Created:
+        post = self.store.get_post(existing["id"])
+        if post is None:
+            raise NotFound(f"post not found: {existing['id']}")
+        # A row created before this release has no stored payload hash. Its
+        # brief is still the request, so it is hashed now rather than trusting
+        # the key: a legacy row must not become a hole in the conflict rule.
+        stored = existing.get("payload_hash") or payload_hash(post.brief)
+        if stored != digest:
+            raise Conflict(
+                "this idempotency key was used for a different payload; "
+                "reusing it would return a result that does not answer this request"
+            )
+        return Created(post=post, replay=True)
+
+    def find(self, tenant: str, idempotency_key: str) -> Post | None:
+        """The post a key already created for this tenant, if any."""
+        record = self.store.idempotent_record(tenant, idempotency_key)
+        return self.store.get_post(record["id"]) if record else None
+
+    def run(self, post_id: str) -> Post:
+        """Execute a queued post synchronously. The CLI's and MCP's wait path."""
+        return self.orchestrator.run(post_id)
+
+    # -- reads -----------------------------------------------------------
+    def get_post(self, post_id: str, caller: Caller) -> Post:
+        self._require(caller, "read")
+        return self._visible(post_id, caller)
+
+    def list_posts(
+        self,
+        caller: Caller,
+        *,
+        tenant: str = "",
+        state_filter: str = "",
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        self._require(caller, "read")
+        wanted = tenant or caller.tenant
+        if tenant and not caller.may_name(tenant):
+            raise PermissionDenied("this caller cannot read that tenant")
+        return self.store.list_posts(tenant=wanted, state=state_filter, limit=limit)
+
+    def artifact(self, post_id: str, locale: str, caller: Caller) -> Any:
+        post = self.get_post(post_id, caller)
+        found = post.artifact(locale)
+        if found is None:
+            raise NotFound(f"no {locale} artifact for {post_id}")
+        return found
+
+    def candidates(self, caller: Caller, *, tenant: str = "", limit: int = 20) -> list[dict]:
+        self._require(caller, "read")
+        wanted = tenant or caller.tenant
+        if tenant and not caller.may_name(tenant):
+            raise PermissionDenied("this caller cannot read that tenant")
+        from .providers import candidates as candidate_feed
+
+        source = candidate_feed.build_candidate_source(self.settings)
+        return [item.model_dump() for item in source.candidates(wanted, limit=limit)]
+
+    # -- decisions -------------------------------------------------------
+    def approve(
+        self,
+        post_id: str,
+        caller: Caller,
+        *,
+        reference: str = "",
+        approved_by: str = "",
+    ) -> Post:
+        self._require(caller, "approve")
+        post = self._actionable(post_id, caller)
+        if post.brief.policy.publish:
+            self._require(caller, "publish")
+        claimed = approved_by.strip()
+        if claimed and claimed != caller.identity:
+            # The approval is the owner's consent, and the only identity this
+            # service can trust is the authenticated one. A caller that names
+            # someone else is approving as them.
+            raise PermissionDenied(
+                "an approval is recorded against the authenticated caller, "
+                f"not against {claimed!r}"
+            )
+        return self.orchestrator.approve(
+            post_id, approved_by=caller.identity, reference=reference
+        )
+
+    def publish(self, post_id: str, caller: Caller) -> Post:
+        self._require(caller, "publish")
+        self._actionable(post_id, caller)
+        return self.orchestrator.publish(post_id)
+
+    def cancel(self, post_id: str, caller: Caller, reason: str = "") -> Post:
+        self._require(caller, "write")
+        self._actionable(post_id, caller)
+        return self.orchestrator.cancel(post_id, reason)
+
+    def retry(self, post_id: str, caller: Caller, reason: str = "") -> Post:
+        self._require(caller, "write")
+        self._actionable(post_id, caller)
+        return self.orchestrator.retry(post_id, reason)
+
+    # -- envelope --------------------------------------------------------
+    def envelope(self, post_id: str, caller: Caller) -> dict[str, Any]:
+        return generation_envelope(self.get_post(post_id, caller))
+
+    def overview(self, caller: Caller) -> dict[str, Any]:
+        """What this service can do for this caller, from its own configuration."""
+        voices = sorted(path.stem for path in Path(self.settings.voice_dir).glob("*.json"))
+        return {
+            "service": "editorial",
+            "version": "0.2.0",
+            "tenant": caller.tenant,
+            "scopes": sorted(caller.scopes),
+            "adapters": self.adapters.capabilities(),
+            "writers": [self.settings.writer],
+            "voices": voices or ["default"],
+            "formats": ["article", "page_update", "metadata", "social_copy"],
+            "deliverables": list(KINDS),
+            "approval": ["none", "auto", "owner"],
+            "evidence": ["url", "bundle"],
+        }
+
+
+def build(
+    settings: Settings,
+    *,
+    store: Store | None = None,
+    registry: Any = None,
+) -> tuple[Store, Any, Orchestrator, EditorialService]:
+    """Wire the one service. The three faces call this, never their own copy.
+
+    A caller may inject a store or a registry (tests do), but the policy that
+    decides what those objects are allowed to do is here, once.
+    """
+    from .adapters import Registry  # noqa: F401 - documented dependency
+    from .providers import candidates as candidate_feed
+    from .providers.research import build_discovery_chain
+    from .providers.writer import build_writer
+
+    store = store or Store(settings.db_path)
+    registry = registry or Registry(
+        artifact_dir=settings.artifact_dir,
+        enabled=settings.adapters,
+        webhook_allowed_hosts=settings.webhook_allowed_hosts,
+    )
+    orchestrator = Orchestrator(
+        store=store,
+        settings=settings,
+        writer=build_writer(settings),
+        adapters=registry,
+        candidate_source=candidate_feed.build_candidate_source(settings),
+        discovery=build_discovery_chain(settings),
+    )
+    service = EditorialService(
+        store=store, settings=settings, orchestrator=orchestrator, adapters=registry
+    )
+    return store, registry, orchestrator, service

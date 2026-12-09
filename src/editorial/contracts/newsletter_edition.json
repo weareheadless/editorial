@@ -1,0 +1,25 @@
+{
+  "$comment": "deliverable/1 — one newsletter edition: the selected items and the editor's introduction. Rendering and sending stay with the destination.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "locale", "title", "intro", "items"],
+  "properties": {
+    "schemaVersion": {"type": "string", "minLength": 1},
+    "kind": {"type": "string", "enum": ["newsletter_edition"]},
+    "locale": {"type": "string", "minLength": 2},
+    "title": {"type": "string"},
+    "intro": {"type": "string"},
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "url", "summary", "source_ids"],
+        "properties": {
+          "title": {"type": "string"},
+          "url": {"type": "string"},
+          "summary": {"type": "string"},
+          "source_ids": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

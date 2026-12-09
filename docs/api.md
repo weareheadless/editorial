@@ -5,16 +5,19 @@ All routes except `/healthz` require `Authorization: Bearer <token>`.
 | Method | Path | Scope | Purpose |
 |---|---|---|---|
 | GET | `/healthz` | none | Liveness. |
-| GET | `/v1/capabilities` | read | Adapters, writers, voices, formats, gates. |
-| POST | `/v1/posts` | write | Create a post from a brief. `202` with `post_id`, `job_id`. |
+| GET | `/v1/capabilities` | read | Adapters, writers, voices, formats, deliverables, gates. |
+| POST | `/v1/posts` | write | Create a post from a brief. `202` with `post_id`, `job_id`. A brief with `policy.publish=true` needs the `publish` scope as well. |
 | GET | `/v1/posts` | read | List posts for a tenant. |
 | GET | `/v1/posts/{id}` | read | Post, artifacts, receipts, events, job. |
 | GET | `/v1/posts/{id}/artifact/{locale}` | read | One artifact. |
-| POST | `/v1/posts/{id}/approve` | approve | Owner gate; publishes when policy says publish. |
-| POST | `/v1/posts/{id}/publish` | publish | Publish a ready post. |
+| POST | `/v1/posts/{id}/approve` | approve (+publish when the brief publishes) | Record the owner's approval, bound to the artifact hashes, and publish when policy says so. |
+| POST | `/v1/posts/{id}/publish` | publish | Publish a ready or approved post. Delivered locales at the same hash are skipped. |
 | POST | `/v1/posts/{id}/cancel` | write | Cancel a non-terminal post. |
 | POST | `/v1/posts/{id}/retry` | write | Requeue a held or failed post. |
 | GET | `/v1/candidates` | read | Candidate feed for a tenant. |
+| POST | `/v1/generations` | write (+publish when the brief publishes) | The same queue, returning a generation envelope. `202`, or `200` on replay. |
+| GET | `/v1/generations/{id}` | read | The generation envelope. |
+| POST | `/v1/generations/{id}/cancel` | write | Cancel and return the envelope. |
 
 ## Create
 
@@ -45,31 +48,73 @@ content-type: application/json
  "status_url": "/v1/posts/post_…"}
 ```
 
-A repeated `idempotency_key` returns `200` with the original `post_id` and
-`"idempotent_replay": true`.
+A repeated `idempotency_key` with the same payload returns `200` with the
+original `post_id` and `"idempotent_replay": true`. The same key with a
+**different payload** returns `409`: returning the first result would answer a
+request nobody made.
+
+Asking to publish is a separate capability. A token with `write` may create a
+post, but a brief with `policy.publish=true` is refused `403` unless the same
+token also has `publish`; without the scope, create a generation-only post and
+publish it explicitly.
+
+## Generation envelope
+
+`POST /v1/generations` takes the same brief and answers:
+
+```json
+{
+  "schemaVersion": "generation/1",
+  "requestId": "post_…",
+  "tenant": "…",
+  "state": "published",
+  "outcome": "completed_with_gaps",
+  "artifactsAvailable": true,
+  "artifacts": [
+    {"locale": "en", "deliverable": "article", "role": "original",
+     "parentRevision": "", "hash": "sha256:…", "status": "published",
+     "revision": 1, "document": {"kind": "article"}}
+  ],
+  "evidence": {"status": "partial", "supported": 4, "unassessed": 1,
+               "unsupported": 0, "needs_input": [{"assertion": "…", "why": "…"}]},
+  "delivery": {"state": "delivered", "locales": {"en": "delivered"}, "receipts": []},
+  "error": "",
+  "nextActions": ["read_artifact", "deliver"]
+}
+```
+
+`outcome`, `evidence` and `delivery` are separate fields on purpose: an artifact
+can exist, have been delivered, and still carry an assertion the checks could
+not assess. `completed_with_gaps` is the honest outcome for that, and it is not
+`completed`. Replaying the same request returns the stored envelope, byte for
+byte.
 
 ## Read
 
 `GET /v1/posts/{id}` returns the post plus:
 
-- `artifacts` keyed by locale, each with sources, claims and coverage;
+- `artifacts` keyed by locale, each with sources, claims, coverage, the typed
+  `document` and its own `evidence`;
 - `receipts` with the adapter, external id, URL, revision and whether the
   destination read back the same bytes;
 - `events`, the audit trail (`state.*`, `research.done`, `coverage.decided`,
-  `verification.pass`, `verification.stripped`, `approved`, `published`, `held`,
+  `verification.pass`, `approved`, `published`, `published.already`, `held`,
   `failed`, `callback.failed`);
-- `job`, for queue state.
+- `job`, for queue state;
+- `outcome`, `evidence` and `delivery`, the three results that used to be one
+  status. `held` with no artifact is `outcome: "needs_input"`; `held` with a
+  preserved draft is `outcome: "held"`.
 
 ## Errors
 
 | Status | Meaning |
 |---|---|
 | 401 | Missing or unknown token. |
-| 403 | Token belongs to another tenant or lacks the scope. |
-| 404 | No such post. |
-| 409 | Illegal state transition (e.g. approving a post that is not awaiting approval). |
+| 403 | Token belongs to another tenant, lacks the scope, or asked to publish without the publish scope. |
+| 404 | No such post — including another tenant's. |
+| 409 | Illegal state transition, a publish without the required approval, an artifact revised after approval, or an idempotency key reused with a different payload. |
 | 422 | Brief does not validate. |
-| 502 | Destination failed. |
+| 502 | Destination failed or stored a different revision. |
 | 503 | Destination adapter is not implemented or not configured. |
 
 The worker retries a `failed` post up to `EDITORIAL_MAX_ATTEMPTS` with backoff,

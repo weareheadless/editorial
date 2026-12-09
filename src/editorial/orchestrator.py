@@ -5,6 +5,12 @@ research, a review that could send a finished draft back, and an editor-in-chief
 that could refuse it after that — five model calls and four opinions on one
 article. None of them improved a piece; the input did. What remains is the work:
 read the research, write the article, prove the facts, publish it.
+
+The work is resumable. A worker can be killed while it researches, drafts or
+verifies, and the next one continues rather than starting over: the sources it
+read and the revisions it wrote are persisted as they are produced, so a restart
+neither loses a completed stage nor pays for it twice. A stage that never
+finished is retried; that is not duplication, it is the unit of work.
 """
 
 from __future__ import annotations
@@ -12,15 +18,24 @@ from __future__ import annotations
 import time
 import uuid
 from typing import Any, Callable
-from urllib.parse import urlparse
 
 import httpx
 
+from . import deliverables
 from . import social as social_artifacts
 from . import state
 from .adapters import AdapterError, Registry
 from .config import Settings
-from .models import Artifact, Brief, Post, PostState, Topic, Verdict, slugify, utcnow
+from .models import (
+    Artifact,
+    Post,
+    PostState,
+    Source,
+    Topic,
+    Verdict,
+    slugify,
+    utcnow,
+)
 from .providers import candidates as candidate_feed
 from .providers import images as image_provider
 from .providers import research as research_provider
@@ -36,6 +51,18 @@ from .providers.writer import (
     thin_sections,
 )
 from .store import Store
+
+# States a finished post may hold without the run doing anything else. A resume
+# is not an error: `ready` is a finished generation, `awaiting_approval` is one
+# waiting for its owner, and `published` is one that is done.
+SETTLED = {
+    PostState.READY,
+    PostState.AWAITING_APPROVAL,
+    PostState.PUBLISHED,
+    PostState.CANCELLED,
+    PostState.HELD,
+    PostState.FAILED,
+}
 
 
 class Hold(RuntimeError):
@@ -92,12 +119,22 @@ class Orchestrator:
             self.on_event(post.id, event_type, data)
 
     def _move(self, post: Post, target: PostState) -> Post:
+        if post.state == target:
+            post.updated_at = utcnow()
+            self.store.update_post(post)
+            return post
         state.check(post.state, target)
         post.state = target
         post.updated_at = utcnow()
         self.store.update_post(post)
         self._event(post, f"state.{target.value}")
         return post
+
+    def _ensure(self, post: Post, target: PostState) -> Post:
+        """Move to a stage only when the post is not already there."""
+        if post.state == target:
+            return post
+        return self._move(post, target)
 
     def _voice(self, post: Post) -> Voice:
         """A named profile when the caller has one, the site's own voice otherwise.
@@ -129,6 +166,8 @@ class Orchestrator:
     def _unique_slug(self, post: Post, artifact: Artifact) -> str:
         # A brief that names the URL fixes the slug: the destination already
         # knows where the page lives, and a retry must not drift to "-2".
+        from urllib.parse import urlparse
+
         target = urlparse(post.brief.target.url.strip())
         fixed = slugify(target.path.rstrip("/").rsplit("/", 1)[-1]) if target.path else ""
         if fixed:
@@ -152,12 +191,38 @@ class Orchestrator:
             suffix += 1
         return candidate
 
+    # -- persisted stage results -----------------------------------------
+    def _stored_sources(self, post: Post) -> list[Source]:
+        """The sources a previous attempt read, with their text restored.
+
+        Research is the expensive stage. A worker killed after it does not buy it
+        again; the source list is part of the post and the text is content
+        addressed in the store.
+        """
+        sources: list[Source] = []
+        for source in post.sources:
+            if not source.text:
+                source.text = self.store.load_source_text(source)
+            sources.append(source)
+        return sources
+
+    def _persist_draft(self, post: Post, artifact: Artifact) -> None:
+        """Store a draft the moment it exists, so a kill cannot lose it."""
+        artifact.post_id = post.id
+        artifact.deliverable = post.brief.artifact_kind
+        artifact.role = "localisation" if post.brief.kind == "translation" else "original"
+        artifact.parent_hash = post.brief.parent_artifact_hash
+        artifact.status = "draft"
+        artifact.content_hash = ""
+        self.store.put_artifact(artifact)
+        post.artifacts[artifact.locale] = artifact
+
     # -- pipeline --------------------------------------------------------
     def run(self, post_id: str) -> Post:
         post = self.store.get_post(post_id)
         if post is None:
             raise KeyError(post_id)
-        if post.state.terminal:
+        if post.state in SETTLED:
             return post
         started = time.monotonic()
         budget = post.brief.policy.total_deadline_seconds(len(post.brief.locales))
@@ -165,15 +230,19 @@ class Orchestrator:
 
         def guard() -> None:
             if time.monotonic() > deadline:
-                raise Timeout(
-                    f"the editorial deadline of {budget}s was exceeded"
-                )
+                raise Timeout(f"the editorial deadline of {budget}s was exceeded")
 
         try:
+            # A publish that was interrupted is resumed as a publish. Re-entering
+            # planning would re-write an artifact the destination may already
+            # hold, and would change the hash the first locale was delivered at.
+            if post.state == PostState.PUBLISHING:
+                return self.publish(post.id)
             if post.brief.format == "social":
                 return self._run_social(post)
 
-            self._move(post, PostState.PLANNING)
+            if post.state == PostState.QUEUED:
+                self._move(post, PostState.PLANNING)
             if post.brief.mode == "pick":
                 post.brief.topic = self._pick(post)
             guard()
@@ -189,47 +258,85 @@ class Orchestrator:
             if post.brief.format == "page_update" and coverage.disposition != "update_existing":
                 raise Hold("format=page_update needs an existing target or a close match")
 
-            self._move(post, PostState.RESEARCHING)
-            sources, errors = research_provider.gather(post.brief, discovery=self.discovery)
-            self._event(
-                post,
-                "research.done",
-                sources=[{"id": s.id, "url": s.url, "title": s.title} for s in sources],
-                errors=errors,
-            )
-            if len(sources) < max(1, post.brief.evidence.min_sources):
-                raise Hold(
-                    f"only {len(sources)} readable source(s); "
-                    f"the brief requires {post.brief.evidence.min_sources}"
+            sources = self._stored_sources(post)
+            if not sources:
+                if post.state == PostState.PLANNING:
+                    self._move(post, PostState.RESEARCHING)
+                sources, errors = research_provider.gather(
+                    post.brief, discovery=self.discovery
                 )
-            # The text each source was read as, kept so this post's verification
-            # can be repeated after it publishes. Without it the audit trail ended
-            # at the receipt and re-checking a live article reported every claim
-            # as unverified, because the text was never stored.
-            self.store.put_sources(sources)
+                self._event(
+                    post,
+                    "research.done",
+                    sources=[
+                        {"id": s.id, "url": s.url, "title": s.title} for s in sources
+                    ],
+                    errors=errors,
+                )
+                if len(sources) < max(1, post.brief.evidence.min_sources):
+                    raise Hold(
+                        f"only {len(sources)} readable source(s); "
+                        f"the brief requires {post.brief.evidence.min_sources}"
+                    )
+                # The source list and the text each source was read as are kept
+                # before drafting. A restart reads them back rather than paying
+                # for the same pages again.
+                post.sources = [
+                    Source(
+                        id=s.id,
+                        url=s.url,
+                        final_url=s.final_url,
+                        title=s.title,
+                        publisher=s.publisher,
+                        published_at=s.published_at,
+                        fetched_at=s.fetched_at,
+                        sha256=s.sha256,
+                        passages=list(s.passages),
+                    )
+                    for s in sources
+                ]
+                self.store.put_sources(sources)
+                self.store.update_post(post)
             guard()
 
-            self._move(post, PostState.DRAFTING)
             for locale in post.brief.locales:
                 guard()
-                if post.state != PostState.DRAFTING:
+                artifact = post.artifacts.get(locale)
+                if (
+                    artifact is not None
+                    and artifact.content_hash
+                    and artifact.status in {"verified", "incomplete", "published"}
+                ):
+                    # A completed locale is not drafted again. This is the other
+                    # half of resume: the work that finished stays finished.
+                    continue
+                if artifact is None:
+                    self._ensure(post, PostState.DRAFTING)
+                    artifact = self.writer.write(
+                        brief=post.brief,
+                        voice=voice,
+                        locale=locale,
+                        sources=sources,
+                    )
+                    artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
+                    artifact.editorial.update(
+                        {
+                            "question": post.brief.topic.question,
+                            "angle": post.brief.topic.angle,
+                            "started_at": utcnow().isoformat(),
+                        }
+                    )
+                    self._persist_draft(post, artifact)
+                elif post.state in {PostState.PLANNING, PostState.RESEARCHING}:
+                    # A stored draft can be reached from planning only by way of
+                    # drafting; there is no planning → verifying edge.
                     self._move(post, PostState.DRAFTING)
-                artifact = self.writer.write(
-                    brief=post.brief,
-                    voice=voice,
-                    locale=locale,
-                    sources=sources,
-                )
-                artifact.post_id = post.id
-                artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
-                artifact.editorial.update(
-                    {
-                        "question": post.brief.topic.question,
-                        "angle": post.brief.topic.angle,
-                        "started_at": utcnow().isoformat(),
-                    }
-                )
-                self._move(post, PostState.VERIFYING)
+                self._ensure(post, PostState.VERIFYING)
+                if not artifact.content_hash:
+                    # A draft restored from the store carries no source text (an
+                    # artifact never does); put it back so the resumed check is
+                    # the same check.
+                    self.store.rehydrate(artifact)
                 artifact = self._verify_loop(post, artifact, voice)
 
                 # The caller's paths are the only internal ones that exist on
@@ -286,11 +393,14 @@ class Orchestrator:
 
                 artifact.slug = self._unique_slug(post, artifact)
                 artifact.content_hash = artifact.fingerprint()
-                artifact.status = "verified"
+                gaps = verifier.gaps(artifact)
+                artifact.status = "verified" if not gaps else "incomplete"
+                artifact.evidence = self._artifact_evidence(artifact)
                 artifact.coverage = coverage
                 artifact.editorial["finished_at"] = utcnow().isoformat()
                 artifact.meta_title = artifact.meta_title or artifact.title
                 artifact.meta_description = artifact.meta_description or artifact.excerpt
+                artifact.document = deliverables.document_for(artifact)
                 self.store.put_artifact(artifact)
                 post.artifacts[locale] = artifact
                 self._event(
@@ -300,16 +410,34 @@ class Orchestrator:
                     revision=artifact.revision,
                     content_hash=artifact.content_hash,
                     claims=len(artifact.claims),
+                    unassessed=len(gaps),
                     words=artifact.word_count(),
                 )
 
+            self._ensure(post, PostState.VERIFYING)
+            self._record_evidence(post)
             if post.brief.policy.publish:
                 if post.brief.policy.approval == "owner":
+                    post.outcome = self._outcome(post)
+                    post.delivery = {"state": "pending", "reason": "awaiting owner approval"}
+                    self.store.update_post(post)
                     self._move(post, PostState.AWAITING_APPROVAL)
                     self._event(post, "approval.requested", policy="owner")
                 else:
-                    self.publish(post.id)
+                    # The brief asked the pipeline to publish. That is a grant the
+                    # creating caller had to hold; a resumed job must not acquire
+                    # a permission the request never had.
+                    if post.authority and not post.authority.get("publish"):
+                        raise state.TransitionError(
+                            "this post was created without permission to publish"
+                        )
+                    post.outcome = self._outcome(post)
+                    self.store.update_post(post)
+                    return self.publish(post.id)
             else:
+                post.outcome = self._outcome(post)
+                post.delivery = {"state": "not_requested"}
+                self.store.update_post(post)
                 self._move(post, PostState.READY)
             return self.store.get_post(post.id) or post
 
@@ -331,13 +459,28 @@ class Orchestrator:
         claim is unsupported, the copy drifted, or the brand has no right to
         promote the subject.
         """
-        self._move(post, PostState.PLANNING)
-        self._move(post, PostState.DRAFTING)
+        if post.state == PostState.QUEUED:
+            self._move(post, PostState.PLANNING)
+        if post.state in {PostState.PLANNING, PostState.RESEARCHING}:
+            self._move(post, PostState.DRAFTING)
         for locale in post.brief.locales:
             if locale not in post.brief.social.copy_by_locale:
                 raise Hold(f"{locale} has no commissioned copy")
             artifact = social_artifacts.build_artifact(post.brief, locale, post.id)
             issues = social_artifacts.verify(post.brief, artifact, locale)
+            artifact.deliverable = "social_copy"
+            artifact.document = deliverables.document_for(artifact)
+            social_claims = artifact.social.claims if artifact.social else []
+            supported = sum(1 for claim in social_claims if claim.verdict == "supported")
+            unsupported = sum(1 for claim in social_claims if claim.verdict != "supported")
+            artifact.evidence = {
+                "status": "unsupported" if unsupported else ("supported" if supported else "none"),
+                "supported": supported,
+                "unassessed": 0,
+                "unsupported": unsupported,
+                "needs_input": [],
+                "advisory": list(artifact.social.uncited) if artifact.social else [],
+            }
             if issues:
                 artifact.status = "held"
                 artifact.editorial["social_issues"] = issues
@@ -357,7 +500,11 @@ class Orchestrator:
                 claims=len(artifact.social.claims) if artifact.social else 0,
                 surface="social",
             )
-        self._move(post, PostState.VERIFYING)
+        self._ensure(post, PostState.VERIFYING)
+        self._record_evidence(post)
+        post.outcome = self._outcome(post)
+        post.delivery = {"state": "not_requested"}
+        self.store.update_post(post)
         self._move(post, PostState.READY)
         return self.store.get_post(post.id) or post
 
@@ -387,6 +534,13 @@ class Orchestrator:
             artifact.post_id = post.id
             artifact.revision += 1
             artifact.id = f"art_{post.id}_{artifact.locale}_r{artifact.revision}"
+            artifact.deliverable = post.brief.artifact_kind
+            # Each rewrite is stored before the next paid round, so a kill
+            # during a correction does not throw the correction away.
+            artifact.status = "draft"
+            artifact.content_hash = ""
+            self.store.put_artifact(artifact)
+            post.artifacts[artifact.locale] = artifact
             issues = verifier.verify(artifact, context=context)
             self._event(
                 post,
@@ -404,9 +558,6 @@ class Orchestrator:
             artifact.status = "held"
             artifact.editorial["hold"] = {
                 "reason": f"{len(issues)} unproved fact(s) after {attempt} correction round(s)",
-                # The issues themselves, not just a count: the aggregate figure
-                # issue names no claim, so `unsupported` alone left a hold
-                # record that said what was wrong nowhere.
                 "issues": [str(issue)[:300] for issue in issues],
                 "unsupported": [
                     {"text": claim.text[:300], "source_id": claim.source_id,
@@ -417,11 +568,115 @@ class Orchestrator:
             artifact.post_id = post.id
             self.store.put_artifact(artifact)
             post.artifacts[artifact.locale] = artifact
+            self._record_evidence(post)
             raise Hold(
                 f"{artifact.locale} has {len(issues)} unproved fact(s) after "
                 f"{attempt} correction round(s)"
             )
         return artifact
+
+    # -- the four results -------------------------------------------------
+    def _artifact_evidence(self, artifact: Artifact) -> dict[str, Any]:
+        """What the checks established about one artifact."""
+        counts = {"supported": 0, "unassessed": 0, "unsupported": 0}
+        for claim in artifact.claims:
+            if claim.support in counts:
+                counts[claim.support] += 1
+        gaps = verifier.gaps(artifact)
+        if counts["unsupported"]:
+            status = "unsupported"
+        elif counts["unassessed"]:
+            status = "partial"
+        elif counts["supported"]:
+            status = "supported"
+        else:
+            status = "none"
+        return {
+            "status": status,
+            **counts,
+            "needs_input": gaps[:20],
+        }
+
+    def _record_evidence(self, post: Post) -> None:
+        """What the checks established, kept apart from what the destination did.
+
+        An ``unassessed`` assertion is not a failure and not a proof: it is a gap
+        the caller can read. Recording it here is what stops an incomplete result
+        from being described as verified.
+        """
+        counts = {"supported": 0, "unassessed": 0, "unsupported": 0, "removed": 0}
+        needs: list[dict[str, Any]] = []
+        advisory: list[dict[str, Any]] = []
+        for artifact in post.artifacts.values():
+            evidence = artifact.evidence or self._artifact_evidence(artifact)
+            for name in ("supported", "unassessed", "unsupported"):
+                counts[name] += int(evidence.get(name) or 0)
+            needs.extend(evidence.get("needs_input") or [])
+            advisory.extend(artifact.evidence.get("advisory") or [])
+            advisory.extend(artifact.editorial.get("advisory") or [])
+        if not any(counts.values()):
+            status = "none"
+        elif counts["unsupported"]:
+            status = "unsupported"
+        elif counts["unassessed"]:
+            status = "partial"
+        else:
+            status = "supported"
+        post.evidence = {
+            "status": status,
+            "supported": counts["supported"],
+            "unassessed": counts["unassessed"],
+            "unsupported": counts["unsupported"],
+            "needs_input": needs[:50],
+            "advisory": advisory[:50],
+            "locales": {
+                locale: dict(artifact.evidence)
+                for locale, artifact in sorted(post.artifacts.items())
+            },
+        }
+
+    def _outcome(self, post: Post) -> str:
+        evidence = post.evidence or {}
+        if evidence.get("status") == "partial":
+            return "completed_with_gaps"
+        if not post.artifacts:
+            return "needs_input"
+        return "completed"
+
+    def _delivery_state(self, post: Post) -> dict[str, Any]:
+        delivered = []
+        missing = []
+        receipts = []
+        for locale in post.brief.locales:
+            artifact = post.artifacts.get(locale)
+            receipt = None
+            if artifact is not None:
+                receipt = self.store.receipt_for(post.id, locale, artifact.content_hash)
+            if receipt is not None:
+                delivered.append(locale)
+                receipts.append(
+                    {
+                        "locale": locale,
+                        "content_hash": receipt.revision,
+                        "url": receipt.url,
+                        "external_id": receipt.external_id,
+                        "verified": receipt.verified,
+                    }
+                )
+            else:
+                missing.append(locale)
+        if not missing:
+            state_name = "delivered"
+        elif delivered:
+            state_name = "partial"
+        else:
+            state_name = "pending"
+        return {
+            "state": state_name,
+            "locales": {locale: "delivered" for locale in delivered}
+            | {locale: "missing" for locale in missing},
+            "receipts": receipts,
+        }
 
     def _hold(
         self,
@@ -437,6 +692,9 @@ class Orchestrator:
             # caller can tell a standing problem from a research gap. The prose
             # stays as the human-readable summary.
             post.refusal = {**refusal.model_dump(), "stage": stage}
+        self._record_evidence(post)
+        post.outcome = "held" if post.artifacts else "needs_input"
+        self.store.update_post(post)
         self._move(post, PostState.HELD)
         post.error = reason[:2000]
         self.store.update_post(post)
@@ -445,6 +703,7 @@ class Orchestrator:
 
     def _fail(self, post: Post, reason: str) -> Post:
         post.error = reason[:2000]
+        post.outcome = "failed"
         if state.can(post.state, PostState.FAILED):
             self._move(post, PostState.FAILED)
         else:
@@ -455,6 +714,30 @@ class Orchestrator:
         return post
 
     # -- explicit actions ------------------------------------------------
+    def _approval_gate(self, post: Post) -> None:
+        """An owner-approval post publishes only against a recorded approval.
+
+        The approval names the exact artifacts it approved. A post revised after
+        approval is a different piece, and publishing it on the old consent — or
+        with no consent at all — is the bypass the audit reproduced.
+        """
+        if post.brief.policy.approval != "owner":
+            return
+        approval = post.approval or {}
+        if not approval.get("approved_at"):
+            raise state.TransitionError(
+                f"post {post.id} requires owner approval before it can publish"
+            )
+        hashes = approval.get("hashes") or {}
+        for locale in post.brief.locales:
+            artifact = post.artifacts.get(locale)
+            if artifact is None:
+                continue
+            if hashes.get(locale) != artifact.content_hash:
+                raise state.TransitionError(
+                    f"the {locale} artifact changed after approval; approve the new hash"
+                )
+
     def approve(self, post_id: str, *, approved_by: str, reference: str = "") -> Post:
         post = self.store.get_post(post_id)
         if post is None:
@@ -466,20 +749,36 @@ class Orchestrator:
         post.approval = {
             "approved_by": approved_by,
             "reference": reference,
+            "hashes": {
+                locale: artifact.content_hash
+                for locale, artifact in post.artifacts.items()
+                if artifact.content_hash
+            },
             "approved_at": utcnow().isoformat(),
         }
         post.updated_at = utcnow()
         self.store.update_post(post)
         self._event(post, "approved", approved_by=approved_by, reference=reference)
-        post.state = PostState.READY
+        if post.brief.policy.publish:
+            return self.publish(post_id)
+        post.delivery = {"state": "not_requested"}
         self.store.update_post(post)
-        return self.publish(post_id)
+        self._move(post, PostState.READY)
+        return post
 
     def publish(self, post_id: str) -> Post:
         post = self.store.get_post(post_id)
         if post is None:
             raise KeyError(post_id)
-        allowed = {PostState.READY, PostState.VERIFYING, PostState.PUBLISHING}
+        allowed = {
+            PostState.READY,
+            PostState.VERIFYING,
+            PostState.PUBLISHING,
+            # An owner-approval post is publishable only once its approval is
+            # recorded; `_approval_gate` is what decides that, so the state list
+            # does not have to be a second opinion on consent.
+            PostState.AWAITING_APPROVAL,
+        }
         # A revision of an article that is already live can be applied again: the
         # first pass may have shipped and still need a correction, and the update
         # path replaces the post rather than creating a second one. A *new* post
@@ -490,15 +789,46 @@ class Orchestrator:
             raise state.TransitionError(f"post {post_id} is {post.state.value}, not ready to publish")
         if not post.artifacts:
             raise state.TransitionError(f"post {post_id} has no verified artifact")
+        # The authorisation the creating caller held is used where it belongs:
+        # when the *request itself* asks to publish. An explicit publish call is
+        # authorised by the caller making it, which the service checks.
+        self._approval_gate(post)
         if post.state != PostState.PUBLISHING:
             self._move(post, PostState.PUBLISHING)
         adapter = self.adapters.get(post.brief.destination.adapter)
         try:
             for locale in post.brief.locales:
-                artifact = post.artifacts[locale]
+                artifact = post.artifacts.get(locale)
+                if artifact is None:
+                    raise state.TransitionError(
+                        f"post {post_id} has no artifact for {locale}"
+                    )
+                # Delivery is idempotent per locale and content hash. A locale
+                # that already landed at exactly this revision is not handed to
+                # the destination again; that is how a retry published the
+                # English edition twice.
+                already = self.store.receipt_for(post.id, locale, artifact.content_hash)
+                if already is not None:
+                    self._event(
+                        post,
+                        "published.already",
+                        locale=locale,
+                        revision=already.revision,
+                        url=already.url,
+                    )
+                    continue
                 result = adapter.publish(
                     post=post, artifact=artifact, destination=post.brief.destination
                 )
+                # The receipt is the destination's statement that it stored this
+                # artifact. A receipt at another revision is an error, not a
+                # warning: the thing a reader would see is not the thing that was
+                # reviewed.
+                if not result.verified or result.revision != artifact.content_hash:
+                    raise AdapterError(
+                        f"{result.adapter} stored {result.revision or 'no revision'!r} "
+                        f"for {locale}, not {artifact.content_hash!r}"
+                    )
                 self.store.add_receipt(result)
                 post.receipts.append(result)
                 artifact.status = "published"
@@ -514,9 +844,13 @@ class Orchestrator:
                     revision=result.revision,
                 )
         except AdapterError as exc:
+            post.delivery = self._delivery_state(post)
             return self._fail(post, str(exc))
         except Exception as exc:  # noqa: BLE001
+            post.delivery = self._delivery_state(post)
             return self._fail(post, f"publish failed: {type(exc).__name__}: {exc}")
+        post.delivery = self._delivery_state(post)
+        self.store.update_post(post)
         self._move(post, PostState.PUBLISHED)
         self._callback(post)
         return self.store.get_post(post.id) or post
@@ -527,6 +861,7 @@ class Orchestrator:
             raise KeyError(post_id)
         if post.state.terminal:
             return post
+        post.outcome = "cancelled"
         self._move(post, PostState.CANCELLED)
         self._event(post, "cancelled", reason=reason)
         return post
@@ -541,6 +876,8 @@ class Orchestrator:
             )
         post.state = PostState.QUEUED
         post.error = ""
+        post.outcome = ""
+        post.delivery = {"state": "not_requested"}
         post.updated_at = utcnow()
         self.store.update_post(post)
         job = self.store.job_for_post(post.id)

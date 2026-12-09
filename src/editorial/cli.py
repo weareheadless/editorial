@@ -1,17 +1,21 @@
-"""Command line: run the service, or run one brief end to end."""
+"""Command line: run the service, or run one brief end to end.
+
+The command line is an operator: it acts for the tenant whose brief it was given
+and holds every capability locally. It is a thin adapter over the same
+application service HTTP and MCP use, so a replay, a tenant rule or an approval
+gate cannot behave differently here.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-import uuid
 from typing import Any
 
-from .api import create_app
 from .config import Settings
-from .models import Brief, Post, PostState
-from .orchestrator import Orchestrator
+from .models import Brief, PostState
+from .service import Caller, EditorialService, build as build_service
 from .store import Store
 
 
@@ -21,32 +25,14 @@ def _settings() -> Settings:
     return settings
 
 
-def _orchestrator(settings: Settings) -> tuple[Store, Orchestrator]:
-    from .adapters import Registry
-    from .providers import candidates as candidate_feed
-    from .providers.research import build_discovery_chain
-    from .providers.writer import build_writer
-
-    store = Store(settings.db_path)
-    registry = Registry(
-        artifact_dir=settings.artifact_dir,
-        enabled=settings.adapters,
-        webhook_allowed_hosts=settings.webhook_allowed_hosts,
-    )
-    orchestrator = Orchestrator(
-        store=store,
-        settings=settings,
-        writer=build_writer(settings),
-        adapters=registry,
-        candidate_source=candidate_feed.build_candidate_source(settings),
-        discovery=build_discovery_chain(settings),
-    )
-    return store, orchestrator
+def _service(settings: Settings) -> tuple[Store, EditorialService]:
+    store, _registry, _orchestrator, service = build_service(settings)
+    return store, service
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     settings = _settings()
-    store, orchestrator = _orchestrator(settings)
+    store, service = _service(settings)
     path = args.brief
     if path == "-":
         raw = sys.stdin.read()
@@ -54,21 +40,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         with open(path, encoding="utf-8") as handle:
             raw = handle.read()
     brief = Brief.model_validate_json(raw)
-    # The API and MCP surfaces already treat the key as the identity of the
-    # brief; the command line is how cron runs, so it must too. A second run in
-    # the same week reports the existing post instead of buying another one.
-    existing_id = store.find_idempotent(brief.tenant, brief.idempotency_key)
-    post = store.get_post(existing_id) if existing_id else None
-    if post is None:
-        post = Post(
-            id=f"post_{uuid.uuid4().hex[:16]}",
-            tenant=brief.tenant,
-            state=PostState.QUEUED,
-            brief=brief,
-        )
-        store.create_post(post, idempotency_key=brief.idempotency_key)
-        store.enqueue(f"job_{uuid.uuid4().hex[:12]}", post.id)
-    result = orchestrator.run(post.id)
+    caller = Caller.operator(brief.tenant)
+    try:
+        created = service.create_post(brief, caller)
+    except Exception as exc:  # noqa: BLE001 - reported, not a traceback
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    # A second run in the same week reports the existing post instead of buying
+    # another one; the service decides that from the key and the payload.
+    result = service.run(created.post.id)
     payload = result.model_dump(mode="json")
     payload["events"] = store.events(result.id)
     print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -77,6 +57,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
+
+    from .api import create_app
 
     settings = _settings()
     if args.port:
@@ -102,19 +84,51 @@ def cmd_publish(args: argparse.Namespace) -> int:
     written, and publishing one locale at a time was the only way to run that.
     """
     settings = _settings()
-    store, orchestrator = _orchestrator(settings)
+    store, service = _service(settings)
     post = store.get_post(args.post)
     if post is None:
         print(f"no such post: {args.post}", file=sys.stderr)
         return 2
-    result = orchestrator.publish(post.id)
+    try:
+        result = service.publish(post.id, Caller.operator(post.tenant))
+    except Exception as exc:  # noqa: BLE001
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     print(json.dumps({
         "post_id": result.id,
         "state": result.state.value,
+        "outcome": result.outcome,
         "error": result.error,
+        "delivery": result.delivery,
         "receipts": [{"locale": r.locale, "url": r.url, "verified": r.verified} for r in result.receipts],
     }, indent=2, ensure_ascii=False))
     return 0 if result.state in {PostState.PUBLISHED} else 1
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    """Record the owner's approval, then publish if the brief asked for it."""
+    settings = _settings()
+    store, service = _service(settings)
+    post = store.get_post(args.post)
+    if post is None:
+        print(f"no such post: {args.post}", file=sys.stderr)
+        return 2
+    try:
+        result = service.approve(
+            post.id,
+            Caller.operator(post.tenant),
+            reference=args.reference,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({
+        "post_id": result.id,
+        "state": result.state.value,
+        "approved_by": result.approval.get("approved_by", ""),
+        "receipts": [{"locale": r.locale, "url": r.url, "verified": r.verified} for r in result.receipts],
+    }, indent=2, ensure_ascii=False))
+    return 0 if result.state in {PostState.PUBLISHED, PostState.READY} else 1
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
@@ -148,13 +162,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
         store.rehydrate(artifact)
         missing_text = [source.id for source in artifact.sources if not source.text]
         issues = verifier.verify(artifact, context=post.brief.evidence.context)
+        gaps = verifier.gaps(artifact)
         report["locales"][locale] = {
             "revision": artifact.revision,
             "content_hash": artifact.content_hash,
             "status": artifact.status,
             "words": artifact.word_count(),
             "claims": len(artifact.claims),
-            "supported": sum(1 for c in artifact.claims if c.verdict == "supported"),
+            "supported": sum(1 for c in artifact.claims if c.support == "supported"),
+            "unassessed": gaps,
             "unsupported": [c.text[:160] for c in verifier.unsupported(artifact)],
             "issues": issues,
             # Sources kept from before the text was stored cannot be re-checked.
@@ -187,6 +203,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     publish.add_argument("post", help="post id")
     publish.set_defaults(func=cmd_publish)
+
+    approve = sub.add_parser(
+        "approve", help="record the owner's approval for a post and publish it"
+    )
+    approve.add_argument("post", help="post id")
+    approve.add_argument("--reference", default="", help="where the approval was given")
+    approve.set_defaults(func=cmd_approve)
 
     verify = sub.add_parser(
         "verify", help="re-run verification on a post that already shipped"

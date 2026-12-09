@@ -6,6 +6,8 @@ that owns the destination.
 - `POST /v1/posts` — brief in, job out. The worker researches, plans, drafts,
   verifies claims against the sources it actually read, and packages a post
   with a content hash.
+- `POST /v1/generations` — the same queue, returning an envelope in which the
+  outcome, the evidence status and the delivery state are separate fields.
 - `GET /v1/posts/{id}` — the artifact, provenance, claims, receipts and every
   state change.
 - `POST /v1/posts/{id}/approve` — the owner gate, when the brief asks for one.
@@ -40,11 +42,13 @@ curl -s localhost:8790/v1/capabilities -H 'authorization: Bearer dev-token'
 ## What is real, what is not
 
 Implemented: the contract, the state machine, durable jobs with leases and
-retries, evidence fetching and bundle ingest, topic research (DeepSeek deep
-search for the pages that know a subject, then Fetch for their own text),
-coverage decisions, claim verification with literal citations, correction
-rounds, hold/strip policy, content hashing, approval, publish receipts,
-filesystem and webhook adapters, HTTP + MCP surfaces, candidate feed.
+resumable stages, evidence fetching and bundle ingest, topic research (DeepSeek
+deep search for the pages that know a subject, then Fetch for their own text),
+coverage decisions, claim verification that separates quotation authenticity
+from semantic support, correction rounds, hold policy, content hashing,
+approval bound to artifact hashes, publish receipts, six typed deliverables,
+filesystem and webhook adapters, HTTP + MCP surfaces, the generation envelope
+and the candidate feed.
 
 Deliberately not implemented yet: Payload, Wix Blog, Worker/D1 and Lemmy
 adapters (listed as unavailable in `/v1/capabilities`), generated images, cost

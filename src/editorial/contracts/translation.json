@@ -1,0 +1,23 @@
+{
+  "$comment": "deliverable/1 — a localisation. It names the parent artifact's content hash; the parent is never inferred from a locale list.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "locale", "parent", "targetKind", "document"],
+  "properties": {
+    "schemaVersion": {"type": "string", "minLength": 1},
+    "kind": {"type": "string", "enum": ["translation"]},
+    "locale": {"type": "string", "minLength": 2},
+    "parent": {
+      "type": "object",
+      "required": ["artifact_hash"],
+      "properties": {
+        "artifact_hash": {"type": "string", "minLength": 8},
+        "locale": {"type": "string"}
+      }
+    },
+    "targetKind": {
+      "type": "string",
+      "enum": ["article", "guide", "newsletter_edition", "social_copy", "site_copy"]
+    },
+    "document": {"type": "object"}
+  }
+}
