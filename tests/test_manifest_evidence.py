@@ -272,6 +272,12 @@ def test_a_manifest_with_no_passage_holds_rather_than_inventing_evidence(
     assert result.artifacts == {}
     assert "no readable passage" in result.error
     assert "crawl_unavailable" in result.error
+    # A held post still names the composition it held on: the durable record,
+    # not just the message, has to say which manifest to go and repair.
+    assert result.evidence_source["hash"] == HASH
+    assert [gap["field"] for gap in result.evidence_source["gaps"]] == ["crawl_unavailable"]
+    stored = store.get_post(post.id)
+    assert stored.evidence_source["hash"] == HASH
 
 
 # -- one statement of where the evidence came from ---------------------------
