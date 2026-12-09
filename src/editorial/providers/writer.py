@@ -121,31 +121,11 @@ def _sources_prompt(sources: list[Source], budget: int = 6000) -> str:
 # the caller: `format: "article"` used to select the how-to instruction for every
 # tenant in the fleet, which is why a local studio's piece arrived as eleven
 # identical "Step N" sections.
-def _write_prompt(
-    *,
-    brief: Brief,
-    locale: str,
-    sources: list[Source],
-    previous: Artifact | None = None,
-    issues: list[str] | None = None,
-) -> str:
-    """What the writer is told.
+def _assignment(brief: Brief) -> list[str]:
+    """The commission and the reader: what the piece is about, and for whom.
 
-    Almost nothing on purpose. The pipeline's job is to put the research in front
-    of the writer and get a piece back; every instruction added here is a decision
-    taken away from the person doing the writing. Two earlier versions of this
-    function are the evidence. One handed over sixteen to twenty-eight sentences
-    copied out of the sources and said every factual sentence must be one of
-    them, which made an English article about Spanish reporting impossible. The
-    next removed the sentences but still demanded the source sentence behind each
-    fact, so the writer spent its effort hunting Spanish sentences and putting
-    them in the English prose.
-
-    What remains is the assignment and the material: what the piece is about, who
-    reads it, how it sounds, the research's own reading, the documents, and the
-    one mechanical requirement — name the document for each fact, because that is
-    how the facts get checked. Nothing here says how to structure the argument,
-    how long a section should be, whether to quote, or what shape the piece takes.
+    Shared by the article prompt and the guide prompt so the two cannot drift
+    into two accounts of the same assignment.
     """
     business = brief.business
     parts = [f"Write the piece. {brief.topic.question}".strip()]
@@ -172,6 +152,36 @@ def _write_prompt(
             "What the research found, in the words of the analyst who did it:\n\n"
             + brief.evidence.context.strip()[:8000]
         )
+    return parts
+
+
+def _write_prompt(
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    previous: Artifact | None = None,
+    issues: list[str] | None = None,
+) -> str:
+    """What the writer is told.
+
+    Almost nothing on purpose. The pipeline's job is to put the research in front
+    of the writer and get a piece back; every instruction added here is a decision
+    taken away from the person doing the writing. Two earlier versions of this
+    function are the evidence. One handed over sixteen to twenty-eight sentences
+    copied out of the sources and said every factual sentence must be one of
+    them, which made an English article about Spanish reporting impossible. The
+    next removed the sentences but still demanded the source sentence behind each
+    fact, so the writer spent its effort hunting Spanish sentences and putting
+    them in the English prose.
+
+    What remains is the assignment and the material: what the piece is about, who
+    reads it, how it sounds, the research's own reading, the documents, and the
+    one mechanical requirement — name the document for each fact, because that is
+    how the facts get checked. Nothing here says how to structure the argument,
+    how long a section should be, whether to quote, or what shape the piece takes.
+    """
+    parts = _assignment(brief)
     if previous is not None and issues:
         parts.append(
             "The fact check rejected these, so fix or remove them:\n- "
@@ -216,6 +226,71 @@ def _write_prompt(
         "sentence a screen reader says and a search engine reads, describing what "
         "the photograph shows in the context of this piece — one plain sentence, "
         "no \"image of\", no keyword stuffing."
+    )
+    return "\n\n".join(parts)
+
+
+def _guide_prompt(
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    previous: Artifact | None = None,
+    issues: list[str] | None = None,
+) -> str:
+    """The guide's own instruction, and the passage ids a paragraph may name.
+
+    A guide is structure the destination renders, so the writer is asked for the
+    sections it would have written anyway, each paragraph carrying the passages
+    it rests on. Nothing about how to write them is added here: the assignment is
+    the same one the article prompt carries, and the only new sentences are the
+    document's shape and where a passage id comes from.
+    """
+    parts = _assignment(brief)
+    if previous is not None and issues:
+        parts.append(
+            "The fact check rejected these, so fix or remove them:\n- "
+            + "\n- ".join(issues[:20])
+        )
+    if previous is not None:
+        where = (previous.document or {}).get("sections") or previous.body_markdown
+        parts.append(f"Your previous draft:\n{json.dumps(where, ensure_ascii=False)[:14000]}")
+
+    catalogue = []
+    for source in sources:
+        if not source.text:
+            continue
+        blocks = []
+        for position, passage in enumerate(source.passages or [source.text[:6000]]):
+            passage_id = (
+                source.passage_ids[position]
+                if position < len(source.passage_ids or [])
+                else ""
+            )
+            opened = (
+                f"<passage id=\"{passage_id}\">" if passage_id else "<passage>"
+            )
+            blocks.append(f"{opened}{passage}</passage>")
+        catalogue.append(
+            f"<source id=\"{source.id}\" url=\"{source.url}\" "
+            f"title=\"{source.title}\" published=\"{source.published_at}\">\n"
+            + "\n".join(blocks)
+            + "\n</source>"
+        )
+    parts.append("The reporting, passage by passage:\n\n" + "\n\n".join(catalogue))
+    parts.append(
+        f"Write it in {locale}. This is the city guide page itself: at least four "
+        "sections, each with at least two paragraphs, and distinct headings.\n\n"
+        "Return JSON: {title, dek, slug, excerpt, sections: [{heading, paragraphs: "
+        "[{text, source_ids}]}], claims: [{text, source_id}]}.\n"
+        "In sections, source_ids is the list of passage ids a paragraph rests on, "
+        "exactly as they appear in the reporting. A paragraph that states a fact no "
+        "passage supports must name none rather than an id it was not given.\n"
+        "In claims, text is a factual statement the guide makes and source_id is the "
+        "document that establishes it — that is how the facts are checked, and a "
+        "statement you cannot attribute is one you must not make.\n"
+        "excerpt is the standfirst a reader sees under the headline: one or two "
+        "sentences, at most 300 characters, ending on a full stop."
     )
     return "\n\n".join(parts)
 
@@ -478,22 +553,8 @@ def strip_internal_ids(body: str) -> str:
     return cleaned
 
 
-def _artifact_from_payload(
-    data: dict[str, Any],
-    *,
-    brief: Brief,
-    locale: str,
-    sources: list[Source],
-    model: str,
-) -> Artifact:
-    title = str(data.get("title") or "").strip()[:160]
-    body = strip_internal_ids(str(data.get("body_markdown") or "").strip())
-    if len(title) < 8:
-        raise WriterError("draft has no usable title")
-    if len(body) < 120:
-        raise WriterError("draft body is too short to review")
-    body = normalize_headings(body)
-    source_ids = {source.id for source in sources}
+def _claims_from_payload(data: dict[str, Any]) -> list[Claim]:
+    """The facts the draft attributes, and a refusal when it attributes none."""
     claims: list[Claim] = []
     for row in data.get("claims") or []:
         if not isinstance(row, dict):
@@ -520,6 +581,25 @@ def _artifact_from_payload(
         raise WriterError(
             "the draft attributed none of its facts to a source, so it has no evidence"
         )
+    return claims
+
+
+def _artifact_from_payload(
+    data: dict[str, Any],
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    model: str,
+) -> Artifact:
+    title = str(data.get("title") or "").strip()[:160]
+    body = strip_internal_ids(str(data.get("body_markdown") or "").strip())
+    if len(title) < 8:
+        raise WriterError("draft has no usable title")
+    if len(body) < 120:
+        raise WriterError("draft body is too short to review")
+    body = normalize_headings(body)
+    claims = _claims_from_payload(data)
     # Pictures: the writer names what each one should show and what it says. The
     # old contract asked only for a search query, so the alt text a screen reader
     # and a search engine read was Unsplash's own description of whatever the
@@ -579,6 +659,81 @@ def _artifact_from_payload(
             # the stock library happened to call the photograph.
             "image_alts": image_alts,
         },
+    )
+
+
+def _guide_from_payload(
+    data: dict[str, Any],
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    model: str,
+) -> Artifact:
+    """A guide draft: the sections as written, before any reference is resolved.
+
+    The structure is kept exactly as the writer gave it — the order of the
+    sections is the writer's, not a city template's — and every reference is
+    carried through untouched for the resolver to accept or refuse. Nothing is
+    invented here: a paragraph that arrives with no reference keeps none.
+    """
+    from ..guides import body_from_sections
+
+    title = str(data.get("title") or "").strip()[:160]
+    if len(title) < 8:
+        raise WriterError("guide has no usable title")
+    raw_sections = data.get("sections")
+    if not isinstance(raw_sections, list) or not raw_sections:
+        raise WriterError("the guide returned no sections")
+    sections: list[dict[str, Any]] = []
+    for section in raw_sections:
+        if not isinstance(section, dict):
+            raise WriterError("a guide section is not an object")
+        paragraphs = section.get("paragraphs")
+        if not isinstance(paragraphs, list):
+            raise WriterError("a guide section has no paragraphs")
+        clean: list[dict[str, Any]] = []
+        for paragraph in paragraphs:
+            if isinstance(paragraph, str):
+                paragraph = {"text": paragraph, "source_ids": []}
+            if not isinstance(paragraph, dict):
+                raise WriterError("a guide paragraph is neither text nor an object")
+            references = paragraph.get("source_ids")
+            if references is None:
+                references = []
+            if not isinstance(references, list):
+                raise WriterError("a guide paragraph's source_ids is not a list")
+            clean.append(
+                {
+                    "text": str(paragraph.get("text") or "").strip(),
+                    "source_ids": [str(item) for item in references if str(item).strip()],
+                }
+            )
+        sections.append(
+            {"heading": str(section.get("heading") or "").strip(), "paragraphs": clean}
+        )
+    body = body_from_sections(sections)
+    if len(body) < 120:
+        raise WriterError("guide body is too short to review")
+    excerpt = trim_excerpt(str(data.get("excerpt") or "").strip())
+    return Artifact(
+        locale=locale,
+        title=title,
+        dek=str(data.get("dek") or "").strip()[:300],
+        slug=slugify(str(data.get("slug") or title)),
+        body_markdown=body,
+        outline=[section["heading"] for section in sections if section["heading"]][:12],
+        excerpt=excerpt,
+        meta_title=title[:60],
+        meta_description=(excerpt or str(data.get("dek") or ""))[:160],
+        primary_keyword=brief.topic.primary_keyword,
+        sources=sources,
+        claims=_claims_from_payload(data),
+        # The draft's document is the sections it wrote. The resolver replaces
+        # this with the sections it could stand behind, and packaging validates
+        # the result against the frozen schema.
+        document={"sections": sections},
+        editorial={"model": model, "writer": "llm"},
     )
 
 
@@ -686,20 +841,36 @@ class OpenAIWriter:
         documents, and who it is writing for; it returns the piece and names the
         document behind each fact. Verification checks those facts deterministically
         afterwards. Nothing else in the pipeline has an opinion about the writing.
+
+        A guide asks for the same thing in sections, and each paragraph also names
+        the passages it rests on. That is the one shape the destination renders;
+        the assignment is not different.
         """
         if not sources:
             raise WriterHold("there are no readable sources to write from")
+        guide = brief.artifact_kind == "guide"
         data = self._call(
             _system_prompt(voice, locale),
-            _write_prompt(
-                brief=brief,
-                locale=locale,
-                previous=previous,
-                issues=issues or [],
-                sources=sources,
+            (
+                _guide_prompt(
+                    brief=brief,
+                    locale=locale,
+                    previous=previous,
+                    issues=issues or [],
+                    sources=sources,
+                )
+                if guide
+                else _write_prompt(
+                    brief=brief,
+                    locale=locale,
+                    previous=previous,
+                    issues=issues or [],
+                    sources=sources,
+                )
             ),
         )
-        return _artifact_from_payload(
+        build = _guide_from_payload if guide else _artifact_from_payload
+        return build(
             data,
             brief=brief,
             locale=locale,
@@ -729,6 +900,9 @@ class FakeWriter:
         title = topic.rstrip("?").strip().capitalize()[:120]
         if len(title) < 8:
             title = f"An update on {title or 'the week'}"
+        if brief.artifact_kind == "guide":
+            return self._guide(brief=brief, locale=locale, sources=sources,
+                               title=title, previous=previous)
         paragraphs = []
         claims = []
         for source in sources[:3]:
@@ -763,6 +937,73 @@ class FakeWriter:
             tags=[brief.topic.cluster] if brief.topic.cluster else [],
             sources=sources,
             claims=claims,
+            editorial={"model": "fake", "writer": "fake"},
+        )
+
+    def _guide(
+        self,
+        *,
+        brief: Brief,
+        locale: str,
+        sources: list[Source],
+        title: str,
+        previous: Artifact | None,
+    ) -> Artifact:
+        """A deterministic guide: one section per source, its own sentences.
+
+        It quotes only the passages it was given, and each paragraph names the
+        passage it came from — the passage id when the manifest supplied one, the
+        source id otherwise. A source with too little text to fill a section is
+        left out rather than padded; the resolver is what decides whether the
+        result is a guide the destination can take.
+        """
+        from ..guides import body_from_sections
+
+        sections: list[dict[str, Any]] = []
+        claims: list[Claim] = []
+        for source in sources:
+            paragraphs: list[dict[str, Any]] = []
+            for position, passage in enumerate(source.passages or [source.text[:800]]):
+                passage_id = (
+                    source.passage_ids[position]
+                    if position < len(source.passage_ids or [])
+                    else ""
+                )
+                reference = passage_id or source.id
+                for sentence in re.split(r"(?<=[.!?])\s+", passage):
+                    sentence = sentence.strip()
+                    if len(sentence) < 40:
+                        continue
+                    paragraphs.append({"text": sentence[:600], "source_ids": [reference]})
+            if len(paragraphs) < 2:
+                continue
+            heading = (source.title or source.publisher or "Reported").strip()[:120]
+            taken = {section["heading"].casefold() for section in sections}
+            suffix = 2
+            base = heading
+            while heading.casefold() in taken:
+                heading = f"{base} ({suffix})"
+                suffix += 1
+            sections.append({"heading": heading, "paragraphs": paragraphs[:6]})
+            claims.append(Claim(text=paragraphs[0]["text"][:300], source_id=source.id))
+        if not sections or not claims:
+            raise WriterError("the sources do not carry enough text for a guide")
+        body = body_from_sections(sections)
+        return Artifact(
+            locale=locale,
+            title=title,
+            dek=(brief.topic.angle or brief.topic.question)[:300],
+            slug=slugify(title),
+            body_markdown=body,
+            outline=[section["heading"] for section in sections],
+            excerpt=trim_excerpt(brief.topic.angle or brief.topic.question),
+            meta_title=title[:60],
+            meta_description=(brief.topic.angle or brief.topic.question)[:160],
+            primary_keyword=brief.topic.primary_keyword,
+            tags=[brief.topic.cluster] if brief.topic.cluster else [],
+            sources=sources,
+            claims=claims,
+            document={"sections": sections},
             editorial={"model": "fake", "writer": "fake"},
         )
 

@@ -16,7 +16,6 @@ writes, because a list of locale codes is not a statement about parentage.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -128,27 +127,13 @@ def validate(kind: str, document: dict[str, Any]) -> None:
 def _sections_from_body(body: str) -> list[dict[str, Any]]:
     """A guide's sections, from the headings a draft already has.
 
-    The structured guide writer (P4) supplies richer sections with paragraph
-    source ids. Until then a guide's body is still a flat document, and the
-    honest document says so: sections come from its headings and their
-    paragraphs carry no source ids rather than invented ones.
+    The structured guide path supplies richer sections with passage references.
+    A body-only guide still yields an honest structure: sections come from its
+    headings and their paragraphs carry no source ids rather than invented ones.
     """
-    sections: list[dict[str, Any]] = []
-    current: dict[str, Any] | None = None
-    for block in re.split(r"\n{2,}", body or ""):
-        block = block.strip()
-        if not block:
-            continue
-        heading = re.match(r"^(#{1,6})\s+(.*)$", block)
-        if heading:
-            current = {"heading": heading.group(2).strip(), "paragraphs": []}
-            sections.append(current)
-            continue
-        if current is None:
-            current = {"heading": "", "paragraphs": []}
-            sections.append(current)
-        current["paragraphs"].append({"text": block, "source_ids": []})
-    return sections
+    from .guides import sections_from_body
+
+    return sections_from_body(body)
 
 
 def _article_document(artifact: Any) -> dict[str, Any]:

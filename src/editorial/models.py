@@ -463,6 +463,11 @@ class Source(BaseModel):
     sha256: str = ""
     text: str = Field(default="", exclude=True)
     passages: list[str] = Field(default_factory=list)
+    # The manifest's own id for each passage, aligned with ``passages``. A guide
+    # paragraph rests on a *passage*, and ``sourceId`` alone cannot tell two
+    # passages of one page apart; an empty entry is a passage with no id (every
+    # source read through the URL or bundle paths has none).
+    passage_ids: list[str] = Field(default_factory=list)
 
 
 class Claim(BaseModel):

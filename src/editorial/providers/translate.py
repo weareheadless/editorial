@@ -1,0 +1,181 @@
+"""Translators. A translation is derived from an artifact, never researched.
+
+The pipeline drafts from sources; a localisation drafts from the piece the parent
+artifact already is. That is a different job with a different input, so it is a
+different provider rather than a second author: it is given the English document
+and returns the same document in one locale. It is never given the research, and
+the sources on the Spanish artifact are the parent's, copied — a translator that
+could fetch a page would be a second writer.
+
+What it returns carries text only. References, structure and provenance are
+carried by the caller from the parent, because "the Spanish says the same thing
+with the same passages behind it" is a statement the translator is not allowed to
+make about itself.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Protocol
+
+from ..guides import guide_sections
+from ..models import Artifact, Brief
+from . import llm
+
+
+class TranslationError(RuntimeError):
+    """The parent cannot be translated, or the answer is not a translation."""
+
+
+class Translator(Protocol):
+    name: str
+
+    def translate(
+        self, *, parent: Artifact, brief: Brief, locale: str
+    ) -> dict[str, Any]: ...
+
+
+class LLMTranslator:
+    """One model call, over the English document and nothing else."""
+
+    name = "llm"
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "",
+        api_key: str = "",
+        model: str = "",
+        timeout: float = 120.0,
+        providers: list[llm.Provider] | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+        self._providers = providers
+        self.last_model = model
+
+    @property
+    def providers(self) -> list[llm.Provider]:
+        if self._providers is not None:
+            return self._providers
+        if self.api_key:
+            self._providers = [
+                llm.Provider(
+                    name="configured",
+                    base_url=self.base_url or "https://api.openai.com/v1",
+                    api_key=self.api_key,
+                    model=self.model,
+                )
+            ]
+        else:
+            self._providers = llm.chain()
+        return self._providers
+
+    def translate(
+        self, *, parent: Artifact, brief: Brief, locale: str
+    ) -> dict[str, Any]:
+        sections = guide_sections(parent.document)
+        if not sections:
+            raise TranslationError(
+                f"artifact {parent.content_hash or parent.id} is not a guide document"
+            )
+        if not self.providers:
+            raise TranslationError(
+                "no translator is configured: set EDITORIAL_LLM_API_KEY, or put "
+                "provider keys in /SOCIAL/configs/llm.env"
+            )
+        payload = {
+            "sections": [
+                {
+                    "heading": section.get("heading", ""),
+                    "paragraphs": [
+                        {"text": paragraph.get("text", "")}
+                        for paragraph in section.get("paragraphs") or []
+                    ],
+                }
+                for section in sections
+            ],
+            "claims": [{"text": claim.text} for claim in parent.claims],
+        }
+        system = (
+            f"You translate a published piece into {locale}. You are not writing it: "
+            "keep every fact, figure, date, name, unit, caveat and attribution "
+            "exactly as the original states them, and keep the sections in order. "
+            f"Return only the JSON object requested, written in {locale}."
+        )
+        user = (
+            f"Translate this into {locale}. Return JSON: {{title, dek, slug, excerpt, "
+            "sections: [{heading, paragraphs: [{text}]}], claims: [{text}]}. "
+            "One claim for each claim given, in the same order, with the same "
+            "figures as its original.\n\n"
+            + _json(payload)
+        )
+        data, provider = llm.chat(
+            system=system,
+            user=user,
+            payload={"temperature": 0.2, "response_format": {"type": "json_object"}},
+            timeout=self.timeout,
+            providers=self.providers,
+        )
+        self.last_model = f"{provider.name}:{provider.model}"
+        content = data["choices"][0]["message"]["content"]
+        from .writer import _json_object
+
+        answer = _json_object(str(content))
+        answer["model"] = self.last_model
+        return answer
+
+
+class FakeTranslator:
+    """A deterministic translation for tests: the same text, same figures.
+
+    It exists so a fixture can prove the *relationship* — parent hash, role,
+    parity — without a model. It does not pretend to write Spanish.
+    """
+
+    name = "fake"
+
+    def translate(
+        self, *, parent: Artifact, brief: Brief, locale: str
+    ) -> dict[str, Any]:
+        sections = guide_sections(parent.document)
+        if not sections:
+            raise TranslationError(
+                f"artifact {parent.content_hash or parent.id} is not a guide document"
+            )
+        return {
+            "title": parent.title,
+            "dek": parent.dek,
+            "slug": parent.slug,
+            "excerpt": parent.excerpt,
+            "sections": [
+                {
+                    "heading": section.get("heading", ""),
+                    "paragraphs": [
+                        {"text": paragraph.get("text", "")}
+                        for paragraph in section.get("paragraphs") or []
+                    ],
+                }
+                for section in sections
+            ],
+            "claims": [{"text": claim.text} for claim in parent.claims],
+            "model": "fake",
+        }
+
+
+def build_translator(settings: Any) -> Translator:
+    if settings.writer == "fake":
+        return FakeTranslator()
+    api_key = str(getattr(settings, "llm_api_key", "") or "").strip()
+    return LLMTranslator(
+        base_url=str(getattr(settings, "llm_base_url", "") or ""),
+        api_key=api_key,
+        model=str(getattr(settings, "llm_model", "") or ""),
+        providers=None if api_key else llm.chain(),
+    )
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)

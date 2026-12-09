@@ -409,6 +409,28 @@ class Store:
                 source.text = self.load_source_text(source)
         return artifact
 
+    def artifact_by_hash(self, tenant: str, content_hash: str) -> Artifact | None:
+        """The stored artifact at exactly this content hash, for this tenant.
+
+        A localisation names its parent by hash, and the hash is the review
+        boundary: the row returned is the revision that was reviewed, not the
+        latest revision of the same post. Another tenant's artifact is not
+        visible here for the same reason a post is not — 404, not a hint.
+        """
+        content_hash = str(content_hash or "").strip()
+        if not content_hash:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT a.doc FROM artifacts a JOIN posts p ON p.id = a.post_id"
+                " WHERE p.tenant = ? AND a.content_hash = ?"
+                " ORDER BY a.created_at DESC LIMIT 1",
+                (tenant, content_hash),
+            ).fetchone()
+        if row is None:
+            return None
+        return Artifact.model_validate_json(row["doc"])
+
     # -- jobs ------------------------------------------------------------
     def enqueue(self, job_id: str, post_id: str) -> None:
         with self._lock, self._conn:
