@@ -118,6 +118,7 @@ COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("posts", "delivery", "TEXT NOT NULL DEFAULT '{}'"),
     ("posts", "authority", "TEXT NOT NULL DEFAULT '{}'"),
     ("posts", "sources", "TEXT NOT NULL DEFAULT '[]'"),
+    ("posts", "evidence_source", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 
@@ -149,8 +150,8 @@ class Store:
             self._conn.execute(
                 "INSERT INTO posts (id, tenant, state, brief, error, approval,"
                 " idempotency_key, payload_hash, outcome, evidence, delivery,"
-                " authority, sources, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " authority, sources, evidence_source, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     post.id,
                     post.tenant,
@@ -165,6 +166,7 @@ class Store:
                     json.dumps(post.delivery),
                     json.dumps(post.authority),
                     json.dumps([source.model_dump() for source in post.sources]),
+                    json.dumps(post.evidence_source),
                     _iso(post.created_at),
                     _iso(post.updated_at),
                 ),
@@ -227,6 +229,7 @@ class Store:
                 Source.model_validate(item)
                 for item in json.loads(row["sources"] or "[]")
             ],
+            evidence_source=json.loads(row["evidence_source"] or "{}"),
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
         )
@@ -240,7 +243,7 @@ class Store:
             self._conn.execute(
                 "UPDATE posts SET state = ?, error = ?, refusal = ?, approval = ?,"
                 " outcome = ?, evidence = ?, delivery = ?, authority = ?, sources = ?,"
-                " updated_at = ? WHERE id = ?",
+                " evidence_source = ?, updated_at = ? WHERE id = ?",
                 (
                     post.state.value,
                     post.error,
@@ -251,6 +254,7 @@ class Store:
                     json.dumps(post.delivery),
                     json.dumps(post.authority),
                     json.dumps([source.model_dump() for source in post.sources]),
+                    json.dumps(post.evidence_source),
                     _iso(),
                     post.id,
                 ),

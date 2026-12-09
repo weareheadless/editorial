@@ -42,8 +42,9 @@ curl -s localhost:8790/v1/capabilities -H 'authorization: Bearer dev-token'
 ## What is real, what is not
 
 Implemented: the contract, the state machine, durable jobs with leases and
-resumable stages, evidence fetching and bundle ingest, topic research (DeepSeek
-deep search for the pages that know a subject, then Fetch for their own text),
+resumable stages, evidence fetching and bundle ingest, evidence read from a
+pinned `manifest/1` at the evidence provider, topic research (DeepSeek deep
+search for the pages that know a subject, then Fetch for their own text),
 coverage decisions, claim verification that separates quotation authenticity
 from semantic support, correction rounds, hold policy, content hashing,
 approval bound to artifact hashes, publish receipts, six typed deliverables,
