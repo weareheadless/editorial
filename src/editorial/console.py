@@ -3,10 +3,11 @@
 Editorial is an HTTP API behind a bearer token and has no page of its own. The
 people who run it still need three things that sqlite was the only answer to:
 what is in the queue, why a post was refused, and the trace of one generation.
-This is that view — server-rendered, behind the same token registry as the API,
-scoped to the tenants a token may name, and read-only on purpose. Nothing here
-decides or changes a post; approve, cancel and retry stay on the API, where
-each one records who asked.
+This is that view — server-rendered, with no login: it is an internal page on a
+host whose only open port is SSH, and the service binds the tailnet, not the
+internet. It shows every tenant and changes nothing about a post; approve,
+cancel and retry stay on the API, where each one records who asked. The only
+thing it can change is a prompt block, which names no tenant.
 
 The console is mounted in the same process as the service (`/console`), so it
 reads what the worker writes without a second deployment or a second database.
@@ -22,11 +23,9 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .config import Settings, Token
+from .config import Settings
 from .prompts import PARTS, Prompts
-from .service import Caller, NotFound, PermissionDenied
-
-COOKIE = "editorial_console"
+from .service import ALL_SCOPES, Caller, NotFound, PermissionDenied
 
 # The states a reader cares about, in the order a life goes, so two posts in the
 # same state sort together and an empty queue is visibly empty.
@@ -91,9 +90,6 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12p
 .muted{color:var(--mute)}
 pre{overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px}
 details summary{cursor:pointer;color:var(--mute);font-size:12px}
-form.login{max-width:360px;margin:60px auto}
-form.login input{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
-form.login button{margin-top:10px;padding:9px 14px;border-radius:8px;border:0;background:var(--accent);color:#fff;font-weight:600}
 .empty{color:var(--mute);padding:18px 0}
 """
 
@@ -124,20 +120,21 @@ def _json(value: Any, limit: int = 400) -> str:
     return _short(text, limit)
 
 
-def _token_of(request: Request) -> Token | None:
-    """The console's bearer, from the cookie the login form set or a header."""
-    settings: Settings = request.app.state.settings
-    raw = (request.cookies.get(COOKIE) or "").strip()
-    if not raw:
-        raw = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
-    return settings.token(raw) if raw else None
+def viewer() -> Caller:
+    """Whoever opened the page. This console has no login: it is local.
 
-
-def _caller_of(request: Request) -> Caller | None:
-    token = _token_of(request)
-    if token is None or "read" not in token.scopes:
-        return None
-    return Caller.from_token(token)
+    The API keeps its bearer tokens — a caller that writes a post or publishes
+    one still authenticates. The console is a read view of what the service did,
+    on a host that is not reachable from the internet, so asking the operator to
+    paste a token to look at their own queue only made the page unusable from a
+    laptop.
+    """
+    return Caller(
+        tenant="console",
+        actor="console",
+        scopes=ALL_SCOPES,
+        tenants=frozenset({"*"}),
+    )
 
 
 def _visible(caller: Caller) -> frozenset[str] | None:
@@ -164,20 +161,6 @@ def _chip(state: str) -> str:
     return f'<span class="chip {tone}">{_e(state)}</span>'
 
 
-def _login_page(message: str = "") -> HTMLResponse:
-    alert = "" if not message else f'<p class="err">{_e(message)}</p>'
-    html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>sign in · editorial</title><style>{CSS}</style></head><body>
-<form class="login" method="post" action="/console/login">
-<h1>Editorial console</h1>
-<p class="lede">Read-only view of the pipeline. Paste the token you were given.</p>
-{alert}
-<input type="password" name="token" autocomplete="current-password" placeholder="bearer token" autofocus>
-<button type="submit">Open</button></form></body></html>"""
-    return HTMLResponse(html, status_code=200 if not message else 401)
-
-
 def _page(*, title: str, body: str, active: str, caller: Caller) -> HTMLResponse:
     visible = _visible(caller)
     scope = "every tenant" if visible is None else ", ".join(sorted(visible))
@@ -194,7 +177,7 @@ def _page(*, title: str, body: str, active: str, caller: Caller) -> HTMLResponse
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{_e(title)} · editorial</title><style>{CSS}</style></head>
 <body><header><b>editorial</b><nav>{nav}</nav>
-<span class="who">{_e(caller.identity)} · {_e(scope)}</span></header>
+<span class="who">{_e(scope)}</span></header>
 <main>{body}</main></body></html>"""
     return HTMLResponse(html)
 
@@ -225,47 +208,12 @@ def _question(post: dict[str, Any]) -> str:
     return "(no question)"
 
 
-class _NeedsLogin(Exception):
-    """Raised instead of a 401 so a browser gets the form, not JSON."""
-
-
 def build_console() -> APIRouter:
     router = APIRouter(prefix="/console", include_in_schema=False)
 
-    @router.get("/login")
-    def login_form() -> HTMLResponse:
-        return _login_page()
-
-    @router.post("/login")
-    async def login(request: Request) -> Any:
-        settings: Settings = request.app.state.settings
-        form = await request.form()
-        raw = str(form.get("token") or "").strip()
-        token = settings.token(raw)
-        if token is None or "read" not in token.scopes:
-            return _login_page("That token is not one this service knows.")
-        response = RedirectResponse("/console", status_code=303)
-        response.set_cookie(COOKIE, raw, httponly=True, samesite="strict", path="/console")
-        return response
-
-    @router.get("/logout")
-    def logout() -> Any:
-        response = RedirectResponse("/console/login", status_code=303)
-        response.delete_cookie(COOKIE, path="/console")
-        return response
-
-    def require(request: Request) -> Caller:
-        caller = _caller_of(request)
-        if caller is None:
-            raise _NeedsLogin()
-        return caller
-
     @router.get("", response_class=HTMLResponse)
     def overview(request: Request) -> Any:
-        try:
-            caller = require(request)
-        except _NeedsLogin:
-            return RedirectResponse("/console/login", status_code=303)
+        caller = viewer()
         store = request.app.state.store
         visible = _visible(caller)
 
@@ -322,7 +270,7 @@ def build_console() -> APIRouter:
         fleet = "".join(fleet_rows) or '<tr><td colspan="6" class="empty">No posts yet.</td></tr>'
         latest = "".join(latest_rows) or '<tr><td colspan="4" class="empty">Nothing here yet.</td></tr>'
         body = f"""<h1>Overview</h1>
-<p class="lede">Every tenant this token can see, from the service's own database.</p>
+<p class="lede">Every tenant, from the service's own database. Nothing here needs a token: it is the host's own page.</p>
 <div class="stats">{stats}</div>
 <h2>Per tenant</h2>
 <table><thead><tr><th>Tenant</th><th class="num">Ready</th><th class="num">Held</th>
@@ -335,10 +283,7 @@ def build_console() -> APIRouter:
 
     @router.get("/posts", response_class=HTMLResponse)
     def posts(request: Request) -> Any:
-        try:
-            caller = require(request)
-        except _NeedsLogin:
-            return RedirectResponse("/console/login", status_code=303)
+        caller = viewer()
         store = request.app.state.store
         visible = _visible(caller)
         params = request.query_params
@@ -399,10 +344,7 @@ def build_console() -> APIRouter:
 
     @router.get("/post/{post_id}", response_class=HTMLResponse)
     def post_detail(post_id: str, request: Request) -> Any:
-        try:
-            caller = require(request)
-        except _NeedsLogin:
-            return RedirectResponse("/console/login", status_code=303)
+        caller = viewer()
         service = request.app.state.service
         store = request.app.state.store
         try:
@@ -645,10 +587,7 @@ def build_console() -> APIRouter:
 
     @router.get("/queue", response_class=HTMLResponse)
     def queue(request: Request) -> Any:
-        try:
-            caller = require(request)
-        except _NeedsLogin:
-            return RedirectResponse("/console/login", status_code=303)
+        caller = viewer()
         store = request.app.state.store
         visible = _visible(caller)
         jobs = [job for job in store.jobs() if visible is None or job["tenant"] in visible]
@@ -690,14 +629,10 @@ running or stuck — the rest of the history is the trace on each post.</p>
 
     @router.get("/prompts", response_class=HTMLResponse)
     def prompts_page(request: Request, saved: str = "") -> Any:
-        try:
-            caller = require(request)
-        except _NeedsLogin:
-            return RedirectResponse("/console/login", status_code=303)
+        caller = viewer()
         settings: Settings = request.app.state.settings
         store = request.app.state.store
         book = Prompts(settings.prompt_dir)
-        writable = caller.allows("write")
         flash = ""
         if saved:
             flash = (
@@ -728,28 +663,25 @@ running or stuck — the rest of the history is the trace on each post.</p>
                     f'<th>Note</th></tr></thead><tbody>{history_rows}</tbody></table>'
                 )
             state = "changed on this host" if overridden else "code default"
-            if writable:
-                form = (
-                    f'<form method="post" action="/console/prompts/{_e(part.name)}">'
-                    f'<textarea name="text" rows="14" spellcheck="false" '
-                    f'style="width:100%;font-family:ui-monospace,Menlo,monospace;'
-                    f'font-size:12px;background:var(--bg);color:var(--ink);'
-                    f'border:1px solid var(--line);border-radius:8px;padding:10px">'
-                    f"{_e(book.text(part.name))}</textarea>"
-                    '<div class="filters" style="margin-top:8px">'
-                    '<input name="note" placeholder="why this change" '
-                    'style="flex:1;min-width:220px;padding:6px 9px;border:1px solid var(--line);'
-                    'border-radius:8px;background:var(--bg);color:var(--ink)">'
-                    '<button name="action" value="save" '
-                    'style="padding:7px 12px;border:0;border-radius:8px;'
-                    'background:var(--accent);color:#fff;font-weight:600">Save</button>'
-                    '<button name="action" value="reset" '
-                    'style="padding:7px 12px;border:1px solid var(--line);'
-                    'border-radius:8px;background:transparent;color:var(--mute)">'
-                    "Back to the code default</button></div></form>"
-                )
-            else:
-                form = f"<pre>{_e(book.text(part.name))}</pre>"
+            form = (
+                f'<form method="post" action="/console/prompts/{_e(part.name)}">'
+                f'<textarea name="text" rows="14" spellcheck="false" '
+                f'style="width:100%;font-family:ui-monospace,Menlo,monospace;'
+                f'font-size:12px;background:var(--bg);color:var(--ink);'
+                f'border:1px solid var(--line);border-radius:8px;padding:10px">'
+                f"{_e(book.text(part.name))}</textarea>"
+                '<div class="filters" style="margin-top:8px">'
+                '<input name="note" placeholder="why this change" '
+                'style="flex:1;min-width:220px;padding:6px 9px;border:1px solid var(--line);'
+                'border-radius:8px;background:var(--bg);color:var(--ink)">'
+                '<button name="action" value="save" '
+                'style="padding:7px 12px;border:0;border-radius:8px;'
+                'background:var(--accent);color:#fff;font-weight:600">Save</button>'
+                '<button name="action" value="reset" '
+                'style="padding:7px 12px;border:1px solid var(--line);'
+                'border-radius:8px;background:transparent;color:var(--mute)">'
+                "Back to the code default</button></div></form>"
+            )
             panels.append(
                 f'<div class="panel"><h3>{_e(part.title)}</h3>'
                 f'<p class="muted">{_e(part.stage)} · <span class="mono">{_e(part.name)}</span> · '
@@ -762,26 +694,12 @@ running or stuck — the rest of the history is the trace on each post.</p>
             "by the next generation. A save appends a version, and the version an artifact "
             "was written under is stamped on it.</p>"
         )
-        if not writable:
-            note += (
-                '<div class="panel"><p class="err">This token can read the prompts but not '
-                "change them: saving needs the <span class=\"mono\">write</span> scope.</p></div>"
-            )
         body = f"<h1>Prompts</h1>{note}{flash}{''.join(panels)}"
         return _page(title="Prompts", body=body, active="prompts", caller=caller)
 
     @router.post("/prompts/{name}")
     async def save_prompt(name: str, request: Request) -> Any:
-        caller = _caller_of(request)
-        if caller is None:
-            return RedirectResponse("/console/login", status_code=303)
-        if not caller.allows("write"):
-            return HTMLResponse(
-                f'<!doctype html><meta charset="utf-8"><style>{CSS}</style>'
-                '<main><h1>Not allowed</h1><p class="lede">Saving a prompt needs the '
-                "write scope. Ask for a token that has it.</p></main>",
-                status_code=403,
-            )
+        caller = viewer()
         from .prompts import BY_NAME, DEFAULTS
 
         if name not in BY_NAME:
