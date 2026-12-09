@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from . import state
 from .adapters import AdapterError, AdapterUnavailable, Registry
 from .config import Settings, Token
+from .console import build_console
 from .models import Brief, PostState
 from .service import (
     Caller,
@@ -158,6 +159,10 @@ def create_app(
     app.state.service = service
     app.state.worker = worker
     app.state.social_copy = social_copy or build_social_copy(settings)
+
+    # The operator's console: read-only pages over the same store, behind the
+    # same token registry. Mounted here so it ships with the service it reads.
+    app.include_router(build_console())
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
