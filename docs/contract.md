@@ -39,7 +39,8 @@ An artifact is the unit one destination consumes. It carries:
 - `title`, `dek`, `slug`, `body_markdown`, `outline`, `excerpt`, `meta_title`,
   `meta_description`, `primary_keyword`, `tags`, `category`, `quote_pull`;
 - `sources[]` with `id`, `url`, `final_url`, `publisher`, `published_at`,
-  `sha256` and the exact `passages` used;
+  `sha256`, the exact `passages` used and the manifest `passage_id` of each of
+  them — a guide paragraph rests on a passage, which `id` alone cannot name;
 - `assets[]` with `id`, `role` (`cover` or `inline`), `source`, `url`, `width`,
   `height`, `alt`, `credit`, `credit_url`, `photo_url`, `query` and, for inline
   images, `anchor` (the heading it follows). The body carries an invisible
@@ -96,7 +97,10 @@ A post carries four things that used to be one word:
 `completed_with_gaps` means the artifact exists and is usable, and at least one
 assertion is `unassessed`. It is not a verified success. A localisation is
 `role: "localisation"` with `parent_hash` set to the artifact it translates; two
-locales drafted from one brief are two originals unless parentage is declared.
+locales drafted from one brief are two originals unless parentage is declared. A
+localisation also carries `evidence.parity`: the figures, claims, sections and
+references the parent has and the localisation does not. Parity proves presence,
+never meaning, and a missing figure holds the post.
 
 ## Verification floor
 

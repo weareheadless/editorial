@@ -313,7 +313,21 @@ def sources_from_manifest(document: dict[str, Any]) -> tuple[list[Source], dict[
     sources: list[Source] = []
     for source_id, passages in by_source.items():
         first = passages[0]
-        quotes = list(dict.fromkeys(str(row["quote"]).strip() for row in passages))
+        # One entry per passage, aligned with ``quotes``. The manifest's
+        # ``passageId`` used to be dropped here, which left a guide unable to
+        # name the passage its paragraph rests on — the source id cannot tell
+        # two passages of the same page apart. Duplicates are removed by quote in
+        # order, and each kept quote keeps the id of the passage it came from.
+        quotes: list[str] = []
+        passage_ids: list[str] = []
+        seen: set[str] = set()
+        for row in passages:
+            quote = str(row["quote"]).strip()
+            if quote in seen:
+                continue
+            seen.add(quote)
+            quotes.append(quote)
+            passage_ids.append(str(row.get("passageId") or "").strip())
         sources.append(
             Source(
                 id=source_id,
@@ -326,6 +340,7 @@ def sources_from_manifest(document: dict[str, Any]) -> tuple[list[Source], dict[
                 sha256=str(first.get("contentHash") or ""),
                 text="\n\n".join(quotes),
                 passages=quotes,
+                passage_ids=passage_ids,
             )
         )
     summary = {

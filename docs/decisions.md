@@ -262,11 +262,44 @@ revisions and the manifest's own gaps travel in `evidenceSource` on the result.
 A passage marked `internalUseOnly` is not given to the writer: it may inform a
 manifest without becoming publishable prose.
 
+## 019 — A guide names passages, and a localisation is proved against its parent
+
+**Context.** P4 moves the city guides off `sync_wix_city_guide.py`, whose writer
+returns sections with `source_ids` drawn from the research packet. Editorial's
+`guide` deliverable already had a frozen schema, but its paragraphs came from
+Markdown headings and carried no references at all, and its `translation`
+deliverable named a parent without anything checking the two editions said the
+same thing. `sources_from_manifest()` kept the manifest's `sourceId` and dropped
+its `passageId`, so a paragraph could not name the passage it rested on — and
+`sourceId` alone cannot tell two passages of one page apart.
+
+**Decision.** A guide paragraph's `source_ids` carries the manifest `passageId`
+when the brief pinned a manifest (the frozen schema's own comment says the field
+holds passage ids), and the source id otherwise. `Source.passage_ids` travels with
+the source on the artifact and on the post, so the passage-to-source mapping is
+never reconstructed. A reference that does not name a passage the manifest carried
+holds the post with its draft kept; it is not dropped and it is not support. A
+localisation is built from the parent artifact — its sections, references,
+sources and claims — with a translator supplying text only, and it records a
+deterministic parity result: every figure and claim in the English edition must be
+present in the Spanish one or the artifact is held as not in parity.
+
+**Consequence.** The guide document is the same shape the Wix City Guides item is
+validated against, except where the frozen schema is silent: the destination's
+editorial floor (four sections, two paragraphs each, distinct headings) is now
+enforced here, so a thin guide holds rather than being discovered by the
+destination. Parity proves presence, never meaning: a Spanish sentence that says
+something different with the same figures is `unassessed`, exactly as any
+translation is, and the parity block names what was checked. The adapter still
+has to map a passage id to the registered source id it renders links from, and
+the market-context note has no place in the frozen schema yet; both are P4b's.
+
 ## Deliberately deferred
 
 - Image generation and alt text (artifact has `assets`, unused).
 - Per-call cost accounting (policy has `max_cost_usd`, not yet enforced).
-- Translation as its own pass (locales are written independently from the same
-  evidence; a translator provider is a writer swap).
+- Translation as its own pass for the remaining deliverables: a guide now has
+  one (see 019), and article, newsletter and site copy still write their locales
+  independently from the same evidence. A translator provider is a writer swap.
 - Payload, Wix Blog, Worker/D1 and Lemmy adapters.
 - CrawlSEO as a candidate provider.
