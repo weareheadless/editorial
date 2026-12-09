@@ -183,6 +183,7 @@ class Deliverable(str, Enum):
     NEWSLETTER_EDITION = "newsletter_edition"
     SOCIAL_COPY = "social_copy"
     SITE_COPY = "site_copy"
+    COLLECTION_ENTRY = "collection_entry"
 
 
 class EvidenceInput(BaseModel):
@@ -359,6 +360,7 @@ class Brief(BaseModel):
         "newsletter_edition",
         "social_copy",
         "site_copy",
+        "collection_entry",
         "",
     ] = ""
     parent_artifact_hash: str = ""
@@ -449,6 +451,20 @@ class Brief(BaseModel):
             return self
         if self.mode == "brief" and not (self.topic.question or self.topic.primary_keyword):
             raise ValueError("mode=brief needs topic.question or topic.primary_keyword")
+        if self.deliverable == Deliverable.COLLECTION_ENTRY.value:
+            # A collection entry is a field list: the slots are the deliverable,
+            # and there is no body to fall back on. The destination's schema
+            # arrives in the assignment — the caller names its slots where it
+            # names everything else the writer must satisfy, in topic.notes or
+            # requirements.action — so a brief that names none of them would ask
+            # the writer to guess the collection. Same class of requirement as
+            # `mode=brief` needing a question, and the same place: refuse it at
+            # submission, not after a paid draft comes back empty.
+            if not (self.topic.notes.strip() or self.requirements.action.strip()):
+                raise ValueError(
+                    "deliverable=collection_entry needs its field list: name the "
+                    "destination's slots in topic.notes or requirements.action"
+                )
         return self
 
 

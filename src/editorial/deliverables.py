@@ -1,10 +1,10 @@
-"""Typed deliverables: one engine, six shapes.
+"""Typed deliverables: one engine, seven shapes.
 
-An article, a guide, a translation, a newsletter edition, social copy and site
-copy are content types, not pipelines. Each has a frozen document schema in
-``contracts/`` and a destination-agnostic document: the caller renders it, the
-adapter delivers it, and neither has to guess what an article is by reading an
-HTML body.
+An article, a guide, a translation, a newsletter edition, social copy, site copy
+and a collection entry are content types, not pipelines. Each has a frozen
+document schema in ``contracts/`` and a destination-agnostic document: the caller
+renders it, the adapter delivers it, and neither has to guess what an article is
+by reading an HTML body.
 
 The article document is the existing artifact surface, unchanged in meaning, so
 the weekly lane keeps consuming what it consumes today. The other shapes are
@@ -30,6 +30,7 @@ KINDS = (
     "newsletter_edition",
     "social_copy",
     "site_copy",
+    "collection_entry",
 )
 
 
@@ -109,6 +110,17 @@ MODES: dict[str, Mode] = {
         seo_pair=False,
         renders_as_page=True,
     ),
+    "collection_entry": Mode(
+        kind="collection_entry",
+        prompt="writer.collection",
+        writes_body=False,
+        plans_images=False,
+        word_floor=False,
+        # The entry's fields are the destination's: a search pair and a slug are
+        # the collection's business, not this document's.
+        seo_pair=False,
+        renders_as_page=False,
+    ),
 }
 
 
@@ -141,8 +153,8 @@ def schema(kind: str) -> dict[str, Any]:
 #
 # The schemas are frozen as JSON so a caller can vendor them, and validated here
 # without a dependency. The subset is deliberate: type, required, properties,
-# items, enum, minLength, minItems. Anything a schema needs beyond that is a
-# validator change, which is the point of keeping it small.
+# items, enum, minLength, minItems, and a closed object. Anything a schema needs
+# beyond that is a validator change, which is the point of keeping it small.
 
 _TYPES = {
     "object": dict,
@@ -191,6 +203,16 @@ def _check(schema_node: dict[str, Any], value: Any, path: str) -> None:
         for name, child in properties.items():
             if name in value:
                 _check(child, value[name], f"{path}.{name}")
+        # A closed object rejects what its shape does not name. Only a schema
+        # that says so is closed; a schema that says nothing keeps accepting
+        # extra fields, exactly as JSON Schema means.
+        if schema_node.get("additionalProperties") is False:
+            unknown = sorted(set(value) - set(properties))
+            if unknown:
+                raise DeliverableError(
+                    f"{path}: unexpected field(s) "
+                    + ", ".join(repr(name) for name in unknown)
+                )
 
 
 def validate(kind: str, document: dict[str, Any]) -> None:
@@ -306,6 +328,30 @@ def _field_document(artifact: Any, kind: str, required: tuple[str, ...]) -> dict
     return document
 
 
+def _collection_document(artifact: Any) -> dict[str, Any]:
+    """A collection entry: the destination's slots, and the schema they came from.
+
+    A site_copy document is a page's own copy. This one is one item in someone
+    else's collection, so it carries the schema revision the slots were read
+    from when the artifact has it: an entry is only valid against the collection
+    it was written for. The schema is omitted rather than invented when the
+    caller named none.
+    """
+    supplied = artifact.document if isinstance(artifact.document, dict) else {}
+    document = {
+        "schemaVersion": SCHEMA_VERSION,
+        "kind": "collection_entry",
+        "locale": artifact.locale,
+        "title": artifact.title,
+        "fields": supplied.get("fields", []),
+    }
+    for name in ("schemaId", "schemaRevision"):
+        value = supplied.get(name)
+        if value not in (None, ""):
+            document[name] = value
+    return document
+
+
 def inner_document(artifact: Any, kind: str) -> dict[str, Any]:
     if kind == "article":
         return _article_document(artifact)
@@ -317,6 +363,8 @@ def inner_document(artifact: Any, kind: str) -> dict[str, Any]:
         return _field_document(artifact, kind, ("items",))
     if kind == "site_copy":
         return _field_document(artifact, kind, ("fields",))
+    if kind == "collection_entry":
+        return _collection_document(artifact)
     raise DeliverableError(f"no document builder for {kind!r}")
 
 

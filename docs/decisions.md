@@ -223,11 +223,11 @@ apart.
 ## 017 — Deliverables are documents, and a translation names its parent
 
 **Decision.** `article`, `guide`, `translation`, `newsletter_edition`,
-`social_copy` and `site_copy` each have a frozen schema in `contracts/` and a
-destination-agnostic document on the artifact. A localisation carries its
-parent's content hash; two locales drafted from one brief are two originals.
-The article document is the existing artifact surface, so the weekly lane keeps
-consuming it.
+`social_copy`, `site_copy` and `collection_entry` each have a frozen schema in
+`contracts/` and a destination-agnostic document on the artifact. A localisation
+carries its parent's content hash; two locales drafted from one brief are two
+originals. The article document is the existing artifact surface, so the weekly
+lane keeps consuming it.
 
 **Consequence.** Destinations render a known shape instead of guessing from a
 markdown body, and no code infers that `["en","es"]` means one translates the
@@ -293,6 +293,32 @@ something different with the same figures is `unassessed`, exactly as any
 translation is, and the parity block names what was checked. The adapter still
 has to map a passage id to the registered source id it renders links from, and
 the market-context note has no place in the frozen schema yet; both are P4b's.
+
+## 020 — A collection entry is the destination's field list, not a page
+
+**Context.** Content jobs deliver into collections that already exist: a CMS
+collection, a template, a row somebody else's application renders. Editorial had
+no `collection_entry` document, so the nearest route was to squeeze an entry into
+`article` or `guide` and let the destination discard the parts it does not store.
+A guide is a structured page (`sections[{heading, paragraphs[]}]`), not a field
+map, and an article's body is prose, not a slot.
+
+**Decision.** `collection_entry` is a frozen `deliverable/1` document:
+`schemaVersion`, `kind`, `locale`, `title`, `fields[{slot, value}]` with at least
+one field, and `schemaId`/`schemaRevision` when the caller names the destination
+schema the slots were read from. The object is closed: a property the collection
+does not declare is not this document's to carry, so no article surface travels
+into it. A brief must name its slots in `topic.notes` or `requirements.action`;
+one that names none is refused at submission, the same way a brief with no
+question is, because a field list has no body to fall back on. The writer sends
+its own instruction block and refuses an empty field list rather than inventing
+slots the caller did not ask for.
+
+**Consequence.** An entry is validated against the collection it was written for
+before delivery instead of being discovered by the destination, and a
+`collection_entry` brief that names no slot fails before any paid work starts. The
+destination still owns the collection and its schema; Editorial owns only the
+values it filled.
 
 ## Deliberately deferred
 

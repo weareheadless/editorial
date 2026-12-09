@@ -11,7 +11,7 @@ post. No caller reads the database and no adapter decides editorial policy.
 | `destination` | `adapter`, `site_id`, `domain`, adapter `config`. | The adapter is chosen before work starts; unavailable adapters fail fast. |
 | `mode` | `brief` or `pick`. | `pick` takes the top candidate for the tenant and records which one. |
 | `format` | `article`, `page_update`, `metadata`, `social`. | `page_update` requires an existing target or a close coverage match. |
-| `deliverable` | `article`, `guide`, `translation`, `newsletter_edition`, `social_copy`, `site_copy`. | Empty means "implied by `format`", so older callers keep their meaning. A `translation` must name `parent_artifact_hash` and exactly one locale: the relationship is declared, never inferred from `locales`. |
+| `deliverable` | `article`, `guide`, `translation`, `newsletter_edition`, `social_copy`, `site_copy`, `collection_entry`. | Empty means "implied by `format`", so older callers keep their meaning. A `translation` must name `parent_artifact_hash` and exactly one locale: the relationship is declared, never inferred from `locales`. A `collection_entry` is one item of a CMS collection the destination defines: the caller names its slots in the brief's own context and the document carries the schema they were read from. |
 | `locales` | One artifact per locale, published as a set. | A post is only `published` when every locale has a receipt. |
 | `topic` | `question`, `angle`, `primary_keyword`, `cluster`, `notes`. | The question or keyword is mandatory in `brief` mode. The `angle` is the instruction, not a mood: an angle with no figure and no thesis produces a survey of quotations, so the caller assembles it from its own research rather than emitting a boilerplate sentence. |
 | `business` | `name`, `domain`, `audience`, `topics`, `services`, `location`, `locale`. | What the caller already knows about the site. The writer uses it to write for the right reader; empty fields are simply unknown. `audience` and `requirements.action` are also what the review pass checks the draft against, and the review runs for every article regardless — a check that an absent field can switch off is not a gate. `location` anchors the cover image's search, so a place-named brief gets a picture of that place. |
@@ -34,8 +34,9 @@ An artifact is the unit one destination consumes. It carries:
 
 - `deliverable`, `role` (`original` or `localisation`), `parent_hash` and a
   typed `document` validated against `contracts/`: `article`, `guide`,
-  `translation`, `newsletter_edition`, `social_copy`, `site_copy`. The article
-  document is the fields below, unchanged in meaning;
+  `translation`, `newsletter_edition`, `social_copy`, `site_copy`,
+  `collection_entry`. The article document is the fields below, unchanged in
+  meaning;
 - `title`, `dek`, `slug`, `body_markdown`, `outline`, `excerpt`, `meta_title`,
   `meta_description`, `primary_keyword`, `tags`, `category`, `quote_pull`;
 - `sources[]` with `id`, `url`, `final_url`, `publisher`, `published_at`,

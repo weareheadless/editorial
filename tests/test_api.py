@@ -48,6 +48,15 @@ def _brief() -> dict:
     }
 
 
+def test_capabilities_announce_the_collection_entry_deliverable(tmp_path):
+    settings = _settings(tmp_path)
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        auth = {"authorization": "Bearer test-token"}
+        body = client.get("/v1/capabilities", headers=auth).json()
+        assert "collection_entry" in body["deliverables"]
+
+
 def test_post_lifecycle_over_http(tmp_path):
     settings = _settings(tmp_path)
     app = create_app(settings, start_worker=False)
