@@ -41,10 +41,24 @@ def test_locales_are_normalised_and_unique():
 
 
 def test_locale_rejects_nonsense():
-    with pytest.raises(ValidationError):
-        Brief.model_validate(
-            {"tenant": "x", "mode": "brief", "topic": {"question": "q"}, "locales": ["english"]}
-        )
+    for bad in ("english", "e", "en_US", "../../etc", "en-", "-en"):
+        with pytest.raises(ValidationError):
+            Brief.model_validate(
+                {"tenant": "x", "mode": "brief", "topic": {"question": "q"}, "locales": [bad]}
+            )
+
+
+def test_locale_keeps_a_region_it_can_spell():
+    """`es-419` is the Spanish this business publishes: it must not collapse to `es`."""
+    brief = Brief.model_validate(
+        {
+            "tenant": "x",
+            "mode": "brief",
+            "topic": {"question": "What changed?"},
+            "locales": ["es-419", "zh-Hant", "EN-us"],
+        }
+    )
+    assert brief.locales == ["es-419", "zh-hant", "en-us"]
 
 
 def test_fingerprint_ignores_provenance_but_not_body():

@@ -399,10 +399,20 @@ class Brief(BaseModel):
     @field_validator("locales")
     @classmethod
     def _locales(cls, value: list[str]) -> list[str]:
+        """A language tag, lowercased, as far as it can be spelled in a directory name.
+
+        The wire form is lowercase because every artifact path and every stored
+        locale is built from it. The shape is BCP 47's language-region-script
+        core: a language of two or three letters and up to three subtags of
+        letters or digits. That is what lets ``es-419``, the Spanish this
+        business actually publishes, travel as itself instead of collapsing to
+        ``es`` and losing its region. Anything that could not be a tag — a path
+        fragment, an underscore, a single letter — is still refused.
+        """
         cleaned = []
         for locale in value or ["en"]:
             locale = locale.strip().lower()
-            if not re.fullmatch(r"[a-z]{2}(-[a-z]{2})?", locale):
+            if not re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]{2,8}){0,3}", locale):
                 raise ValueError(f"invalid locale: {locale!r}")
             if locale not in cleaned:
                 cleaned.append(locale)
