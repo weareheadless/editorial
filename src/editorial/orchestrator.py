@@ -269,12 +269,10 @@ class Orchestrator:
             internal_withheld=summary["internal_withheld"],
             expired=expired,
         )
-        if not sources:
-            named = ", ".join(sorted({row["field"] for row in gaps if row["field"]}))
-            raise Hold(
-                f"the pinned manifest {manifest_hash} names no readable passage"
-                + (f"; it reports: {named}" if named else "")
-            )
+        # Recorded before the passage check, not after it: a post that holds
+        # because the manifest carried nothing still has to name the
+        # composition it held on, or the durable record of a held piece cannot
+        # be traced back to the evidence someone would go and repair.
         post.evidence_source = {
             "kind": "manifest",
             "hash": document.get("hash") or manifest_hash,
@@ -287,6 +285,12 @@ class Orchestrator:
             "expired": expired,
             **summary,
         }
+        if not sources:
+            named = ", ".join(sorted({row["field"] for row in gaps if row["field"]}))
+            raise Hold(
+                f"the pinned manifest {manifest_hash} names no readable passage"
+                + (f"; it reports: {named}" if named else "")
+            )
         return sources
 
     # -- persisted stage results -----------------------------------------
