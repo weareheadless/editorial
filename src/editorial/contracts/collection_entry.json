@@ -1,5 +1,5 @@
 {
-  "$comment": "deliverable/1 — one entry for a CMS collection: the destination's own slots, filled. The destination owns the collection; this document names the schema revision it was written for, so an entry can be checked against the fields the collection actually permits. A field list is closed: a property the collection does not declare is not deliverable copy.",
+  "$comment": "deliverable/1 — one entry for a CMS collection: the destination's own slots, filled. The destination owns the collection; this document names the schema revision it was written for, so an entry can be checked against the fields the collection actually permits. A field list is closed: a property the collection does not declare is not deliverable copy. The revision is a string because it is whatever the destination calls it: a number, a hash, a timestamp.",
   "type": "object",
   "required": ["schemaVersion", "kind", "locale", "fields"],
   "properties": {
@@ -7,7 +7,7 @@
     "kind": {"type": "string", "enum": ["collection_entry"]},
     "locale": {"type": "string", "minLength": 2},
     "schemaId": {"type": "string", "minLength": 1},
-    "schemaRevision": {"type": "integer"},
+    "schemaRevision": {"type": "string", "minLength": 1},
     "title": {"type": "string"},
     "fields": {
       "type": "array",

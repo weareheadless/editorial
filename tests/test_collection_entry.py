@@ -34,7 +34,7 @@ FULL = {
     "kind": "collection_entry",
     "locale": "es",
     "schemaId": "collection/dive-sites",
-    "schemaRevision": 4,
+    "schemaRevision": "4",
     "title": "Playa del Carmen",
     "fields": [
         {"slot": "title", "value": "Playa del Carmen"},
@@ -92,7 +92,7 @@ def test_an_artifact_becomes_a_collection_entry_document_with_its_schema():
         title="Playa del Carmen",
         document={
             "schemaId": "collection/dive-sites",
-            "schemaRevision": 4,
+            "schemaRevision": "4",
             "fields": [{"slot": "summary", "value": "Guided reef dives leave at nine."}],
         },
     )
@@ -100,7 +100,7 @@ def test_an_artifact_becomes_a_collection_entry_document_with_its_schema():
     document = artifact.document
     assert document["kind"] == "collection_entry"
     assert document["schemaId"] == "collection/dive-sites"
-    assert document["schemaRevision"] == 4
+    assert document["schemaRevision"] == "4"
     # No article surface leaked into a closed collection document.
     assert "body_markdown" not in document
     assert "excerpt" not in document
@@ -241,3 +241,71 @@ def test_a_generation_with_a_collection_entry_produces_a_collection_entry_docume
     assert artifact.document["kind"] == "collection_entry"
     assert artifact.document["fields"]
     assert all(field["slot"] and field["value"] for field in artifact.document["fields"])
+
+
+def test_the_brief_owns_the_schema_identity_and_closes_the_field_list():
+    """A writer that fills a slot nobody declared is not copy, and a revision it
+    repeats back is a guess: the collection the caller declared wins."""
+    def fake_call(system: str, user: str) -> dict:
+        return {
+            "title": "Playa del Carmen",
+            "schemaId": "collection/invented",
+            "schemaRevision": "99",
+            "fields": [
+                {"slot": "summary", "value": "Guided reef dives leave at nine."},
+                {"slot": "section.reef", "value": "An invented field."},
+            ],
+        }
+
+    writer = OpenAIWriter()
+    writer._call = fake_call  # type: ignore[assignment]
+    brief = make_brief(
+        deliverable="collection_entry",
+        topic={"question": "Which reef site suits a beginner diver?"},
+        destination={
+            "collection": {
+                "id": "collection/dive-sites",
+                "revision": "7",
+                "slots": [
+                    {"slot": "title", "type": "TEXT", "required": True},
+                    {"slot": "summary", "type": "TEXT", "required": False},
+                ],
+            }
+        },
+    )
+    artifact = writer.write(brief=brief, voice=_voice(), locale="en", sources=[_source()])
+
+    assert artifact.document["schemaId"] == "collection/dive-sites"
+    assert artifact.document["schemaRevision"] == "7"
+    assert artifact.document["fields"] == [
+        {"slot": "summary", "value": "Guided reef dives leave at nine."}
+    ]
+    assert "section.reef" in artifact.editorial["dropped_slots"]
+    artifact.deliverable = "collection_entry"
+    deliverables.apply(artifact)
+    assert artifact.document["kind"] == "collection_entry"
+    deliverables.validate("collection_entry", artifact.document)
+
+
+def test_the_fake_writer_fills_the_slots_the_brief_declares(store, orchestrator):
+    brief = make_brief(
+        deliverable="collection_entry",
+        format="page_update",
+        target={"mode": "update", "external_id": "entry_42"},
+        topic={"question": "Which reef site suits a beginner diver?"},
+        destination={
+            "collection": {
+                "id": "collection/dive-sites",
+                "revision": "7",
+                "slots": [
+                    {"slot": "title", "type": "TEXT", "required": True},
+                    {"slot": "summary", "type": "TEXT", "required": False},
+                ],
+            }
+        },
+    )
+    result = orchestrator.run(new_post(store, brief).id)
+    artifact = result.artifacts["en"]
+    assert artifact.document["schemaId"] == "collection/dive-sites"
+    assert artifact.document["schemaRevision"] == "7"
+    assert {field["slot"] for field in artifact.document["fields"]} <= {"title", "summary"}

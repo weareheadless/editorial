@@ -259,11 +259,43 @@ class Policy(BaseModel):
         return max(1, int(self.deadline_seconds)) * max(1, int(locales))
 
 
+class CollectionSlot(BaseModel):
+    """One field of a destination collection, as the destination declares it.
+
+    ``type`` is the destination's own word for it: this document is not a place
+    to translate another system's value types, only to keep the slot's identity
+    and whether the collection requires it.
+    """
+
+    slot: str
+    type: str = ""
+    required: bool = False
+
+
+class CollectionSchema(BaseModel):
+    """The collection an entry is written for, and the slots it permits.
+
+    A collection entry is one row in someone else's collection, so the schema is
+    the caller's declaration rather than the writer's guess: which collection it
+    is, which revision of it was read, and which fields it has. An empty slot
+    list means the caller named none, and then nothing is closed beyond what the
+    destination itself refuses at delivery.
+    """
+
+    id: str = ""
+    revision: str = ""
+    slots: list[CollectionSlot] = Field(default_factory=list)
+
+
 class Destination(BaseModel):
     adapter: str = "filesystem"
     site_id: str = ""
     domain: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
+    # The collection a `collection_entry` is written for. Absent for every other
+    # deliverable kind, and absent when a caller has not read the destination's
+    # schema yet — never filled in here.
+    collection: CollectionSchema | None = None
 
 
 class SocialImage(BaseModel):
@@ -478,16 +510,22 @@ class Brief(BaseModel):
         if self.deliverable == Deliverable.COLLECTION_ENTRY.value:
             # A collection entry is a field list: the slots are the deliverable,
             # and there is no body to fall back on. The destination's schema
-            # arrives in the assignment — the caller names its slots where it
-            # names everything else the writer must satisfy, in topic.notes or
-            # requirements.action — so a brief that names none of them would ask
+            # arrives in the assignment — structurally in `destination.collection`
+            # when the caller read it, or named in prose in `topic.notes` /
+            # `requirements.action` — so a brief that names none of them would ask
             # the writer to guess the collection. Same class of requirement as
             # `mode=brief` needing a question, and the same place: refuse it at
             # submission, not after a paid draft comes back empty.
-            if not (self.topic.notes.strip() or self.requirements.action.strip()):
+            declared = self.destination.collection
+            if not (
+                self.topic.notes.strip()
+                or self.requirements.action.strip()
+                or (declared is not None and declared.slots)
+            ):
                 raise ValueError(
-                    "deliverable=collection_entry needs its field list: name the "
-                    "destination's slots in topic.notes or requirements.action"
+                    "deliverable=collection_entry needs its field list: declare the "
+                    "destination's slots in destination.collection, topic.notes or "
+                    "requirements.action"
                 )
         return self
 

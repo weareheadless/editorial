@@ -142,6 +142,23 @@ def _assignment(brief: Brief) -> list[str]:
         parts.append(brief.topic.notes)
     if brief.requirements.action:
         parts.append(brief.requirements.action)
+    collection = brief.destination.collection
+    if collection is not None and collection.slots:
+        # The destination's own slot list, stated once, in the place the writer
+        # reads. This is the same contract the field list is closed against, so a
+        # writer cannot be told one set of slots and judged by another.
+        named = ", ".join(
+            f"{slot.slot} ({slot.type}) {'required' if slot.required else 'optional'}"
+            if slot.type
+            else f"{slot.slot} ({'required' if slot.required else 'optional'})"
+            for slot in collection.slots
+        )
+        where = collection.id or "the destination collection"
+        revision = f", revision {collection.revision}" if collection.revision else ""
+        parts.append(
+            f"This entry is one item of {where}{revision}. Fill these fields, one "
+            f"value each, and name no other slot: {named}."
+        )
     if brief.requirements.why_now:
         parts.append(f"Why now: {brief.requirements.why_now}")
     if brief.requirements.must_link:
@@ -781,20 +798,46 @@ def _entry_from_payload(
     title = str(data.get("title") or "").strip()[:160]
     if len(title) < 4:
         raise WriterError("collection entry has no usable title")
+    collection = brief.destination.collection
+    declared = {slot.slot: slot for slot in collection.slots} if collection else {}
     fields: list[dict[str, Any]] = []
+    dropped: list[str] = []
     for row in data.get("fields") or []:
         if not isinstance(row, dict):
             continue
         slot = str(row.get("slot") or "").strip()[:120]
         value = str(row.get("value") or "").strip()
-        if slot and value:
-            fields.append({"slot": slot, "value": value[:4000]})
+        if not (slot and value):
+            continue
+        if declared and slot not in declared:
+            # A field list is closed. The destination declares its slots; a slot
+            # the model invented is not copy, and a refusal after a paid draft is
+            # the expensive way to learn that.
+            dropped.append(slot)
+            continue
+        fields.append({"slot": slot, "value": value[:4000]})
     if not fields:
         raise WriterError("collection entry filled no fields")
+    if dropped:
+        # Recorded on the artifact, never on the brief: the brief's hash is the
+        # generation key, and a writer must not change what was commissioned.
+        note = "slots the collection does not declare, dropped: " + ", ".join(sorted(set(dropped)))
+    else:
+        note = ""
     document: dict[str, Any] = {"fields": fields}
+    # The schema identity is the caller's declaration, not the writer's: a model
+    # that repeats a revision it was not told is guessing which collection it
+    # wrote for, so the brief wins whenever it named one.
+    if collection is not None:
+        if collection.id:
+            document["schemaId"] = collection.id
+        if collection.revision:
+            document["schemaRevision"] = collection.revision
     for name in ("schemaId", "schemaRevision"):
-        if data.get(name) not in (None, ""):
-            document[name] = data[name]
+        if document.get(name) in (None, ""):
+            value = data.get(name)
+            if value not in (None, ""):
+                document[name] = str(value)
     return Artifact(
         locale=locale,
         title=title,
@@ -802,7 +845,11 @@ def _entry_from_payload(
         sources=sources,
         claims=_attributed_from_payload(data),
         document=document,
-        editorial={"model": model, "writer": "llm"},
+        editorial={
+            "model": model,
+            "writer": "llm",
+            **({"dropped_slots": note} if note else {}),
+        },
     )
 
 
@@ -1458,10 +1505,18 @@ class FakeWriter:
         sources: list[Source],
         title: str,
     ) -> Artifact:
-        """Deterministic collection entry: one field per source, and a heading."""
+        """Deterministic collection entry: the collection's slots, filled from the reporting.
+
+        When the brief declares the collection's slots, those are the slots and
+        nothing else is invented; when it names none, each source fills a
+        `section.*` field so the document is still a field list rather than a
+        guide in disguise.
+        """
         fields: list[dict[str, Any]] = []
         claims: list[Claim] = []
-        for source in sources[:5]:
+        collection = brief.destination.collection
+        declared = [slot for slot in collection.slots] if collection else []
+        for index, source in enumerate(sources[:5]):
             passage = (source.passages or [source.text[:600]])[0]
             sentences = [
                 sentence.strip()
@@ -1469,22 +1524,27 @@ class FakeWriter:
                 if len(sentence.strip()) > 40
             ]
             value = sentences[0] if sentences else passage[:300]
-            fields.append(
-                {
-                    "slot": f"section.{slugify(source.title or 'reported')[:40]}",
-                    "value": value[:600],
-                }
-            )
+            if declared:
+                slot = declared[index % len(declared)].slot
+            else:
+                slot = f"section.{slugify(source.title or 'reported')[:40]}"
+            fields.append({"slot": slot, "value": value[:600]})
             claims.append(Claim(text=value[:300], source_id=source.id))
         if not fields:
             raise WriterError("no source fills a field")
+        document: dict[str, Any] = {"fields": fields}
+        if collection is not None:
+            if collection.id:
+                document["schemaId"] = collection.id
+            if collection.revision:
+                document["schemaRevision"] = collection.revision
         return Artifact(
             locale=locale,
             title=title,
             primary_keyword=brief.topic.primary_keyword,
             sources=sources,
             claims=claims,
-            document={"fields": fields},
+            document=document,
             editorial={"model": "fake", "writer": "fake"},
         )
 
