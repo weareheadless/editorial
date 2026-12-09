@@ -16,7 +16,7 @@
     },
     "targetKind": {
       "type": "string",
-      "enum": ["article", "guide", "newsletter_edition", "social_copy", "site_copy"]
+      "enum": ["article", "guide", "newsletter_edition", "social_copy", "site_copy", "collection_entry"]
     },
     "document": {"type": "object"}
   }

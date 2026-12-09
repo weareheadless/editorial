@@ -128,6 +128,20 @@ In claims, text is a factual statement the copy makes and source_id is the \
 document that establishes it. A statement you cannot attribute is one you must \
 not make."""
 
+COLLECTION = """Write it in {locale}. This is one entry for a CMS collection, \
+not an article: the destination defines the collection's fields, and the caller \
+has named the slots to fill.
+
+Return JSON: {title, fields: [{slot, value}], claims: [{text, source_id}]}.
+title is the entry's own name in the collection, when the collection has one. In \
+fields, slot is exactly the name the caller asked for and value is what that \
+field stores — a line for a short field, a paragraph for a text field; write to \
+the slot's name, and leave out a slot the reporting cannot fill rather than \
+inventing a claim.
+In claims, text is a factual statement the entry makes and source_id is the \
+document that establishes it. A statement you cannot attribute is one you must \
+not make."""
+
 TRANSLATOR_SYSTEM = """You translate a published piece into {locale}. You are not writing it: \
 keep every fact, figure, date, name, unit, caveat and attribution exactly as the \
 original states them, and keep the sections in order. Return only the JSON object \
@@ -168,6 +182,12 @@ PARTS: tuple[Part, ...] = (
         title="Site copy: named fields of a page",
         stage="draft",
         text=PAGE,
+    ),
+    Part(
+        name="writer.collection",
+        title="Collection entry: the destination's fields",
+        stage="draft",
+        text=COLLECTION,
     ),
     Part(
         name="translator.system",

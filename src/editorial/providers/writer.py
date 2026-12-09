@@ -727,6 +727,49 @@ def _page_from_payload(
     )
 
 
+def _entry_from_payload(
+    data: dict[str, Any],
+    *,
+    brief: Brief,
+    locale: str,
+    sources: list[Source],
+    model: str,
+) -> Artifact:
+    """A collection entry: the destination's slots, filled from the reporting.
+
+    The same rule as page copy — the caller owns the slots and the writer fills
+    only what the reporting can answer — except that this is one item of another
+    application's collection, so the schema the slots were read from travels with
+    the document when the writer was given one.
+    """
+    title = str(data.get("title") or "").strip()[:160]
+    if len(title) < 4:
+        raise WriterError("collection entry has no usable title")
+    fields: list[dict[str, Any]] = []
+    for row in data.get("fields") or []:
+        if not isinstance(row, dict):
+            continue
+        slot = str(row.get("slot") or "").strip()[:120]
+        value = str(row.get("value") or "").strip()
+        if slot and value:
+            fields.append({"slot": slot, "value": value[:4000]})
+    if not fields:
+        raise WriterError("collection entry filled no fields")
+    document: dict[str, Any] = {"fields": fields}
+    for name in ("schemaId", "schemaRevision"):
+        if data.get(name) not in (None, ""):
+            document[name] = data[name]
+    return Artifact(
+        locale=locale,
+        title=title,
+        primary_keyword=brief.topic.primary_keyword,
+        sources=sources,
+        claims=_attributed_from_payload(data),
+        document=document,
+        editorial={"model": model, "writer": "llm"},
+    )
+
+
 def _artifact_from_payload(
     data: dict[str, Any],
     *,
@@ -1046,6 +1089,7 @@ class OpenAIWriter:
             "guide": _guide_from_payload,
             "newsletter_edition": _edition_from_payload,
             "site_copy": _page_from_payload,
+            "collection_entry": _entry_from_payload,
         }
         build = builders[kind]
         artifact = build(
@@ -1092,6 +1136,9 @@ class FakeWriter:
         if kind == "site_copy":
             return self._page(brief=brief, locale=locale, sources=sources,
                               title=title)
+        if kind == "collection_entry":
+            return self._entry(brief=brief, locale=locale, sources=sources,
+                               title=title)
         paragraphs = []
         claims = []
         for source in sources[:3]:
@@ -1208,6 +1255,44 @@ class FakeWriter:
             locale=locale,
             title=title,
             excerpt=excerpt,
+            primary_keyword=brief.topic.primary_keyword,
+            sources=sources,
+            claims=claims,
+            document={"fields": fields},
+            editorial={"model": "fake", "writer": "fake"},
+        )
+
+    def _entry(
+        self,
+        *,
+        brief: Brief,
+        locale: str,
+        sources: list[Source],
+        title: str,
+    ) -> Artifact:
+        """Deterministic collection entry: one field per source, and a heading."""
+        fields: list[dict[str, Any]] = []
+        claims: list[Claim] = []
+        for source in sources[:5]:
+            passage = (source.passages or [source.text[:600]])[0]
+            sentences = [
+                sentence.strip()
+                for sentence in re.split(r"(?<=[.!?])\s+", passage)
+                if len(sentence.strip()) > 40
+            ]
+            value = sentences[0] if sentences else passage[:300]
+            fields.append(
+                {
+                    "slot": f"section.{slugify(source.title or 'reported')[:40]}",
+                    "value": value[:600],
+                }
+            )
+            claims.append(Claim(text=value[:300], source_id=source.id))
+        if not fields:
+            raise WriterError("no source fills a field")
+        return Artifact(
+            locale=locale,
+            title=title,
             primary_keyword=brief.topic.primary_keyword,
             sources=sources,
             claims=claims,
