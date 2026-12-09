@@ -1,9 +1,9 @@
-"""The operator's console: read-only, token-scoped, and honest about a queue.
+"""The operator's console: open on the host, and honest about a queue.
 
 These tests are about what a person running the service can see, not about the
-markup: that the page needs a token, that a token sees only the tenants it may
-name, that one post's page carries the reason it stopped and the trace of what
-happened, and that the queue is the lease table rather than a history.
+markup: that the page opens without a credential, that it shows every tenant and
+filters on request, that one post's page carries the reason it stopped and the
+trace of what happened, and that the queue is the lease table, not a history.
 """
 from __future__ import annotations
 
@@ -44,40 +44,35 @@ def _settings(tmp_path: Path, **overrides) -> Settings:
     )
 
 
-def test_the_console_asks_for_a_token(tmp_path):
+def test_the_console_opens_without_a_credential(tmp_path):
+    """It is an internal page: a laptop on the tailnet should not need a token."""
     settings = _settings(tmp_path)
-    with TestClient(create_app(settings, start_worker=False)) as client:
-        response = client.get("/console", follow_redirects=False)
-        assert response.status_code == 303
-        assert response.headers["location"] == "/console/login"
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        store = app.state.store
+        new_post(store, make_brief(tenant="acme"))
+        new_post(store, make_brief(tenant="other"))
 
-        form = client.get("/console/login")
-        assert form.status_code == 200
-        assert "bearer token" in form.text
+        for path in ("/console", "/console/posts", "/console/queue", "/console/prompts"):
+            response = client.get(path, follow_redirects=False)
+            assert response.status_code == 200, path
 
-        refused = client.post("/console/login", data={"token": "not-a-token"})
-        assert refused.status_code == 401
-        assert "not one this service knows" in refused.text
+        overview = client.get("/console")
+        assert "acme" in overview.text
+        assert "other" in overview.text
+        assert "every tenant" in overview.text
+        # No sign-in page is served; the console is not a second door in.
+        assert client.get("/console/login", follow_redirects=False).status_code == 404
 
 
-def test_a_token_opens_the_console_for_its_tenants(tmp_path):
+def test_one_post_explains_where_it_is_and_what_happened(tmp_path):
     settings = _settings(tmp_path)
     app = create_app(settings, start_worker=False)
     with TestClient(app) as client:
         store = app.state.store
         post = new_post(store, make_brief(tenant="acme"))
 
-        login = client.post("/console/login", data={"token": "acme-token"}, follow_redirects=False)
-        assert login.status_code == 303
-        assert login.headers["location"] == "/console"
-
-        overview = client.get("/console")
-        assert overview.status_code == 200
-        assert "acme" in overview.text
-        assert "What changed in Tulum condo prices in 2026?" in overview.text
-
         listing = client.get("/console/posts")
-        assert listing.status_code == 200
         assert post.id in listing.text
 
         detail = client.get(f"/console/post/{post.id}")
@@ -88,12 +83,8 @@ def test_a_token_opens_the_console_for_its_tenants(tmp_path):
         # "nothing stopped it".
         assert "Why it is where it is" in detail.text
 
-        queue = client.get("/console/queue")
-        assert queue.status_code == 200
-        assert post.id in queue.text
 
-
-def test_a_token_sees_only_the_tenants_it_may_name(tmp_path):
+def test_the_listing_filters_by_tenant_and_state(tmp_path):
     settings = _settings(tmp_path)
     app = create_app(settings, start_worker=False)
     with TestClient(app) as client:
@@ -101,31 +92,12 @@ def test_a_token_sees_only_the_tenants_it_may_name(tmp_path):
         mine = new_post(store, make_brief(tenant="acme"))
         theirs = new_post(store, make_brief(tenant="other"))
 
-        client.post("/console/login", data={"token": "acme-token"})
-        overview = client.get("/console")
-        assert "acme" in overview.text
-        assert "other" not in overview.text
+        listed = client.get("/console/posts?tenant=acme")
+        assert mine.id in listed.text
+        assert theirs.id not in listed.text
 
-        # Naming another tenant in the query does not widen the scope.
-        assert "other" not in client.get("/console/posts?tenant=other").text
-
-        assert client.get(f"/console/post/{mine.id}").status_code == 200
-        assert client.get(f"/console/post/{theirs.id}").status_code == 404
-
-
-def test_the_host_token_sees_every_tenant(tmp_path):
-    settings = _settings(tmp_path)
-    app = create_app(settings, start_worker=False)
-    with TestClient(app) as client:
-        store = app.state.store
-        new_post(store, make_brief(tenant="acme"))
-        new_post(store, make_brief(tenant="other"))
-
-        client.post("/console/login", data={"token": "host-token"})
-        overview = client.get("/console")
-        assert "acme" in overview.text
-        assert "other" in overview.text
-        assert "every tenant" in overview.text
+        # A filter the console does not know is not an error: it shows nothing.
+        assert "Nothing in this state." in client.get("/console/posts?state=nonsense").text
 
 
 def test_the_queue_is_the_lease_table_not_a_history(tmp_path):
@@ -135,7 +107,6 @@ def test_the_queue_is_the_lease_table_not_a_history(tmp_path):
     with TestClient(app) as client:
         store = app.state.store
         post = new_post(store, make_brief(tenant="acme"))
-        client.post("/console/login", data={"token": "host-token"})
 
         queue = client.get("/console/queue")
         assert post.id in queue.text

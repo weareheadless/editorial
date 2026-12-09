@@ -157,19 +157,10 @@ def test_the_prompts_page_shows_the_parts_and_their_versions(tmp_path):
         assert "code default" in page.text
 
 
-def test_only_a_write_token_may_change_a_prompt(tmp_path):
+def test_a_prompt_can_be_changed_and_put_back_without_a_login(tmp_path):
+    """The console is local: the person running it is the person who may edit."""
     settings = _settings(tmp_path)
     with TestClient(create_app(settings, start_worker=False)) as client:
-        client.post("/console/login", data={"token": "reader"})
-        refused = client.post(
-            "/console/prompts/writer.article",
-            data={"action": "save", "text": "nope", "note": ""},
-            follow_redirects=False,
-        )
-        assert refused.status_code == 403
-        assert not (Path(settings.prompt_dir) / "writer.article.txt").exists()
-
-        client.post("/console/login", data={"token": "host"})
         saved = client.post(
             "/console/prompts/writer.article",
             data={"action": "save", "text": "Write it in {locale} as a test.", "note": "trial"},
