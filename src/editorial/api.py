@@ -1,8 +1,14 @@
-"""HTTP interface. The only required surface for crawlseo, site-agent or a human."""
+"""HTTP interface. The only required surface for crawlseo, site-agent or a human.
+
+Every route is a thin translation: authenticate the bearer, turn it into a
+:class:`~editorial.service.Caller`, call the application service, map its typed
+errors to status codes. No route decides what a post is allowed to do, because
+three copies of that decision is how the audit found a publish bypass in one copy
+and not the others.
+"""
 
 from __future__ import annotations
 
-import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -13,18 +19,29 @@ from pydantic import BaseModel
 from . import state
 from .adapters import AdapterError, AdapterUnavailable, Registry
 from .config import Settings, Token
-from .models import SHAPES, Brief, Post, PostState
+from .models import Brief, PostState
+from .service import (
+    Caller,
+    Conflict,
+    NotFound,
+    PermissionDenied,
+    build as build_service,
+    generation_envelope,
+)
 from .social_copy import SocialCopyError, build_social_copy
-from .orchestrator import Orchestrator
-from .providers import candidates as candidate_feed
-from .providers.research import build_discovery_chain
-from .providers.writer import REFUSAL_REASONS, build_writer
 from .store import Store
 from .worker import Worker
 
 
 class ApprovalBody(BaseModel):
-    approved_by: str
+    """Who approved is not in the body.
+
+    ``approved_by`` is accepted so an older caller is told plainly rather than
+    silently ignored: if it is present and is not the authenticated caller, the
+    request is refused. The identity recorded is the calling credential's.
+    """
+
+    approved_by: str = ""
     reference: str = ""
     note: str = ""
 
@@ -69,38 +86,40 @@ class SocialCopyBody(BaseModel):
     channel: str = "facebook_page"
 
 
-def _authorize(request: Request, authorization: str | None) -> Token:
+def _authorize(request: Request, authorization: str | None) -> Caller:
     settings: Settings = request.app.state.settings
     raw = (authorization or "").removeprefix("Bearer ").strip()
     if raw:
-        token = settings.token(raw)
+        token: Token | None = settings.token(raw)
         if token is not None:
-            return token
+            return Caller.from_token(token)
     if settings.allow_anon:
-        return Token(token="anon", tenant="dev", scopes={"read", "write", "publish", "approve"}, tenants=frozenset({"*"}))
+        return Caller(
+            tenant="dev",
+            actor="anonymous",
+            scopes=frozenset({"read", "write", "publish", "approve"}),
+            tenants=frozenset({"*"}),
+        )
     raise HTTPException(status_code=401, detail="missing or unknown bearer token")
 
 
 def _require(scope: str):
-    def dependency(request: Request, authorization: str | None = Header(default=None)) -> Token:
-        token = _authorize(request, authorization)
-        settings: Settings = request.app.state.settings
-        if not settings.scope_for(token, scope):
+    def dependency(request: Request, authorization: str | None = Header(default=None)) -> Caller:
+        caller = _authorize(request, authorization)
+        if not caller.allows(scope):
             raise HTTPException(status_code=403, detail=f"token lacks scope {scope}")
-        return token
+        return caller
 
     return dependency
 
 
-def _tenant(token: Token, requested: str) -> str:
-    if token.may_name(requested):
-        return requested
-    raise HTTPException(status_code=403, detail="token is scoped to another tenant")
-
-
 def _error(exc: Exception) -> JSONResponse:
-    if isinstance(exc, KeyError):
+    if isinstance(exc, (KeyError, NotFound)):
         return JSONResponse({"error": "not found"}, status_code=404)
+    if isinstance(exc, PermissionDenied):
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    if isinstance(exc, Conflict):
+        return JSONResponse({"error": str(exc)}, status_code=409)
     if isinstance(exc, state.TransitionError):
         return JSONResponse({"error": str(exc)}, status_code=409)
     if isinstance(exc, AdapterUnavailable):
@@ -119,19 +138,8 @@ def create_app(
     social_copy=None,
 ) -> FastAPI:
     settings.ensure_dirs()
-    store = store or Store(settings.db_path)
-    registry = registry or Registry(
-        artifact_dir=settings.artifact_dir,
-        enabled=settings.adapters,
-        webhook_allowed_hosts=settings.webhook_allowed_hosts,
-    )
-    orchestrator = Orchestrator(
-        store=store,
-        settings=settings,
-        writer=build_writer(settings),
-        adapters=registry,
-        candidate_source=candidate_feed.build_candidate_source(settings),
-        discovery=build_discovery_chain(settings),
+    store, registry, orchestrator, service = build_service(
+        settings, store=store, registry=registry
     )
     worker = Worker(store=store, settings=settings, orchestrator=orchestrator)
 
@@ -142,11 +150,12 @@ def create_app(
         yield
         await worker.stop()
 
-    app = FastAPI(title="editorial", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="editorial", version="0.2.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.store = store
     app.state.registry = registry
     app.state.orchestrator = orchestrator
+    app.state.service = service
     app.state.worker = worker
     app.state.social_copy = social_copy or build_social_copy(settings)
 
@@ -156,95 +165,49 @@ def create_app(
 
     @app.get("/v1/capabilities")
     def capabilities(
-        request: Request, token: Token = Depends(_require("read"))
+        request: Request, caller: Caller = Depends(_require("read"))
     ) -> dict[str, Any]:
-        voices = []
-        from pathlib import Path
+        return request.app.state.service.overview(caller)
 
-        for path in sorted(Path(settings.voice_dir).glob("*.json")):
-            voices.append(path.stem)
-        return {
-            "service": "editorial",
-            "version": "0.1.0",
-            "tenant": token.tenant,
-            "scopes": sorted(token.scopes),
-            "adapters": registry.capabilities(),
-            "writers": [settings.writer],
-            "voices": voices or ["default"],
-            "formats": ["article", "page_update", "metadata", "social_copy"],
-            "shapes": list(SHAPES),
-            "approval": ["none", "auto", "owner"],
-            "evidence": ["url", "bundle"],
-            "refusal": {
-                "stages": ["commission", "verdict"],
-                "reasons": sorted(REFUSAL_REASONS),
-                "retryable": ["evidence_insufficient"],
-            },
-            "research": {
-                "discovery": "deepseek" if settings.deepseek_api_key else "none",
-                "reader": "page text only; quotes verified literally",
-            },
-            "candidates": ["file"],
-        }
-
+    # -- posts: the existing surface, unchanged in shape -------------------
     @app.post("/v1/posts", status_code=202)
     def create_post(
-        brief: Brief, request: Request, token: Token = Depends(_require("write"))
+        brief: Brief, request: Request, caller: Caller = Depends(_require("write"))
     ) -> JSONResponse:
-        _tenant(token, brief.tenant)
-        existing = store.find_idempotent(brief.tenant, brief.idempotency_key)
-        if existing:
-            post = store.get_post(existing)
-            if post is not None:
-                return JSONResponse(
-                    {
-                        "post_id": post.id,
-                        "state": post.state.value,
-                        "idempotent_replay": True,
-                    },
-                    status_code=200,
-                )
-        post = Post(
-            id=f"post_{uuid.uuid4().hex[:16]}",
-            tenant=brief.tenant,
-            state=PostState.QUEUED,
-            brief=brief,
-        )
-        job_id = f"job_{uuid.uuid4().hex[:12]}"
         try:
-            store.create_post(post, idempotency_key=brief.idempotency_key)
-        except Exception as exc:  # noqa: BLE001 - unique race on idempotency
-            existing = store.find_idempotent(brief.tenant, brief.idempotency_key)
-            if existing:
-                current = store.get_post(existing)
-                if current is not None:
-                    return JSONResponse(
-                        {"post_id": current.id, "state": current.state.value, "idempotent_replay": True}
-                    )
+            created = request.app.state.service.create_post(brief, caller)
+        except Exception as exc:  # noqa: BLE001 - typed below
             return _error(exc)
-        store.enqueue(job_id, post.id)
-        store.add_event(post.id, "created", {"mode": brief.mode, "format": brief.format})
+        if created.replay:
+            return JSONResponse(
+                {
+                    "post_id": created.post.id,
+                    "state": created.post.state.value,
+                    "idempotent_replay": True,
+                },
+                status_code=200,
+            )
         return JSONResponse(
             {
-                "post_id": post.id,
-                "job_id": job_id,
-                "state": post.state.value,
-                "status_url": f"/v1/posts/{post.id}",
+                "post_id": created.post.id,
+                "job_id": created.job_id,
+                "state": created.post.state.value,
+                "status_url": f"/v1/posts/{created.post.id}",
             },
             status_code=202,
         )
 
     @app.get("/v1/posts/{post_id}")
     def get_post(
-        post_id: str, request: Request, token: Token = Depends(_require("read"))
+        post_id: str, request: Request, caller: Caller = Depends(_require("read"))
     ) -> dict[str, Any]:
-        post = store.get_post(post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="post not found")
-        _tenant(token, post.tenant)
+        try:
+            post = request.app.state.service.get_post(post_id, caller)
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
         payload = post.model_dump(mode="json")
-        payload["events"] = store.events(post.id)
-        payload["job"] = store.job_for_post(post.id)
+        payload["events"] = request.app.state.store.events(post.id)
+        payload["job"] = request.app.state.store.job_for_post(post.id)
         return payload
 
     @app.get("/v1/posts")
@@ -253,76 +216,125 @@ def create_app(
         tenant: str = Query(default=""),
         state_filter: str = Query(default="", alias="state"),
         limit: int = Query(default=50, ge=1, le=200),
-        token: Token = Depends(_require("read")),
+        caller: Caller = Depends(_require("read")),
     ) -> dict[str, Any]:
-        tenant = _tenant(token, tenant or token.tenant)
-        items = store.list_posts(tenant=tenant, state=state_filter, limit=limit)
+        try:
+            items = request.app.state.service.list_posts(
+                caller, tenant=tenant, state_filter=state_filter, limit=limit
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
         return {"items": items, "count": len(items)}
 
     @app.post("/v1/posts/{post_id}/approve")
     def approve(
         post_id: str,
         body: ApprovalBody,
-        token: Token = Depends(_require("approve")),
+        request: Request,
+        caller: Caller = Depends(_require("approve")),
     ) -> dict[str, Any]:
-        post = store.get_post(post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="post not found")
-        _tenant(token, post.tenant)
         try:
-            updated = orchestrator.approve(
-                post_id, approved_by=body.approved_by, reference=body.reference
+            updated = request.app.state.service.approve(
+                post_id,
+                caller,
+                reference=body.reference,
+                approved_by=body.approved_by,
             )
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
+        if updated.state == PostState.FAILED:
+            return JSONResponse(
+                {"error": updated.error, "post_id": updated.id, "state": updated.state.value},
+                status_code=502,
+            )
         return updated.model_dump(mode="json")
 
     @app.post("/v1/posts/{post_id}/publish")
-    def publish(post_id: str, token: Token = Depends(_require("publish"))) -> dict[str, Any]:
-        post = store.get_post(post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="post not found")
-        _tenant(token, post.tenant)
+    def publish(
+        post_id: str, request: Request, caller: Caller = Depends(_require("publish"))
+    ) -> dict[str, Any]:
         try:
-            updated = orchestrator.publish(post_id)
+            updated = request.app.state.service.publish(post_id, caller)
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
+        if updated.state == PostState.FAILED:
+            # A publish that the destination refused is a failure, not a `200`
+            # with a failed document in the body.
+            return JSONResponse(
+                {"error": updated.error, "post_id": updated.id, "state": updated.state.value},
+                status_code=502,
+            )
         return updated.model_dump(mode="json")
 
     @app.post("/v1/posts/{post_id}/cancel")
     def cancel(
-        post_id: str, body: CancelBody, token: Token = Depends(_require("write"))
+        post_id: str,
+        body: CancelBody,
+        request: Request,
+        caller: Caller = Depends(_require("write")),
     ) -> dict[str, Any]:
-        post = store.get_post(post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="post not found")
-        _tenant(token, post.tenant)
         try:
-            updated = orchestrator.cancel(post_id, body.reason)
+            updated = request.app.state.service.cancel(post_id, caller, body.reason)
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
         return updated.model_dump(mode="json")
 
     @app.post("/v1/posts/{post_id}/retry")
     def retry(
-        post_id: str, body: RetryBody, token: Token = Depends(_require("write"))
+        post_id: str,
+        body: RetryBody,
+        request: Request,
+        caller: Caller = Depends(_require("write")),
     ) -> dict[str, Any]:
-        post = store.get_post(post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="post not found")
-        _tenant(token, post.tenant)
         try:
-            updated = orchestrator.retry(post_id, body.reason)
+            updated = request.app.state.service.retry(post_id, caller, body.reason)
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
         return updated.model_dump(mode="json")
 
+    # -- generations: the same queue, an envelope with four results --------
+    @app.post("/v1/generations", status_code=202)
+    def create_generation(
+        brief: Brief, request: Request, caller: Caller = Depends(_require("write"))
+    ) -> JSONResponse:
+        try:
+            created = request.app.state.service.create_post(brief, caller)
+            envelope = generation_envelope(created.post)
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+        if created.replay:
+            return JSONResponse(envelope, status_code=200)
+        return JSONResponse(envelope, status_code=202)
+
+    @app.get("/v1/generations/{request_id}")
+    def get_generation(
+        request_id: str, request: Request, caller: Caller = Depends(_require("read"))
+    ) -> dict[str, Any]:
+        try:
+            return request.app.state.service.envelope(request_id, caller)
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @app.post("/v1/generations/{request_id}/cancel")
+    def cancel_generation(
+        request_id: str,
+        body: CancelBody,
+        request: Request,
+        caller: Caller = Depends(_require("write")),
+    ) -> dict[str, Any]:
+        try:
+            post = request.app.state.service.cancel(request_id, caller, body.reason)
+            return generation_envelope(post)
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
     @app.post("/v1/social/copy")
     def social_copy_write(
-        body: SocialCopyBody, request: Request, token: Token = Depends(_require("write"))
+        body: SocialCopyBody, request: Request, caller: Caller = Depends(_require("write"))
     ) -> JSONResponse:
         """The words for one post. Verification is a separate call."""
-        _tenant(token, body.tenant)
+        if not caller.may_name(body.tenant):
+            raise HTTPException(status_code=403, detail="token is scoped to another tenant")
         writer = request.app.state.social_copy
         try:
             copy = writer.write(
@@ -354,24 +366,27 @@ def create_app(
 
     @app.get("/v1/candidates")
     def candidates(
-        tenant: str = Query(default=""), token: Token = Depends(_require("read"))
+        request: Request,
+        tenant: str = Query(default=""),
+        caller: Caller = Depends(_require("read")),
     ) -> dict[str, Any]:
-        tenant = _tenant(token, tenant or token.tenant)
-        source = candidate_feed.build_candidate_source(settings)
-        items = source.candidates(tenant, limit=20)
-        return {"items": [item.model_dump() for item in items], "count": len(items)}
+        try:
+            items = request.app.state.service.candidates(caller, tenant=tenant)
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+        return {"items": items, "count": len(items)}
 
     @app.get("/v1/posts/{post_id}/artifact/{locale}")
     def artifact(
-        post_id: str, locale: str, token: Token = Depends(_require("read"))
+        post_id: str,
+        locale: str,
+        request: Request,
+        caller: Caller = Depends(_require("read")),
     ) -> dict[str, Any]:
-        post = store.get_post(post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="post not found")
-        _tenant(token, post.tenant)
-        found = post.artifact(locale)
-        if found is None:
-            raise HTTPException(status_code=404, detail="artifact not found")
+        try:
+            found = request.app.state.service.artifact(post_id, locale, caller)
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
         return found.model_dump(mode="json")
 
     return app

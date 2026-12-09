@@ -1,0 +1,64 @@
+{
+  "$comment": "deliverable/1 — an article. The existing artifact surface, frozen: the weekly lane consumes these fields and they do not move.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "kind",
+    "locale",
+    "title",
+    "slug",
+    "body_markdown",
+    "sources",
+    "claims"
+  ],
+  "properties": {
+    "schemaVersion": {"type": "string", "minLength": 1},
+    "kind": {"type": "string", "enum": ["article"]},
+    "locale": {"type": "string", "minLength": 2},
+    "title": {"type": "string"},
+    "dek": {"type": "string"},
+    "slug": {"type": "string"},
+    "body_markdown": {"type": "string"},
+    "outline": {"type": "array", "items": {"type": "string"}},
+    "excerpt": {"type": "string"},
+    "meta_title": {"type": "string"},
+    "meta_description": {"type": "string"},
+    "primary_keyword": {"type": "string"},
+    "tags": {"type": "array", "items": {"type": "string"}},
+    "category": {"type": "string"},
+    "quote_pull": {"type": "string"},
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string"},
+          "url": {"type": "string"},
+          "sha256": {"type": "string"}
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["text", "source_id", "verdict", "support"],
+        "properties": {
+          "text": {"type": "string"},
+          "quote": {"type": "string"},
+          "source_id": {"type": "string"},
+          "verdict": {
+            "type": "string",
+            "enum": ["pending", "supported", "unsupported", "unassessed", "removed"]
+          },
+          "support": {
+            "type": "string",
+            "enum": ["supported", "unsupported", "unassessed"]
+          }
+        }
+      }
+    },
+    "assets": {"type": "array", "items": {"type": "object"}}
+  }
+}

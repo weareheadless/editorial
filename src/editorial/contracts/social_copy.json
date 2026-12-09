@@ -1,0 +1,28 @@
+{
+  "$comment": "deliverable/1 — the strings of one social post, before any renderer. The channel shapes the surface; it does not choose the prose.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "locale", "channel", "headline", "caption", "facts", "images"],
+  "properties": {
+    "schemaVersion": {"type": "string", "minLength": 1},
+    "kind": {"type": "string", "enum": ["social_copy"]},
+    "locale": {"type": "string", "minLength": 2},
+    "channel": {"type": "string", "enum": ["facebook_page", "instagram"]},
+    "kicker": {"type": "string"},
+    "headline": {"type": "string"},
+    "subline": {"type": "string"},
+    "caption": {"type": "string"},
+    "page_url": {"type": "string"},
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["text", "source_url"],
+        "properties": {
+          "text": {"type": "string"},
+          "source_url": {"type": "string"}
+        }
+      }
+    },
+    "images": {"type": "array", "items": {"type": "object"}}
+  }
+}

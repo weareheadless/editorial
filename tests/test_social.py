@@ -239,16 +239,31 @@ def test_advice_on_a_cover_needs_no_source():
     assert "FACT_UNSOURCED" not in _codes(verify(brief, artifact, "en"))
 
 
-def test_a_figure_on_a_cover_with_no_source_is_refused():
+def test_a_figure_on_a_cover_with_no_source_is_recorded_not_refused():
+    """A digit no longer decides whether a cover line needs a citation.
+
+    "Occupancy fell to 46% in November" is an unsourced claim and "ask for
+    twelve months of owner statements" is advice with a number in it. The old
+    rule refused both because both contained digits, which is a gate on
+    typography rather than on truth. An uncited line is recorded on the artifact
+    for a reader; it is not a reason to hold the post.
+    """
     brief = _brief(
         copy_by_locale={
             "en": SocialCopy(
-                headline="H", caption="C.", facts=[SocialFact(text="Occupancy fell to 46% in November")]
+                headline="H", caption="C.",
+                facts=[
+                    SocialFact(text="Occupancy fell to 46% in November"),
+                    SocialFact(text="Ask for 12 months of owner statements"),
+                ],
             )
         }
     )
     artifact = build_artifact(brief, "en", "post_unsourced")
-    assert _codes(verify(brief, artifact, "en")) == {"FACT_UNSOURCED"}
+    assert "FACT_UNSOURCED" not in _codes(verify(brief, artifact, "en"))
+    recorded = {(row["field"], tuple(row["figures"])) for row in artifact.social.uncited}
+    assert ("fact", ("46%",)) in recorded
+    assert ("fact", ("12",)) in recorded
 
 
 def test_a_caption_figure_needs_a_claim():

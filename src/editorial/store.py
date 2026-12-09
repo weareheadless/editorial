@@ -106,8 +106,18 @@ def _iso(value: datetime | None = None) -> str:
 # and the schema block above runs on every start, so these are applied by
 # inspecting the live table first. A refusal must survive a restart: it is the
 # only record of why a piece was declined, and it is what the caller acts on.
+#
+# The same is true of the four separate results (outcome, evidence, delivery and
+# the caller's authority) and of the research a resumed worker must not pay for
+# twice. All of them are post state, so they live beside the post.
 COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("posts", "refusal", "TEXT NOT NULL DEFAULT '{}'"),
+    ("posts", "payload_hash", "TEXT NOT NULL DEFAULT ''"),
+    ("posts", "outcome", "TEXT NOT NULL DEFAULT ''"),
+    ("posts", "evidence", "TEXT NOT NULL DEFAULT '{}'"),
+    ("posts", "delivery", "TEXT NOT NULL DEFAULT '{}'"),
+    ("posts", "authority", "TEXT NOT NULL DEFAULT '{}'"),
+    ("posts", "sources", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 
@@ -132,12 +142,15 @@ class Store:
                     )
 
     # -- posts -----------------------------------------------------------
-    def create_post(self, post: Post, idempotency_key: str = "") -> Post:
+    def create_post(
+        self, post: Post, idempotency_key: str = "", payload_hash: str = ""
+    ) -> Post:
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO posts (id, tenant, state, brief, error, approval,"
-                " idempotency_key, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " idempotency_key, payload_hash, outcome, evidence, delivery,"
+                " authority, sources, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     post.id,
                     post.tenant,
@@ -146,6 +159,12 @@ class Store:
                     post.error,
                     json.dumps(post.approval),
                     idempotency_key,
+                    payload_hash,
+                    post.outcome,
+                    json.dumps(post.evidence),
+                    json.dumps(post.delivery),
+                    json.dumps(post.authority),
+                    json.dumps([source.model_dump() for source in post.sources]),
                     _iso(post.created_at),
                     _iso(post.updated_at),
                 ),
@@ -153,14 +172,27 @@ class Store:
         return post
 
     def find_idempotent(self, tenant: str, key: str) -> str | None:
+        record = self.idempotent_record(tenant, key)
+        return str(record["id"]) if record else None
+
+    def idempotent_record(self, tenant: str, key: str) -> dict[str, str] | None:
+        """The post this key already created, and the payload that created it.
+
+        The payload hash is what lets a replay answer with the stored result and
+        a *different* body answer with a conflict. Returning the first result for
+        an unrelated request is how one caller's retry silently becomes another
+        caller's article.
+        """
         if not key:
             return None
         with self._lock:
             row = self._conn.execute(
-                "SELECT id FROM posts WHERE tenant = ? AND idempotency_key = ?",
+                "SELECT id, payload_hash FROM posts WHERE tenant = ? AND idempotency_key = ?",
                 (tenant, key),
             ).fetchone()
-        return str(row["id"]) if row else None
+        if not row:
+            return None
+        return {"id": str(row["id"]), "payload_hash": str(row["payload_hash"] or "")}
 
     def get_post(self, post_id: str) -> Post | None:
         with self._lock:
@@ -187,6 +219,14 @@ class Store:
             error=row["error"],
             refusal=json.loads(row["refusal"] or "{}"),
             approval=json.loads(row["approval"] or "{}"),
+            outcome=row["outcome"] or "",
+            evidence=json.loads(row["evidence"] or "{}"),
+            delivery=json.loads(row["delivery"] or "{}"),
+            authority=json.loads(row["authority"] or "{}"),
+            sources=[
+                Source.model_validate(item)
+                for item in json.loads(row["sources"] or "[]")
+            ],
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
         )
@@ -198,13 +238,19 @@ class Store:
     def update_post(self, post: Post) -> None:
         with self._lock, self._conn:
             self._conn.execute(
-                "UPDATE posts SET state = ?, error = ?, refusal = ?, approval = ?, updated_at = ?"
-                " WHERE id = ?",
+                "UPDATE posts SET state = ?, error = ?, refusal = ?, approval = ?,"
+                " outcome = ?, evidence = ?, delivery = ?, authority = ?, sources = ?,"
+                " updated_at = ? WHERE id = ?",
                 (
                     post.state.value,
                     post.error,
                     json.dumps(post.refusal),
                     json.dumps(post.approval),
+                    post.outcome,
+                    json.dumps(post.evidence),
+                    json.dumps(post.delivery),
+                    json.dumps(post.authority),
+                    json.dumps([source.model_dump() for source in post.sources]),
                     _iso(),
                     post.id,
                 ),
@@ -479,6 +525,24 @@ class Store:
                     _iso(receipt.at),
                 ),
             )
+
+    def receipt_for(self, post_id: str, locale: str, content_hash: str) -> Receipt | None:
+        """The verified receipt for exactly this revision of this locale.
+
+        Delivery is idempotent per destination/target/locale/artifact hash. A
+        retry after a partial publish must not hand a completed locale to the
+        destination a second time: it is the same article at the same hash, and
+        a second write is a duplicate at best and a duplicate post at worst.
+        """
+        if not content_hash:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT doc FROM receipts WHERE post_id = ? AND locale = ?"
+                " AND revision = ? AND verified = 1 ORDER BY id DESC LIMIT 1",
+                (post_id, locale, content_hash),
+            ).fetchone()
+        return Receipt.model_validate_json(row["doc"]) if row else None
 
     def close(self) -> None:
         with self._lock:

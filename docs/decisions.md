@@ -156,6 +156,83 @@ project: `wix_blog/api.py`, `build_editorial_brief.py`, the editorial
 **Consequence.** A published post is a page a reader can open. The test is not
 "did the API accept it" but "does the URL return 200", which is what caught this.
 
+## 012 — One application service behind HTTP, MCP and the CLI
+
+**Context.** The merge put the social desk and the weekly article in one
+checkout, but each face still built its own orchestrator, store and "create,
+replay, enqueue" sequence. The audit found a permission check in one copy, an
+idempotency rule in another and a tenant check missing from the third.
+
+**Decision.** `service.py` owns creation, replay, tenant visibility, approval
+identity and the envelope. `api.py`, `mcp_server.py` and `cli.py` translate their
+own authentication into a `Caller` and call it. A `Caller` carries scopes and the
+tenants it may name; the actor an approval is recorded against comes from the
+connection, never from the request body.
+
+**Consequence.** A defect is fixed once. A capability is a scope, not a role:
+naming a tenant conveys no publish or approve, and asking the pipeline to
+publish requires the publish scope at creation time.
+
+## 013 — A stage is the unit of resume, not the request
+
+**Decision.** The sources a post read and every artifact revision it wrote are
+persisted as they are produced. A worker killed during research, drafting,
+verification or a multi-locale publish resumes from the last completed stage;
+a stage that never finished is retried, which is not duplication. A completed
+locale is never re-drafted, and a delivered locale is never handed to the
+destination again at the same content hash.
+
+**Consequence.** Killing the process is cheap and safe. A resume does not buy a
+second article, and a partial publish completes rather than repeating.
+
+## 014 — Approval is a hash, and an identity
+
+**Decision.** An owner approval records the authenticated caller's identity, the
+reference and the exact artifact hashes it approves. Publishing an
+`approval: owner` post without a recorded approval is a transition error, not a
+warning; revising an artifact after approval requires approving the new hash.
+
+**Consequence.** A publish credential cannot publish on the owner's behalf just
+because the post reached `ready`. The audit's bypass was exactly that: a `ready`
+post with `approval: {}` published by a token that had `publish`.
+
+## 015 — Evidence: authenticity and support are two answers
+
+**Decision.** A claim records `quote_status` (is the supplied passage in the
+document?) and `support` (does the document state the sentence?). Matching
+figures is a necessary check, never support. `unsupported` is kept for what the
+check can prove; a paraphrase or a translation is `unassessed`. Unassessed
+claims produce a preserved, delivered artifact with `completed_with_gaps` and
+specific needs-input, not a "verified" success and not a hold.
+
+**Consequence.** The audit's two false positives cannot be labelled proven, and
+an English article written from Spanish reporting is not refused for being in
+another language. See `docs/contract.md`, "Verification floor".
+
+## 016 — A digit is not a gate on advice
+
+**Decision.** An uncited social cover line is recorded on the artifact for a
+reader, whether or not it contains a number. A figure printed *under a citation*
+must still be in the source that citation names.
+
+**Consequence.** "Ask for twelve months of owner statements" is no longer
+refused for containing `12`, and "occupancy fell to 46%" is recorded rather than
+held. Advice is not a factual assertion, and a number alone cannot tell them
+apart.
+
+## 017 — Deliverables are documents, and a translation names its parent
+
+**Decision.** `article`, `guide`, `translation`, `newsletter_edition`,
+`social_copy` and `site_copy` each have a frozen schema in `contracts/` and a
+destination-agnostic document on the artifact. A localisation carries its
+parent's content hash; two locales drafted from one brief are two originals.
+The article document is the existing artifact surface, so the weekly lane keeps
+consuming it.
+
+**Consequence.** Destinations render a known shape instead of guessing from a
+markdown body, and no code infers that `["en","es"]` means one translates the
+other.
+
 ## Deliberately deferred
 
 - Image generation and alt text (artifact has `assets`, unused).

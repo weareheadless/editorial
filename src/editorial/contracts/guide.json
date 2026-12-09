@@ -1,0 +1,35 @@
+{
+  "$comment": "deliverable/1 — a structured guide. Sections and paragraphs are structure, not prose style; a paragraph carries the manifest passage ids it rests on.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "locale", "title", "sections"],
+  "properties": {
+    "schemaVersion": {"type": "string", "minLength": 1},
+    "kind": {"type": "string", "enum": ["guide"]},
+    "locale": {"type": "string", "minLength": 2},
+    "title": {"type": "string"},
+    "dek": {"type": "string"},
+    "slug": {"type": "string"},
+    "summary": {"type": "string"},
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["heading", "paragraphs"],
+        "properties": {
+          "heading": {"type": "string"},
+          "paragraphs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["text", "source_ids"],
+              "properties": {
+                "text": {"type": "string"},
+                "source_ids": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

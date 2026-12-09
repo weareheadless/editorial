@@ -1,0 +1,24 @@
+{
+  "$comment": "deliverable/1 — copy for named website fields. The webmaster keeps layout, tools and code; it inserts this text without a second paraphrasing writer.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "locale", "fields"],
+  "properties": {
+    "schemaVersion": {"type": "string", "minLength": 1},
+    "kind": {"type": "string", "enum": ["site_copy"]},
+    "locale": {"type": "string", "minLength": 2},
+    "title": {"type": "string"},
+    "excerpt": {"type": "string"},
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["slot", "value"],
+        "properties": {
+          "slot": {"type": "string", "minLength": 1},
+          "value": {"type": "string"}
+        }
+      }
+    }
+  }
+}

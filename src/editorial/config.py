@@ -38,6 +38,10 @@ class Token:
     # *which tenants* it may serve, not to extra powers: naming a tenant must
     # never also hand out publish or approve, which is what `admin` did.
     tenants: frozenset[str] = frozenset()
+    # The identity an approval is recorded against. It defaults to the tenant,
+    # because that is the only identity a configured token can prove; a caller
+    # cannot write its own name into the approval body.
+    actor: str = ""
 
     def may_name(self, tenant: str) -> bool:
         return tenant == self.tenant or "*" in self.tenants or tenant in self.tenants
@@ -88,6 +92,7 @@ class Settings:
                     tenant=str(value["tenant"]),
                     scopes=set(value.get("scopes") or ["read", "write"]),
                     tenants=frozenset(str(item) for item in named or []),
+                    actor=str(value.get("actor") or ""),
                 )
         dev_token = os.getenv("EDITORIAL_DEV_TOKEN", "").strip()
         if dev_token:
@@ -98,6 +103,7 @@ class Settings:
                     tenant=os.getenv("EDITORIAL_DEV_TENANT", "dev"),
                     scopes={"read", "write", "publish", "approve"},
                     tenants=frozenset({"*"}),
+                    actor=os.getenv("EDITORIAL_DEV_TOKEN", ""),
                 ),
             )
         adapters = {
