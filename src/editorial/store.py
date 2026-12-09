@@ -291,6 +291,39 @@ class Store:
             )
         return out
 
+    # -- the operator console --------------------------------------------
+    def tenant_states(self) -> list[dict[str, Any]]:
+        """Posts per tenant and state, with the last time each moved."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT tenant, state, count(*) AS n, max(updated_at) AS last"
+                " FROM posts GROUP BY tenant, state"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def jobs(self, state: str = "", limit: int = 200) -> list[dict[str, Any]]:
+        """The queue as leases: what is waiting, running or stuck right now.
+
+        A finished job is deleted, so this is never a history. It is the one
+        thing sqlite was needed for: a row still `running` past its lease is a
+        worker that died mid-write.
+        """
+        query = (
+            "SELECT jobs.id, jobs.post_id, jobs.state AS job_state, jobs.attempts,"
+            " jobs.available_at, jobs.lease_until, jobs.error,"
+            " posts.tenant, posts.state AS post_state"
+            " FROM jobs JOIN posts ON posts.id = jobs.post_id"
+        )
+        args: list[Any] = []
+        if state:
+            query += " WHERE jobs.state = ?"
+            args.append(state)
+        query += " ORDER BY jobs.available_at LIMIT ?"
+        args.append(max(1, min(limit, 500)))
+        with self._lock:
+            rows = self._conn.execute(query, args).fetchall()
+        return [dict(row) for row in rows]
+
     def _artifact_summaries(self, post_id: str) -> dict[str, Any]:
         rows = self._conn.execute(
             "SELECT locale, revision, status, content_hash, doc FROM artifacts"
