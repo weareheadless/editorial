@@ -1121,6 +1121,8 @@ class OpenAIWriter:
         # this instead of the model that was merely configured: with a chain the
         # two are different whenever the first account was out.
         self.last_model = model
+        # The account, elapsed time and skipped providers of the last call.
+        self.last_call: llm.CallInfo | None = None
 
     @property
     def providers(self) -> list[llm.Provider]:
@@ -1166,6 +1168,7 @@ class OpenAIWriter:
                     validator=_json_object,
                 )
                 self.last_model = f"{provider.name}:{provider.model}"
+                self.last_call = llm.last_call()
                 content = data["choices"][0]["message"]["content"]
                 return _json_object(str(content))
             except llm.LLMUnavailable as exc:
