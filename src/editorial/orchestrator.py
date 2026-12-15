@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import httpx
 
@@ -43,6 +44,7 @@ from .models import (
 )
 from .providers import candidates as candidate_feed
 from .providers import images as image_provider
+from .providers import llm
 from .providers import research as research_provider
 from .providers import translate as translate_provider
 from .providers import verify as verifier
@@ -158,6 +160,27 @@ class Orchestrator:
         self.store.add_event(post.id, event_type, data)
         if self.on_event:
             self.on_event(post.id, event_type, data)
+
+    @contextmanager
+    def _llm_events(
+        self, post: Post, *, stage: str, locale: str
+    ) -> Iterator[None]:
+        """Record every model call that answers while this context is active."""
+
+        def record(info: llm.CallInfo) -> None:
+            self._event(
+                post,
+                "llm.call",
+                stage=stage,
+                locale=locale,
+                provider=info.provider,
+                model=info.model,
+                elapsed_ms=info.elapsed_ms,
+                skipped=list(info.skipped),
+            )
+
+        with llm.observe(record):
+            yield
 
     def _move(self, post: Post, target: PostState) -> Post:
         if post.state == target:
@@ -444,12 +467,13 @@ class Orchestrator:
                     continue
                 if artifact is None:
                     self._ensure(post, PostState.DRAFTING)
-                    artifact = self.writer.write(
-                        brief=post.brief,
-                        voice=voice,
-                        locale=locale,
-                        sources=sources,
-                    )
+                    with self._llm_events(post, stage="draft", locale=locale):
+                        artifact = self.writer.write(
+                            brief=post.brief,
+                            voice=voice,
+                            locale=locale,
+                            sources=sources,
+                        )
                     artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
                     artifact.editorial.update(
                         {
@@ -794,7 +818,8 @@ class Orchestrator:
         # The stored text a claim is checked against is the parent's, so it is
         # put back here: rehydrating the parent is not reading anything new.
         parent = self.store.rehydrate(parent)
-        answer = self.translator.translate(parent=parent, brief=post.brief, locale=locale)
+        with self._llm_events(post, stage="translation", locale=locale):
+            answer = self.translator.translate(parent=parent, brief=post.brief, locale=locale)
         artifact = translations.build(
             parent=parent, answer=answer, brief=post.brief, locale=locale
         )
@@ -1209,14 +1234,17 @@ class Orchestrator:
         attempt = 0
         while issues and attempt < rounds:
             attempt += 1
-            artifact = self.writer.write(
-                brief=post.brief,
-                voice=voice,
-                locale=artifact.locale,
-                sources=artifact.sources,
-                previous=artifact,
-                issues=correction_issues(artifact, issues),
-            )
+            with self._llm_events(
+                post, stage="correction", locale=artifact.locale
+            ):
+                artifact = self.writer.write(
+                    brief=post.brief,
+                    voice=voice,
+                    locale=artifact.locale,
+                    sources=artifact.sources,
+                    previous=artifact,
+                    issues=correction_issues(artifact, issues),
+                )
             artifact.post_id = post.id
             artifact.revision += 1
             artifact.id = f"art_{post.id}_{artifact.locale}_r{artifact.revision}"

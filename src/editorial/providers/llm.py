@@ -21,10 +21,13 @@ default is `opencode,commandcode,openrouter`, the order the platform's own
 from __future__ import annotations
 
 import os
+import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 import httpx
 
@@ -88,12 +91,76 @@ _EXHAUSTED_STATUS = {401, 402, 403, 404, 408, 425, 429}
 class LLMUnavailable(RuntimeError):
     """Every provider in the chain refused, and the reasons are all here."""
 
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        skipped: list[dict[str, Any]] | None = None,
+    ) -> None:
         super().__init__(message)
         # True only when every account answered with an unusable completion
         # (200 with no/malformed content). A caller may retry such a response;
         # an exhausted chain or a 400 is final.
         self.retryable = retryable
+        self.skipped = list(skipped or [])
+
+
+@dataclass(frozen=True)
+class CallInfo:
+    """What one successful `chat()` call cost and which providers it skipped."""
+
+    provider: str
+    model: str
+    elapsed_ms: int
+    skipped: list[dict[str, Any]] = field(default_factory=list)
+
+
+_LAST_CALL: ContextVar[CallInfo | None] = ContextVar(
+    "editorial_llm_last_call", default=None
+)
+_OBSERVER: ContextVar[Callable[[CallInfo], None] | None] = ContextVar(
+    "editorial_llm_observer", default=None
+)
+
+
+def last_call() -> CallInfo | None:
+    """The metadata of the most recent successful `chat()` in this context."""
+    return _LAST_CALL.get()
+
+
+@contextmanager
+def observe(callback: Callable[[CallInfo], None]) -> Iterator[None]:
+    """Observe successful `chat()` calls made inside this context."""
+    token = _OBSERVER.set(callback)
+    try:
+        yield
+    finally:
+        _OBSERVER.reset(token)
+
+
+def _elapsed_ms(started: float) -> int:
+    return max(0, int(round((time.perf_counter() - started) * 1000)))
+
+
+def _skipped(
+    provider: Provider,
+    *,
+    kind: str,
+    elapsed_ms: int,
+    detail: str,
+    secrets: Iterable[str],
+    status: int | None = None,
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "name": provider.name,
+        "kind": kind,
+        "elapsed_ms": elapsed_ms,
+        "detail": _redact(detail, secrets)[:200],
+    }
+    if status is not None:
+        entry["status"] = status
+    return entry
 
 
 def _read_env(path: str) -> dict[str, str]:
@@ -249,11 +316,14 @@ def chat(
         {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]
+    _LAST_CALL.set(None)
     reasons: list[str] = []
+    skipped: list[dict[str, Any]] = []
     attempted = 0
     invalid_responses = 0
     for provider in candidates:
         attempted += 1
+        started = time.perf_counter()
         body = dict(payload or {})
         body["model"] = provider.model
         body["messages"] = messages
@@ -276,6 +346,17 @@ def chat(
         except httpx.HTTPError as exc:
             # A dropped connection is the provider's failure too: the next one
             # may well answer, and a weekly run should not lose the week to it.
+            kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
+            detail = f"{type(exc).__name__}: {exc}"
+            skipped.append(
+                _skipped(
+                    provider,
+                    kind=kind,
+                    elapsed_ms=_elapsed_ms(started),
+                    detail=detail,
+                    secrets=secrets,
+                )
+            )
             reasons.append(f"{provider.name}: {type(exc).__name__}: {exc}")
             continue
         if response.status_code == 200:
@@ -283,23 +364,60 @@ def chat(
                 data = response.json()
             except ValueError as exc:
                 invalid_responses += 1
-                reasons.append(f"{provider.name}: unreadable JSON: {exc}")
+                detail = f"unreadable JSON: {exc}"
+                skipped.append(
+                    _skipped(
+                        provider,
+                        kind="unreadable",
+                        elapsed_ms=_elapsed_ms(started),
+                        detail=detail,
+                        secrets=secrets,
+                    )
+                )
+                reasons.append(f"{provider.name}: {detail}")
                 continue
             content = _message_content(data)
             if content is None:
                 invalid_responses += 1
-                reasons.append(f"{provider.name}: empty or malformed response")
+                detail = "empty or malformed response"
+                skipped.append(
+                    _skipped(
+                        provider,
+                        kind="empty",
+                        elapsed_ms=_elapsed_ms(started),
+                        detail=detail,
+                        secrets=secrets,
+                    )
+                )
+                reasons.append(f"{provider.name}: {detail}")
                 continue
             if validator is not None:
                 try:
                     validator(content)
                 except Exception as exc:  # noqa: BLE001 - any unusable answer moves on
                     invalid_responses += 1
-                    reasons.append(
-                        f"{provider.name}: unusable completion: "
-                        f"{type(exc).__name__}: {exc}"
+                    detail = f"unusable completion: {type(exc).__name__}: {exc}"
+                    skipped.append(
+                        _skipped(
+                            provider,
+                            kind="unusable",
+                            elapsed_ms=_elapsed_ms(started),
+                            detail=detail,
+                            secrets=secrets,
+                        )
                     )
+                    reasons.append(f"{provider.name}: {detail}")
                     continue
+            info = CallInfo(
+                provider=provider.name,
+                model=provider.model,
+                elapsed_ms=_elapsed_ms(started),
+                skipped=list(skipped),
+            )
+            _LAST_CALL.set(info)
+            observer = _OBSERVER.get()
+            if observer is not None:
+                observer(info)
             return data, provider
         text = _redact(response.text or "", secrets)[:300]
         if not is_exhausted(response.status_code, text):
@@ -309,11 +427,23 @@ def chat(
                 _redact(
                     f"{provider.name} rejected the request ({response.status_code}): {text}",
                     secrets,
-                )
+                ),
+                skipped=skipped,
             )
+        skipped.append(
+            _skipped(
+                provider,
+                kind="exhausted",
+                elapsed_ms=_elapsed_ms(started),
+                detail=f"{response.status_code} {text}",
+                secrets=secrets,
+                status=response.status_code,
+            )
+        )
         reasons.append(f"{provider.name}: {response.status_code} {text}")
     message = _redact("every provider in the chain refused:\n  " + "\n  ".join(reasons), secrets)
     raise LLMUnavailable(
         message,
         retryable=attempted > 0 and invalid_responses == attempted,
+        skipped=skipped,
     )

@@ -414,3 +414,313 @@ def test_an_isolated_direct_constructor_with_a_key_stays_pinned(tmp_path, monkey
         model="isolated-model",
     )
     assert [(p.name, p.api_key) for p in writer.providers] == [("configured", "isolated-key")]
+
+
+# -- what the chain skipped, and the post event that records it -------------
+
+
+def test_timeout_fallthrough_records_skipped_and_answering_provider(monkeypatch):
+    seen: list[str] = []
+
+    def post(url, **kwargs):
+        seen.append(url)
+        if len(seen) == 1:
+            raise httpx.ReadTimeout("timed out", request=httpx.Request("POST", url))
+        return _ok()
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    data, provider = llm.chat(
+        system="s", user="u", providers=_providers("opencode", "commandcode")
+    )
+    assert provider.name == "commandcode"
+    info = llm.last_call()
+    assert info is not None
+    assert info.provider == "commandcode"
+    assert info.model == "commandcode-model"
+    assert info.elapsed_ms >= 0
+    assert len(info.skipped) == 1
+    skipped = info.skipped[0]
+    assert skipped["name"] == "opencode"
+    assert skipped["kind"] == "timeout"
+    assert skipped["elapsed_ms"] >= 0
+    assert len(skipped["detail"]) <= 200
+    assert "status" not in skipped
+
+
+def test_exhausted_429_is_recorded_with_status_and_redacted_detail(monkeypatch):
+    providers = _providers("opencode", "openrouter")
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_Response(429, f"rate limited {providers[0].api_key}"), _ok()], []),
+    )
+    _, provider = llm.chat(system="s", user="u", providers=providers)
+    assert provider.name == "openrouter"
+    skipped = llm.last_call().skipped
+    assert len(skipped) == 1
+    assert skipped[0]["name"] == "opencode"
+    assert skipped[0]["kind"] == "exhausted"
+    assert skipped[0]["status"] == 429
+    assert providers[0].api_key not in skipped[0]["detail"]
+
+
+def test_unusable_completion_is_recorded(monkeypatch):
+    def reject(content):
+        if content != '{"ok": true}':
+            raise ValueError("not the JSON asked for")
+
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_ok("not json"), _ok('{"ok": true}')], []),
+    )
+    _, provider = llm.chat(
+        system="s",
+        user="u",
+        providers=_providers("opencode", "commandcode"),
+        validator=reject,
+    )
+    assert provider.name == "commandcode"
+    skipped = llm.last_call().skipped
+    assert skipped[0]["name"] == "opencode"
+    assert skipped[0]["kind"] == "unusable"
+    assert "not the JSON asked for" in skipped[0]["detail"]
+
+
+def test_no_skipped_entries_when_the_first_provider_answers(monkeypatch):
+    monkeypatch.setattr(llm.httpx, "post", _fake_post([_ok()], []))
+    _, provider = llm.chat(system="s", user="u", providers=_providers("commandcode"))
+    assert provider.name == "commandcode"
+    info = llm.last_call()
+    assert info is not None
+    assert info.provider == "commandcode"
+    assert info.elapsed_ms >= 0
+    assert info.skipped == []
+
+
+def test_writer_emits_llm_call_event_with_skipped_reasons_and_no_secrets(
+    store, orchestrator, monkeypatch
+):
+    import json
+
+    from editorial.providers.writer import OpenAIWriter
+
+    from .conftest import make_brief, new_post
+
+    providers = _providers("opencode", "commandcode", "openrouter")
+    seen: list[str] = []
+
+    def post(url, **kwargs):
+        seen.append(url)
+        if len(seen) == 1:
+            raise httpx.ConnectTimeout(
+                f"timed out with {providers[0].api_key}",
+                request=httpx.Request("POST", url),
+            )
+        if len(seen) == 2:
+            return _Response(429, f"rate limited with {providers[1].api_key}")
+        return _ok(
+            json.dumps(
+                {
+                    "title": "Tulum prices correct",
+                    "dek": "A market reading.",
+                    "slug": "tulum-prices-correct",
+                    "body_markdown": (
+                        "Average condo prices in Tulum fell 48 percent from their "
+                        "2023 peak, according to the demo dataset. Sales roughly "
+                        "halved over the same period."
+                    ),
+                    "claims": [
+                        {
+                            "text": (
+                                "Average condo prices in Tulum fell 48 percent from "
+                                "their 2023 peak."
+                            ),
+                            "source_id": "src_demo_1",
+                        }
+                    ],
+                }
+            )
+        )
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    orchestrator.writer = OpenAIWriter(providers=providers, timeout=5)
+    brief = make_brief(
+        policy={
+            "approval": "none",
+            "publish": False,
+            "min_words": 20,
+            "fact_check_rounds": 0,
+            "on_unverified": "hold",
+        }
+    )
+    created = new_post(store, brief)
+    orchestrator.run(created.id)
+
+    events = [event for event in store.events(created.id) if event["type"] == "llm.call"]
+    assert len(events) == 1
+    payload = events[0]["data"]
+    assert payload["stage"] == "draft"
+    assert payload["locale"] == "en"
+    assert payload["provider"] == "openrouter"
+    assert payload["model"] == "openrouter-model"
+    assert isinstance(payload["elapsed_ms"], int) and payload["elapsed_ms"] >= 0
+    assert [item["name"] for item in payload["skipped"]] == [
+        "opencode",
+        "commandcode",
+    ]
+    assert [item["kind"] for item in payload["skipped"]] == ["timeout", "exhausted"]
+    assert payload["skipped"][1]["status"] == 429
+    assert all(len(item["detail"]) <= 200 for item in payload["skipped"])
+    encoded = json.dumps(payload)
+    for secret in (providers[0].api_key, providers[1].api_key, providers[2].api_key):
+        assert secret not in encoded
+    assert "Average condo prices in Tulum" not in encoded
+    assert "What changed in Tulum condo prices" not in encoded
+
+
+def test_correction_round_emits_llm_call_event_with_correction_stage(
+    store, orchestrator, monkeypatch
+):
+    from editorial.models import Artifact, Claim, Source
+    from editorial.providers.writer import FakeWriter
+
+    from .conftest import make_brief, new_post
+
+    providers = _providers("opencode", "openrouter")
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_Response(402, "Out of credits"), _ok('{"ok": true}')], []),
+    )
+
+    class ChattingWriter(FakeWriter):
+        def write(self, **kwargs):
+            llm.chat(system="s", user="u", providers=providers)
+            return super().write(**kwargs)
+
+    brief = make_brief(
+        policy={
+            "approval": "none",
+            "publish": False,
+            "min_words": 20,
+            "fact_check_rounds": 1,
+            "on_unverified": "hold",
+        }
+    )
+    created = new_post(store, brief)
+    orchestrator.writer = ChattingWriter()
+    source = Source(
+        id="src_good",
+        url="https://example.test/good",
+        title="Good source",
+        text="Average condo prices in Tulum fell 48 percent from their 2023 peak.",
+        passages=[
+            "Average condo prices in Tulum fell 48 percent from their 2023 peak."
+        ],
+    )
+    artifact = Artifact(
+        locale="en",
+        title="A title",
+        slug="a-title",
+        body_markdown="The market changed.",
+        sources=[source],
+        claims=[Claim(text="Prices fell 90 percent.", source_id="src_good")],
+    )
+    orchestrator._verify_loop(created, artifact, orchestrator._voice(created))
+
+    events = [event for event in store.events(created.id) if event["type"] == "llm.call"]
+    assert len(events) == 1
+    payload = events[0]["data"]
+    assert payload["stage"] == "correction"
+    assert payload["locale"] == "en"
+    assert payload["provider"] == "openrouter"
+    assert payload["skipped"][0]["kind"] == "exhausted"
+    assert payload["skipped"][0]["status"] == 402
+
+
+def test_translation_emits_llm_call_event_with_translation_stage(
+    store, orchestrator, monkeypatch
+):
+    import json
+
+    from editorial.models import Artifact
+    from editorial.providers.translate import LLMTranslator
+
+    from .conftest import make_brief, new_post
+
+    providers = _providers("opencode", "commandcode")
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [
+                _Response(200, {"choices": []}),
+                _ok(
+                    json.dumps(
+                        {
+                            "title": "Precios de Tulum",
+                            "dek": "Una lectura.",
+                            "slug": "tulum",
+                            "excerpt": "Una lectura.",
+                            "sections": [
+                                {
+                                    "heading": "La costa",
+                                    "paragraphs": [{"text": "El texto."}],
+                                }
+                            ],
+                            "claims": [{"text": "El texto."}],
+                        }
+                    )
+                ),
+            ],
+            [],
+        ),
+    )
+    parent_post = new_post(store, make_brief(locales=["en"]))
+    parent = Artifact(
+        post_id=parent_post.id,
+        locale="en",
+        title="Tulum",
+        dek="A reading.",
+        slug="tulum",
+        excerpt="A reading.",
+        body_markdown="## The coast\n\nSome text.",
+        document={
+            "sections": [
+                {
+                    "heading": "The coast",
+                    "paragraphs": [{"text": "Some text.", "source_ids": []}],
+                }
+            ]
+        },
+        claims=[],
+    )
+    parent.content_hash = parent.fingerprint()
+    store.put_artifact(parent)
+    brief = make_brief(
+        tenant="demo",
+        locales=["es"],
+        deliverable="translation",
+        parent_artifact_hash=parent.content_hash,
+        evidence={"min_sources": 1},
+        policy={
+            "approval": "none",
+            "publish": False,
+            "min_words": 5,
+            "fact_check_rounds": 0,
+            "on_unverified": "hold",
+        },
+    )
+    created = new_post(store, brief)
+    orchestrator.translator = LLMTranslator(providers=providers)
+    orchestrator.run(created.id)
+
+    events = [event for event in store.events(created.id) if event["type"] == "llm.call"]
+    assert len(events) == 1
+    payload = events[0]["data"]
+    assert payload["stage"] == "translation"
+    assert payload["locale"] == "es"
+    assert payload["provider"] == "commandcode"
+    assert payload["skipped"][0]["name"] == "opencode"
+    assert payload["skipped"][0]["kind"] == "empty"

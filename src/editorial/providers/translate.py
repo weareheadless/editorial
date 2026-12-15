@@ -58,6 +58,7 @@ class LLMTranslator:
         self.timeout = timeout
         self._providers = providers
         self.last_model = model
+        self.last_call: llm.CallInfo | None = None
 
     @property
     def providers(self) -> list[llm.Provider]:
@@ -125,6 +126,7 @@ class LLMTranslator:
             # Every provider's reason travels, with keys already redacted.
             raise TranslationError(str(exc)) from exc
         self.last_model = f"{provider.name}:{provider.model}"
+        self.last_call = llm.last_call()
         content = data["choices"][0]["message"]["content"]
         answer = _json_object(str(content))
         answer["model"] = self.last_model
