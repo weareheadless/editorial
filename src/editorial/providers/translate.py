@@ -110,17 +110,22 @@ class LLMTranslator:
             + "\n\n"
             + _json(payload)
         )
-        data, provider = llm.chat(
-            system=system,
-            user=user,
-            payload={"temperature": 0.2, "response_format": {"type": "json_object"}},
-            timeout=self.timeout,
-            providers=self.providers,
-        )
-        self.last_model = f"{provider.name}:{provider.model}"
-        content = data["choices"][0]["message"]["content"]
         from .writer import _json_object
 
+        try:
+            data, provider = llm.chat(
+                system=system,
+                user=user,
+                payload={"temperature": 0.2, "response_format": {"type": "json_object"}},
+                timeout=self.timeout,
+                providers=self.providers,
+                validator=_json_object,
+            )
+        except llm.LLMUnavailable as exc:
+            # Every provider's reason travels, with keys already redacted.
+            raise TranslationError(str(exc)) from exc
+        self.last_model = f"{provider.name}:{provider.model}"
+        content = data["choices"][0]["message"]["content"]
         answer = _json_object(str(content))
         answer["model"] = self.last_model
         return answer
@@ -166,12 +171,20 @@ class FakeTranslator:
 def build_translator(settings: Any) -> Translator:
     if settings.writer == "fake":
         return FakeTranslator()
+    base_url = str(getattr(settings, "llm_base_url", "") or "")
     api_key = str(getattr(settings, "llm_api_key", "") or "").strip()
+    model = str(getattr(settings, "llm_model", "") or "")
+    # Same precedence as the writer: the shared ordered chain when configured,
+    # the explicit key only as a standalone fallback when no shared key exists.
     return LLMTranslator(
-        base_url=str(getattr(settings, "llm_base_url", "") or ""),
-        api_key=api_key,
-        model=str(getattr(settings, "llm_model", "") or ""),
-        providers=None if api_key else llm.chain(),
+        base_url=base_url,
+        api_key="",
+        model=model,
+        providers=llm.resolve_providers(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+        ),
         prompts=Prompts(getattr(settings, "prompt_dir", "") or None),
     )
 

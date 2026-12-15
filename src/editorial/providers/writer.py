@@ -1163,14 +1163,19 @@ class OpenAIWriter:
                     payload=payload,
                     timeout=self.timeout,
                     providers=self.providers,
+                    validator=_json_object,
                 )
                 self.last_model = f"{provider.name}:{provider.model}"
                 content = data["choices"][0]["message"]["content"]
                 return _json_object(str(content))
             except llm.LLMUnavailable as exc:
-                # The whole chain is exhausted. Re-asking the same three
-                # accounts cannot change that, so this is raised at once rather
-                # than retried into a longer wait for the same answer.
+                # A malformed completion from every account is one bad round
+                # and may be retried. An exhausted chain or a rejected request
+                # (400) cannot change by re-asking, so it is raised at once.
+                if exc.retryable and attempt < 2:
+                    last = WriterError(str(exc))
+                    time.sleep(2 * (attempt + 1))
+                    continue
                 raise WriterError(str(exc)) from exc
             except (WriterError, ValueError, KeyError, IndexError, TypeError) as exc:
                 last = exc
@@ -1620,16 +1625,22 @@ def build_writer(settings: Any) -> Writer:
     if settings.writer == "fake":
         return FakeWriter()
     if settings.writer in {"openai", "openai-compatible"}:
+        base_url = str(getattr(settings, "llm_base_url", "") or "")
         api_key = str(getattr(settings, "llm_api_key", "") or "").strip()
-        # A key named explicitly wins, so a host can pin one provider. With no
-        # key the writer falls back to the shared chain: the box's own accounts
-        # are shell configuration, and a weekly run should not lose the week to
-        # one of them reaching zero.
+        model = str(getattr(settings, "llm_model", "") or "")
+        # Shared host keys win when configured, even if an old
+        # EDITORIAL_LLM_API_KEY is still in the service environment. That
+        # explicit key is a standalone fallback only when no shared key is
+        # configured, which also keeps isolated tests pinned to their fixture.
         return OpenAIWriter(
-            base_url=str(getattr(settings, "llm_base_url", "") or ""),
-            api_key=api_key,
-            model=str(getattr(settings, "llm_model", "") or ""),
-            providers=None if api_key else llm.chain(),
+            base_url=base_url,
+            api_key="",
+            model=model,
+            providers=llm.resolve_providers(
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+            ),
             prompts=Prompts(getattr(settings, "prompt_dir", "") or None),
         )
     raise WriterError(f"unknown writer: {settings.writer}")

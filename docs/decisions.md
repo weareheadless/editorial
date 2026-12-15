@@ -124,12 +124,19 @@ provider problem; the article was recorded as a writer failure.
 **Decision.** Model credentials are host configuration in one file,
 `/SOCIAL/configs/llm.env`, holding three accounts. `providers/llm.py` walks them
 in order, each with the model id that gateway actually answers to, and moves to
-the next only when the *account* is the problem — a `401`, `402`, `403`, `404`,
-`429` or a quota/model-unavailable message. A `400` is raised at once: the
-request is wrong at every provider, and retrying it three times turns one honest
-error into three. `LLM_CHAIN` reorders the list; a key set explicitly in
-`EDITORIAL_LLM_API_KEY` still pins one provider, so a test or a fixture never
-reaches the network.
+the next only when the *account* or answer is the problem — a `401`, `402`,
+`403`, `404`, `429`, a transient transport/5xx failure, or a `200` carrying
+empty or malformed content. A `400` is raised at once: the request is wrong at
+every provider, and retrying it three times turns one honest error into three.
+`LLM_CHAIN` reorders the list, defaulting to `opencode,commandcode,openrouter`
+to match the platform's `llm.env`. The writer and translator use that chain
+whenever shared keys are configured, even if a stale `EDITORIAL_LLM_API_KEY`
+is still set; the explicit key is a standalone fallback only when no shared key
+is configured, so an isolated test or fixture never reaches the network. The
+opencode entry uses the `opencode-go` endpoint
+(`https://opencode.ai/inference/go/openai/v1`) with the model id
+`deepseek-v4.1-flash` and the gateway's required `x-opencode-session` header.
+Provider keys are redacted from every failure reason.
 
 **Consequence.** A dead balance costs a retry, not the week. `LLMUnavailable`
 carries every provider's own reason, so the next failure names all three
