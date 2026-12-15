@@ -137,3 +137,280 @@ def test_the_order_can_be_overridden(tmp_path, monkeypatch):
     path.write_text("COMMANDCODE=a\nOPENROUTER=b\n", encoding="utf-8")
     monkeypatch.setenv("LLM_CHAIN", "openrouter,commandcode")
     assert [p.name for p in llm.chain(keys_file=str(path))] == ["openrouter", "commandcode"]
+
+
+def _shared_keys(tmp_path, monkeypatch, body: str = "OPENCODE=oc-key\nCOMMANDCODE=cc-key\nOPENROUTER=or-key\n"):
+    path = tmp_path / "llm.env"
+    path.write_text(body, encoding="utf-8")
+    monkeypatch.setenv("LLM_KEYS_FILE", str(path))
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    for name in ("OPENCODE", "COMMANDCODE", "OPENROUTER"):
+        monkeypatch.delenv(f"LLM_{name}_BASE_URL", raising=False)
+        monkeypatch.delenv(f"LLM_{name}_MODEL", raising=False)
+    return path
+
+
+def _settings(tmp_path, *, api_key: str = "stale-key"):
+    from editorial.config import Settings
+
+    return Settings(
+        writer="openai",
+        llm_api_key=api_key,
+        llm_base_url="https://stale.invalid/v1",
+        llm_model="stale-model",
+        prompt_dir=str(tmp_path / "prompts"),
+    )
+
+
+def test_the_default_order_matches_the_platform_llm_chain(tmp_path, monkeypatch):
+    _shared_keys(tmp_path, monkeypatch)
+    providers = llm.chain()
+    assert [p.name for p in providers] == ["opencode", "commandcode", "openrouter"]
+    opencode = providers[0]
+    assert opencode.base_url == "https://opencode.ai/inference/go/openai/v1"
+    assert opencode.model == "deepseek-v4.1-flash"
+
+
+def test_opencode_uses_the_go_endpoint_and_a_session_header(tmp_path, monkeypatch):
+    path = tmp_path / "llm.env"
+    path.write_text("OPENCODE=oc-key\n", encoding="utf-8")
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    monkeypatch.delenv("LLM_OPENCODE_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_OPENCODE_MODEL", raising=False)
+    calls: list[tuple[str, dict]] = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        return _ok()
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    providers = llm.chain(keys_file=str(path))
+    llm.chat(system="s", user="u", providers=providers)
+    llm.chat(system="s", user="u", providers=providers)
+
+    assert len(calls) == 2
+    url, kwargs = calls[0]
+    assert url == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    assert kwargs["json"]["model"] == "deepseek-v4.1-flash"
+    sessions = [call[1]["headers"]["x-opencode-session"] for call in calls]
+    assert all(s.startswith("editorial-") for s in sessions)
+    assert all(len(s) == len("editorial-") + 32 for s in sessions)
+    assert len(set(sessions)) == 2
+    assert all("oc-key" not in s for s in sessions)
+
+
+def test_the_session_header_is_sent_only_to_opencode(monkeypatch):
+    seen: list[tuple[str, dict]] = []
+
+    def post(url, **kwargs):
+        seen.append((url, kwargs.get("headers") or {}))
+        if len(seen) == 1:
+            return _Response(401, "invalid api key")
+        return _ok()
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    data, provider = llm.chat(
+        system="s", user="u", providers=_providers("opencode", "commandcode")
+    )
+    assert provider.name == "commandcode"
+    assert "x-opencode-session" in seen[0][1]
+    assert "x-opencode-session" not in seen[1][1]
+
+
+def test_transient_unavailability_falls_through(monkeypatch):
+    seen: list[str] = []
+
+    def post(url, **kwargs):
+        seen.append(url)
+        if len(seen) == 1:
+            raise httpx.ConnectTimeout("timed out", request=httpx.Request("POST", url))
+        return _ok()
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    data, provider = llm.chat(
+        system="s", user="u", providers=_providers("opencode", "commandcode")
+    )
+    assert provider.name == "commandcode"
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize("status", [408, 425, 500, 502, 503, 504])
+def test_transient_statuses_fall_through(status, monkeypatch):
+    seen: list[str] = []
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_Response(status, "temporarily unavailable"), _ok()], seen),
+    )
+    data, provider = llm.chat(
+        system="s", user="u", providers=_providers("opencode", "commandcode")
+    )
+    assert provider.name == "commandcode"
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _Response(200, {"choices": []}),
+        _Response(200, {"choices": [{"message": {"content": ""}}]}),
+        _Response(200, {"choices": [{"message": {"content": "   "}}]}),
+        _Response(200, {"choices": [{"message": {}}]}),
+        _Response(200, {"error": {"message": "success-shaped error"}}),
+        _Response(200, []),
+        _Response(200, "not json"),
+    ],
+)
+def test_empty_or_malformed_successful_responses_fall_through(bad, monkeypatch):
+    seen: list[str] = []
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([bad, _ok()], seen),
+    )
+    data, provider = llm.chat(
+        system="s", user="u", providers=_providers("opencode", "commandcode")
+    )
+    assert provider.name == "commandcode"
+    assert data["choices"][0]["message"]["content"] == '{"ok": true}'
+    assert len(seen) == 2
+
+
+def test_failure_reasons_never_expose_keys(monkeypatch):
+    providers = _providers("opencode", "commandcode")
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [
+                _Response(401, f"bad key opencode-key {providers[0].api_key}"),
+                _Response(403, f"forbidden commandcode-key {providers[1].api_key}"),
+            ],
+            [],
+        ),
+    )
+    with pytest.raises(llm.LLMUnavailable) as excinfo:
+        llm.chat(system="s", user="u", providers=providers)
+    message = str(excinfo.value)
+    assert "opencode-key" not in message
+    assert "commandcode-key" not in message
+    assert "opencode" in message and "commandcode" in message
+    assert "opencode-key" not in repr(providers[0])
+
+
+def test_a_request_error_redacts_keys_and_stops_the_chain(monkeypatch):
+    providers = _providers("opencode", "commandcode")
+    seen: list[str] = []
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [_Response(400, "unsupported parameter: opencode-key")],
+            seen,
+        ),
+    )
+    with pytest.raises(llm.LLMUnavailable) as excinfo:
+        llm.chat(system="s", user="u", providers=providers)
+    message = str(excinfo.value)
+    assert "400" in message
+    assert "opencode-key" not in message
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("role", ["writer", "translator"])
+def test_writer_and_translator_prefer_the_shared_chain_over_a_stale_key(
+    role, tmp_path, monkeypatch
+):
+    from editorial.providers.translate import build_translator
+    from editorial.providers.writer import build_writer
+
+    _shared_keys(tmp_path, monkeypatch)
+    settings = _settings(tmp_path)
+    service = build_writer(settings) if role == "writer" else build_translator(settings)
+    assert [p.name for p in service.providers] == ["opencode", "commandcode", "openrouter"]
+    assert [p.api_key for p in service.providers] == ["oc-key", "cc-key", "or-key"]
+    assert all("stale" not in p.base_url and p.model != "stale-model" for p in service.providers)
+
+
+@pytest.mark.parametrize("role", ["writer", "translator"])
+def test_writer_and_translator_use_the_explicit_key_only_without_shared_keys(
+    role, tmp_path, monkeypatch
+):
+    from editorial.providers.translate import build_translator
+    from editorial.providers.writer import build_writer
+
+    monkeypatch.setenv("LLM_KEYS_FILE", str(tmp_path / "missing.env"))
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    settings = _settings(tmp_path, api_key="explicit-key")
+    service = build_writer(settings) if role == "writer" else build_translator(settings)
+    assert [(p.name, p.base_url, p.api_key, p.model) for p in service.providers] == [
+        ("configured", "https://stale.invalid/v1", "explicit-key", "stale-model")
+    ]
+
+
+def test_writer_falls_through_a_malformed_completion_to_the_next_provider(
+    tmp_path, monkeypatch
+):
+    from editorial.providers.writer import build_writer
+
+    _shared_keys(tmp_path, monkeypatch)
+    seen: list[str] = []
+
+    def post(url, **kwargs):
+        seen.append(url)
+        if len(seen) == 1:
+            return _ok("I cannot return JSON today.")
+        return _ok('{"title": "ok"}')
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    writer = build_writer(_settings(tmp_path))
+    assert writer._call("system", "user") == {"title": "ok"}
+    assert writer.last_model == "commandcode:deepseek/deepseek-v4.1-flash"
+    assert seen == [
+        "https://opencode.ai/inference/go/openai/v1/chat/completions",
+        "https://api.commandcode.ai/provider/v1/chat/completions",
+    ]
+
+
+def test_translator_falls_through_a_malformed_completion_to_the_next_provider(
+    tmp_path, monkeypatch
+):
+    from editorial.models import Artifact, Brief
+    from editorial.providers.translate import build_translator
+
+    _shared_keys(tmp_path, monkeypatch)
+    seen: list[str] = []
+
+    def post(url, **kwargs):
+        seen.append(url)
+        if len(seen) == 1:
+            return _ok("not a JSON object")
+        return _ok('{"sections": []}')
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    translator = build_translator(_settings(tmp_path))
+    parent = Artifact(
+        locale="en",
+        title="A guide",
+        body_markdown="## A heading\n\nA paragraph.",
+        document={"sections": [{"heading": "A heading", "paragraphs": [{"text": "A paragraph."}]}]},
+    )
+    brief = Brief.model_validate({"tenant": "demo", "mode": "brief", "topic": {"question": "Q"}})
+    answer = translator.translate(parent=parent, brief=brief, locale="es")
+    assert answer["model"] == "commandcode:deepseek/deepseek-v4.1-flash"
+    assert seen == [
+        "https://opencode.ai/inference/go/openai/v1/chat/completions",
+        "https://api.commandcode.ai/provider/v1/chat/completions",
+    ]
+
+
+def test_an_isolated_direct_constructor_with_a_key_stays_pinned(tmp_path, monkeypatch):
+    from editorial.providers.writer import OpenAIWriter
+
+    _shared_keys(tmp_path, monkeypatch)
+    writer = OpenAIWriter(
+        base_url="https://isolated.invalid/v1",
+        api_key="isolated-key",
+        model="isolated-model",
+    )
+    assert [(p.name, p.api_key) for p in writer.providers] == [("configured", "isolated-key")]

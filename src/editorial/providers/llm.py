@@ -13,15 +13,18 @@ ask the next account.
 
 The chain is ordered and the model id travels with each entry, because the three
 providers do not name the same model the same way. `LLM_CHAIN` in the environment
-overrides the order (for example `openrouter,commandcode`).
+overrides the order (for example `openrouter,commandcode`); without it the shared
+default is `opencode,commandcode,openrouter`, the order the platform's own
+`llm.env` declares.
 """
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import httpx
 
@@ -41,7 +44,8 @@ USER_AGENT = (
 class Provider:
     name: str
     base_url: str
-    api_key: str
+    # Never in a repr: a dataclass is printed in debugging and in tracebacks.
+    api_key: str = field(repr=False)
     model: str
 
 
@@ -49,11 +53,13 @@ class Provider:
 # read from the host file; the base URL and model are properties of the gateway,
 # so they belong in code rather than being copied into an env file three ways.
 PROVIDERS: dict[str, tuple[str, str]] = {
+    # opencode-go is the gateway's own provider id; the OpenAI-compatible
+    # endpoint is under /inference/go, which is the account the platform uses.
+    "opencode": ("https://opencode.ai/inference/go/openai/v1", "deepseek-v4.1-flash"),
     "commandcode": ("https://api.commandcode.ai/provider/v1", "deepseek/deepseek-v4.1-flash"),
     "openrouter": ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash"),
-    "opencode": ("https://opencode.ai/inference/openai/v1", "deepseek-v4.1-flash"),
 }
-DEFAULT_ORDER = ("commandcode", "openrouter", "opencode")
+DEFAULT_ORDER = ("opencode", "commandcode", "openrouter")
 
 # The failures that mean *this account cannot answer*, rather than *this request
 # is wrong*. Only these move to the next provider: a malformed prompt or an
@@ -76,11 +82,18 @@ _EXHAUSTED_HINTS = (
     "unauthorized",
     "invalid api key",
 )
-_EXHAUSTED_STATUS = {401, 402, 403, 404, 429}
+_EXHAUSTED_STATUS = {401, 402, 403, 404, 408, 425, 429}
 
 
 class LLMUnavailable(RuntimeError):
     """Every provider in the chain refused, and the reasons are all here."""
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        # True only when every account answered with an unusable completion
+        # (200 with no/malformed content). A caller may retry such a response;
+        # an exhausted chain or a 400 is final.
+        self.retryable = retryable
 
 
 def _read_env(path: str) -> dict[str, str]:
@@ -138,6 +151,64 @@ def chain(*, keys_file: str | None = None, order: Iterable[str] | None = None) -
     return providers
 
 
+def resolve_providers(
+    *,
+    base_url: str = "",
+    api_key: str = "",
+    model: str = "",
+) -> list[Provider]:
+    """The accounts a configured writer or translator should try.
+
+    Shared host keys win whenever they are configured, even if a stale
+    `EDITORIAL_LLM_API_KEY` is still present in the service environment: the
+    file is the fleet's chain order. The explicit key is a standalone fallback
+    used only when no shared key is configured (for example an isolated test
+    or a host with no shared file).
+    """
+    shared = chain()
+    if shared:
+        return shared
+    key = str(api_key or "").strip()
+    if not key:
+        return []
+    return [
+        Provider(
+            name="configured",
+            base_url=(str(base_url or "").strip().rstrip("/") or "https://api.openai.com/v1"),
+            api_key=key,
+            model=str(model or "").strip() or "deepseek-v4-flash",
+        )
+    ]
+
+
+def _message_content(data: object) -> str | None:
+    """The assistant text of a successful response, or None if it is unusable."""
+    if not isinstance(data, dict):
+        return None
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    first = choices[0]
+    if not isinstance(first, dict):
+        return None
+    message = first.get("message")
+    if not isinstance(message, dict):
+        return None
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    return content
+
+
+def _redact(text: str, secrets: Iterable[str]) -> str:
+    """Remove provider keys from anything that may reach a log or an error."""
+    cleaned = text
+    for secret in secrets:
+        if secret:
+            cleaned = cleaned.replace(secret, "[key]")
+    return cleaned
+
+
 def is_exhausted(status: int, body: str) -> bool:
     """Is this the provider's account problem, or is the request itself wrong?"""
     text = (body or "").casefold()
@@ -153,13 +224,19 @@ def chat(
     payload: dict | None = None,
     timeout: float = 180.0,
     providers: list[Provider] | None = None,
+    validator: Callable[[str], object] | None = None,
 ) -> tuple[dict, Provider]:
     """One chat completion, from the first provider that can answer.
 
     Returns the parsed body *and* the provider that answered, so a caller can
     record which model wrote a piece rather than the one it meant to use. Raises
     `LLMUnavailable` carrying every provider's own reason, because "all three
-    failed" is not a diagnosis.
+    failed" is not a diagnosis. Provider keys are redacted from every reason.
+
+    A 200 that carries no usable message (invalid JSON, missing choices, empty
+    content, or content the caller's validator rejects) is a provider failure
+    and moves to the next account. A real request error (400 and friends) is
+    raised at once: it would fail on every account.
     """
     candidates = providers if providers is not None else chain()
     if not candidates:
@@ -167,25 +244,34 @@ def chat(
             "no LLM provider is configured; put OPENCODE / COMMANDCODE / OPENROUTER "
             f"keys in {os.getenv('LLM_KEYS_FILE', DEFAULT_KEYS_FILE)}"
         )
+    secrets = [provider.api_key for provider in candidates if provider.api_key]
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]
     reasons: list[str] = []
+    attempted = 0
+    invalid_responses = 0
     for provider in candidates:
+        attempted += 1
         body = dict(payload or {})
         body["model"] = provider.model
         body["messages"] = messages
+        headers = {
+            "Authorization": f"Bearer {provider.api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
+        }
+        if provider.name == "opencode":
+            # The opencode-go gateway requires a session id; it carries no
+            # credential, only a per-request trace identity.
+            headers["x-opencode-session"] = f"editorial-{uuid.uuid4().hex}"
         try:
             response = httpx.post(
                 f"{provider.base_url}/chat/completions",
                 json=body,
                 timeout=timeout,
-                headers={
-                    "Authorization": f"Bearer {provider.api_key}",
-                    "Content-Type": "application/json",
-                    "User-Agent": USER_AGENT,
-                },
+                headers=headers,
             )
         except httpx.HTTPError as exc:
             # A dropped connection is the provider's failure too: the next one
@@ -196,13 +282,38 @@ def chat(
             try:
                 data = response.json()
             except ValueError as exc:
+                invalid_responses += 1
                 reasons.append(f"{provider.name}: unreadable JSON: {exc}")
                 continue
+            content = _message_content(data)
+            if content is None:
+                invalid_responses += 1
+                reasons.append(f"{provider.name}: empty or malformed response")
+                continue
+            if validator is not None:
+                try:
+                    validator(content)
+                except Exception as exc:  # noqa: BLE001 - any unusable answer moves on
+                    invalid_responses += 1
+                    reasons.append(
+                        f"{provider.name}: unusable completion: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    continue
             return data, provider
-        text = response.text[:300]
+        text = _redact(response.text or "", secrets)[:300]
         if not is_exhausted(response.status_code, text):
             # Not the account: the request is wrong at every provider, so
             # asking the next one only delays an honest error.
-            raise LLMUnavailable(f"{provider.name} rejected the request ({response.status_code}): {text}")
+            raise LLMUnavailable(
+                _redact(
+                    f"{provider.name} rejected the request ({response.status_code}): {text}",
+                    secrets,
+                )
+            )
         reasons.append(f"{provider.name}: {response.status_code} {text}")
-    raise LLMUnavailable("every provider in the chain refused:\n  " + "\n  ".join(reasons))
+    message = _redact("every provider in the chain refused:\n  " + "\n  ".join(reasons), secrets)
+    raise LLMUnavailable(
+        message,
+        retryable=attempted > 0 and invalid_responses == attempted,
+    )
