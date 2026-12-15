@@ -892,6 +892,309 @@ class Orchestrator:
         return self._settle(post)
 
     def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice) -> Artifact:
+        import re
+
+        from .providers import figures as figure_values
+
+        max_alternates = 3
+        max_excerpt = 240
+        stopwords = frozenset(
+            {
+                "the", "and", "for", "with", "from", "that", "this", "these",
+                "those", "are", "was", "were", "has", "have", "had", "been",
+                "being", "its", "their", "they", "them", "there", "here",
+                "into", "onto", "over", "under", "about", "after", "before",
+                "during", "between", "through", "while", "when", "where",
+                "which", "who", "whom", "what", "why", "how", "than", "then",
+                "also", "more", "most", "less", "least", "some", "any", "all",
+                "each", "every", "not", "but", "or", "nor", "per", "percent",
+                "percentage", "said", "says", "according", "reported", "reports",
+                "report", "el", "la", "los", "las", "un", "una", "unos", "unas",
+                "de", "del", "al", "y", "o", "en", "por", "para", "con", "sin",
+                "que", "se", "su", "sus", "es", "son", "fue", "fueron", "como",
+                "mas", "más", "entre", "sobre", "durante", "segun", "según",
+                "ciento", "dijo", "le", "les", "des", "du", "et", "ou", "dans",
+                "sur", "avec", "sans", "qui", "est", "sont", "une", "un", "au",
+                "aux", "ce", "cette", "ces", "par", "selon", "pourcent", "cent",
+            }
+        )
+        token_pattern = re.compile(r"[^\W_]+", re.UNICODE)
+        sentence_break = re.compile(r"(?<=[.!?])(?:\s+|\n+)|(?:\n+)")
+        analysis_cache: dict[str, tuple[set[float], set[str]]] = {}
+
+        def meaningful_terms(text: str) -> set[str]:
+            terms: set[str] = set()
+            for token in token_pattern.findall((text or "").casefold()):
+                if len(token) < 3 or any(char.isdigit() for char in token):
+                    continue
+                if token in stopwords:
+                    continue
+                terms.add(token)
+            return terms
+
+        def analysis(source: Source) -> tuple[set[float], set[str]]:
+            if source.id not in analysis_cache:
+                text = source.text or ""
+                analysis_cache[source.id] = (
+                    figure_values.values(text, years=True) if text else set(),
+                    meaningful_terms(text),
+                )
+            return analysis_cache[source.id]
+
+        def sentence_spans(text: str) -> list[tuple[int, int]]:
+            spans: list[tuple[int, int]] = []
+            cursor = 0
+            for match in sentence_break.finditer(text):
+                left, right = cursor, match.start()
+                while left < right and text[left].isspace():
+                    left += 1
+                while right > left and text[right - 1].isspace():
+                    right -= 1
+                if right > left:
+                    spans.append((left, right))
+                cursor = match.end()
+            left, right = cursor, len(text)
+            while left < right and text[left].isspace():
+                left += 1
+            while right > left and text[right - 1].isspace():
+                right -= 1
+            if right > left:
+                spans.append((left, right))
+            return spans
+
+        def best_excerpt(
+            text: str, wanted_figures: set[float], wanted_terms: set[str]
+        ) -> str:
+            if not text:
+                return ""
+
+            def score(piece: str) -> tuple[int, int]:
+                values = {
+                    value for value, _ in figure_values.figures(piece, years=True)
+                }
+                figure_hits = (
+                    len(values & wanted_figures) if wanted_figures else 0
+                )
+                term_hits = (
+                    len(meaningful_terms(piece) & wanted_terms)
+                    if wanted_terms
+                    else 0
+                )
+                return figure_hits, term_hits
+
+            def valid(figure_hits: int, term_hits: int) -> bool:
+                if wanted_figures and not figure_hits:
+                    return False
+                if wanted_terms and not term_hits:
+                    return False
+                return True
+
+            def window(start: int, end: int) -> str:
+                masked = figure_values._without_identifiers(text)
+                figure_spans: list[tuple[int, int]] = []
+                if wanted_figures:
+                    for match in figure_values.NUMBER.finditer(masked):
+                        raw = match.group(0)
+                        if not raw.strip():
+                            continue
+                        values = {
+                            value
+                            for value, _ in figure_values.figures(raw, years=True)
+                        }
+                        if not values & wanted_figures:
+                            continue
+                        left, right = match.start(), match.end()
+                        while left < right and text[left].isspace():
+                            left += 1
+                        while right > left and text[right - 1].isspace():
+                            right -= 1
+                        if left >= start and right <= end and right > left:
+                            figure_spans.append((left, right))
+                term_spans: list[tuple[int, int]] = []
+                if wanted_terms:
+                    for match in token_pattern.finditer(text):
+                        if match.start() < start or match.end() > end:
+                            continue
+                        if match.group(0).casefold() in wanted_terms:
+                            term_spans.append((match.start(), match.end()))
+
+                piece = text[start:end].strip()
+                if end - start <= max_excerpt:
+                    figure_hits, term_hits = score(piece)
+                    if valid(figure_hits, term_hits):
+                        return piece
+
+                starts = {start, max(start, end - max_excerpt)}
+                for fig_start, _fig_end in figure_spans:
+                    starts.add(max(start, min(fig_start - 20, end - max_excerpt)))
+                    starts.add(max(start, min(fig_start, end - max_excerpt)))
+                for term_start, _term_end in term_spans:
+                    starts.add(max(start, min(term_start - 40, end - max_excerpt)))
+                    starts.add(max(start, min(term_start, end - max_excerpt)))
+                for fig_start, fig_end in figure_spans:
+                    for term_start, term_end in term_spans:
+                        low = min(fig_start, term_start)
+                        high = max(fig_end, term_end)
+                        if high - low <= max_excerpt:
+                            starts.add(
+                                max(start, min(low - 5, end - max_excerpt))
+                            )
+                            starts.add(
+                                max(
+                                    start,
+                                    min(
+                                        high - max_excerpt + 5,
+                                        end - max_excerpt,
+                                    ),
+                                )
+                            )
+
+                best: tuple[tuple[int, int, int], str] | None = None
+                for raw_start in starts:
+                    left = max(start, min(raw_start, max(start, end - max_excerpt)))
+                    right = min(end, left + max_excerpt)
+                    candidate = text[left:right].strip()
+                    if not candidate:
+                        continue
+                    figure_hits, term_hits = score(candidate)
+                    if not valid(figure_hits, term_hits):
+                        continue
+                    key = (figure_hits, term_hits, -len(candidate))
+                    if best is None or key > best[0]:
+                        best = (key, candidate)
+                return best[1] if best is not None else ""
+
+            spans = sentence_spans(text)
+            best_span: tuple[tuple[int, int, int], int, int] | None = None
+            for start_index in range(len(spans)):
+                for width in (1, 2, 3):
+                    end_index = start_index + width - 1
+                    if end_index >= len(spans):
+                        break
+                    left, right = spans[start_index][0], spans[end_index][1]
+                    if right - left > max_excerpt * 2:
+                        break
+                    figure_hits, term_hits = score(text[left:right])
+                    if not valid(figure_hits, term_hits):
+                        continue
+                    key = (figure_hits, term_hits, -(right - left))
+                    if best_span is None or key > best_span[0]:
+                        best_span = (key, left, right)
+            if best_span is not None:
+                excerpt = window(best_span[1], best_span[2])
+                if excerpt:
+                    return excerpt
+            return window(0, len(text))
+
+        def hint_for(claim) -> str:
+            cited = next(
+                (source for source in artifact.sources if source.id == claim.source_id),
+                None,
+            )
+            cited_text = cited.text if cited is not None else ""
+            cited_values = (
+                figure_values.values(cited_text, years=True) if cited_text else set()
+            )
+            missing: list[tuple[float, bool]] = []
+            seen_missing: set[float] = set()
+            for value, percent in figure_values.figures(claim.text, years=True):
+                if value in cited_values or value in seen_missing:
+                    continue
+                seen_missing.add(value)
+                missing.append((value, percent))
+            missing_values = {value for value, _percent in missing}
+            claim_terms = meaningful_terms(claim.text)
+
+            ranked: list[
+                tuple[
+                    tuple[int, int, int, int],
+                    Source,
+                    set[float],
+                    set[str],
+                ]
+            ] = []
+            for index, source in enumerate(artifact.sources):
+                if source.id == claim.source_id or not source.text:
+                    continue
+                values, terms = analysis(source)
+                if missing_values:
+                    matched_figures = missing_values & values
+                    if not matched_figures:
+                        continue
+                    overlap = claim_terms & terms
+                    if claim_terms and not overlap:
+                        continue
+                else:
+                    overlap = claim_terms & terms
+                    if not overlap or len(overlap) < min(2, len(claim_terms)):
+                        continue
+                    matched_figures = set()
+                rank = (
+                    1
+                    if missing_values and matched_figures >= missing_values
+                    else 0,
+                    len(matched_figures),
+                    len(overlap),
+                    -index,
+                )
+                ranked.append((rank, source, matched_figures, overlap))
+            ranked.sort(key=lambda row: row[0], reverse=True)
+            alternates: list[tuple[str, str]] = []
+            for _rank, source, matched_figures, overlap in ranked:
+                if len(alternates) >= max_alternates:
+                    break
+                excerpt = best_excerpt(source.text, matched_figures, overlap)
+                if excerpt:
+                    alternates.append((source.id, excerpt))
+
+            parts = [
+                "Verify the whole claim against one cited source or omit it; "
+                "preserve unaffected passages and avoid new facts."
+            ]
+            if missing:
+                shown = ", ".join(
+                    f"{value:g}{'%' if percent else ''}"
+                    for value, percent in missing[:6]
+                )
+                parts.append(f"Missing figures: {shown}.")
+            if alternates:
+                rendered = "; ".join(
+                    f'{source_id}: "{excerpt}"'
+                    for source_id, excerpt in alternates
+                )
+                parts.append(
+                    "Candidate source(s) containing the missing evidence (not "
+                    "reassigned; cite one only if it supports the whole claim): "
+                    + rendered
+                )
+            return " ".join(parts)
+
+        def correction_issues(
+            current_artifact: Artifact, current_issues: list[str]
+        ) -> list[str]:
+            try:
+                analysis_cache.clear()
+                pending = list(verifier.unsupported(current_artifact))
+                augmented: list[str] = []
+                for issue in current_issues:
+                    hint = ""
+                    for index, claim in enumerate(pending):
+                        if issue.startswith(f"{claim.text[:120]!r}:"):
+                            hint = hint_for(claim)
+                            pending.pop(index)
+                            break
+                    augmented.append(f"{issue} {hint}".strip())
+                for claim in pending:
+                    augmented.append(
+                        (
+                            f"{claim.text[:120]!r}: {claim.note} "
+                            f"({claim.source_id}) {hint_for(claim)}"
+                        ).strip()
+                    )
+                return augmented
+            except Exception:
+                return list(current_issues)
+
         rounds = max(0, post.brief.policy.fact_check_rounds)
         context = post.brief.evidence.context
         issues = verifier.verify(artifact, context=context)
@@ -912,7 +1215,7 @@ class Orchestrator:
                 locale=artifact.locale,
                 sources=artifact.sources,
                 previous=artifact,
-                issues=issues,
+                issues=correction_issues(artifact, issues),
             )
             artifact.post_id = post.id
             artifact.revision += 1
