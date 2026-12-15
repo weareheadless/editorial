@@ -44,6 +44,7 @@ from .models import (
 )
 from .providers import candidates as candidate_feed
 from .providers import images as image_provider
+from .providers import judge as judge_provider
 from .providers import llm
 from .providers import research as research_provider
 from .providers import translate as translate_provider
@@ -154,6 +155,9 @@ class Orchestrator:
         # rather than drafting from nothing.
         self.evidence = evidence if evidence is not None else EvidenceClient.from_settings(settings)
         self.on_event = on_event
+        # Judge verdicts cached per post by sha256(claim + quote + source_id),
+        # so a correction round does not pay to re-judge unchanged claims.
+        self._judge_caches: dict[str, dict[str, dict[str, str]]] = {}
 
     # -- helpers ---------------------------------------------------------
     def _event(self, post: Post, event_type: str, **data: Any) -> None:
@@ -181,6 +185,36 @@ class Orchestrator:
 
         with llm.observe(record):
             yield
+
+    def _verify_and_judge(
+        self,
+        post: Post,
+        artifact: Artifact,
+        *,
+        context: str,
+        round: int,
+    ) -> list[str]:
+        """Deterministic verification, then the independent judge on the gaps.
+
+        The judge runs after the cheap deterministic check and before issues are
+        read: only claims that are ``unassessed`` with a ``verbatim`` quotation
+        are candidates, and an answer that does not conform, a provider outage
+        or no independent provider leaves the claim unassessed.
+        """
+        issues = verifier.verify(artifact, context=context)
+        cache = self._judge_caches.setdefault(post.id, {})
+        with self._llm_events(post, stage="judge", locale=artifact.locale):
+            summary = judge_provider.judge_artifact(artifact, cache=cache)
+        if summary.judged:
+            self._event(
+                post,
+                "verification.judge",
+                locale=artifact.locale,
+                round=round,
+                **summary.event(),
+            )
+        issues.extend(summary.issues)
+        return issues
 
     def _move(self, post: Post, target: PostState) -> Post:
         if post.state == target:
@@ -833,7 +867,9 @@ class Orchestrator:
             }
         )
         parity = artifact.editorial.get("parity") or {}
-        verifier.verify(artifact, context=post.brief.evidence.context)
+        issues = self._verify_and_judge(
+            post, artifact, context=post.brief.evidence.context, round=0
+        )
         # A localisation is the same page in another locale, so the slug is the
         # parent's. `-2` would be a second URL for a page that already has one.
         artifact.slug = artifact.slug or parent.slug
@@ -913,6 +949,27 @@ class Orchestrator:
             raise Hold(
                 f"{locale} localisation is not in parity with {parent.content_hash}: "
                 + ("; ".join(reasons) or "the parity check did not pass")
+            )
+        if verifier.unsupported(artifact):
+            reasons = [str(issue)[:300] for issue in issues]
+            artifact.status = "held"
+            artifact.editorial["hold"] = {
+                "reason": f"{len(reasons)} unproved fact(s) in the localisation",
+                "issues": reasons,
+                "unsupported": [
+                    {
+                        "text": claim.text[:300],
+                        "source_id": claim.source_id,
+                        "note": claim.note,
+                    }
+                    for claim in verifier.unsupported(artifact)
+                ],
+            }
+            self.store.put_artifact(artifact)
+            post.artifacts[locale] = artifact
+            self._record_evidence(post)
+            raise Hold(
+                f"{locale} has {len(reasons)} unproved fact(s) in the localisation"
             )
         return self._settle(post)
 
@@ -1174,7 +1231,9 @@ class Orchestrator:
 
             parts = [
                 "Verify the whole claim against one cited source or omit it; "
-                "preserve unaffected passages and avoid new facts."
+                "preserve unaffected passages and avoid new facts.",
+                "Every claim must carry a quote copied verbatim from its cited "
+                "source, at least 24 characters, in the source's language.",
             ]
             if missing:
                 shown = ", ".join(
@@ -1222,7 +1281,9 @@ class Orchestrator:
 
         rounds = max(0, post.brief.policy.fact_check_rounds)
         context = post.brief.evidence.context
-        issues = verifier.verify(artifact, context=context)
+        issues = self._verify_and_judge(
+            post, artifact, context=context, round=0
+        )
         self._event(
             post,
             "verification.pass",
@@ -1255,7 +1316,9 @@ class Orchestrator:
             artifact.content_hash = ""
             self.store.put_artifact(artifact)
             post.artifacts[artifact.locale] = artifact
-            issues = verifier.verify(artifact, context=context)
+            issues = self._verify_and_judge(
+                post, artifact, context=context, round=attempt
+            )
             self._event(
                 post,
                 "verification.pass",

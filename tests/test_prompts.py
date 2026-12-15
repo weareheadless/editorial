@@ -30,8 +30,10 @@ def test_the_default_block_is_the_text_that_shipped():
     text = Prompts().render("writer.article", locale="fr")
     assert text.startswith("Write it in fr.")
     # The JSON shape is content, not a placeholder: a render must not touch it.
-    assert "claims: [{text, source_id}]" in text
+    assert "claims: [{text, source_id, quote}]" in text
     assert "images: [{heading, query, alt}]" in text
+    for required in ("copied verbatim", "at least 24 characters", "source's language"):
+        assert required in text
 
 
 def test_an_override_replaces_the_instruction_block_only(tmp_path: Path):

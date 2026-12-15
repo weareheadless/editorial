@@ -42,8 +42,11 @@ def payload(**overrides) -> dict:
             "polyphane, puis se fixe sur les cercles métalliques. C'est ce collage "
             "qui tient l'ensemble."
         ),
-        "claims": [{"text": "Le tissu se colle sur du polyphane.",
-                    "source_id": "src_1"}],
+        "claims": [{
+            "text": "Le tissu se colle sur du polyphane.",
+            "quote": "Le tissu est collé sur une feuille de PVC rigide appelée polyphane",
+            "source_id": "src_1",
+        }],
     }
     data.update(overrides)
     return data
@@ -56,12 +59,12 @@ def build(data: dict, sources: list[Source] | None = None) -> Artifact:
 
 
 def test_a_claim_is_the_statement_and_the_document_that_proves_it():
-    """No sentence copying. The claim is what the article says."""
+    """The claim is what the article says, with a quote copied from its source."""
     artifact = build(payload())
     claim = artifact.claims[0]
     assert claim.text == "Le tissu se colle sur du polyphane."
     assert claim.source_id == "src_1"
-    assert claim.quote == "", "a quote is not asked for and nothing needs one"
+    assert claim.quote == "Le tissu est collé sur une feuille de PVC rigide appelée polyphane"
 
 
 def test_a_fact_the_document_does_not_carry_fails():

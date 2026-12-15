@@ -275,6 +275,10 @@ def test_the_verifier_accepts_a_quote_the_fetched_page_contained(store, orchestr
             artifact.claims = [
                 Claim(
                     text="The bronzer is Buff Dune 02 and the liner is Spicy Smoke 106.",
+                    quote=(
+                        "YSL All Hours Hyper Bronzer in shade Buff Dune 02 and the "
+                        "Kiss Shaper liner in Spicy Smoke 106"
+                    ),
                     source_id=sources[0].id,
                 )
             ]

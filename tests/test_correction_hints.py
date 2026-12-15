@@ -89,6 +89,9 @@ def test_correction_round_offers_bounded_alternate_sources(store, orchestrator):
 
     def fix(artifact, kwargs):
         artifact.claims[0].source_id = "src_good_a"
+        artifact.claims[0].quote = next(
+            source.text for source in artifact.sources if source.id == "src_good_a"
+        )
 
     writer = CapturingWriter(build=fix)
     orchestrator.writer = writer
@@ -107,6 +110,7 @@ def test_correction_round_offers_bounded_alternate_sources(store, orchestrator):
     assert "omit" in hint.lower()
     assert "preserve unaffected passages" in hint.lower()
     assert "avoid new facts" in hint.lower()
+    assert "verbatim" in hint.lower() and "24 characters" in hint
     # Bounded: 229 sources do not become 229 hints.
     shown_ids = {
         source.id

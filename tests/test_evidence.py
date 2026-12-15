@@ -72,6 +72,7 @@ def test_matching_figures_are_not_support():
     """Before: ``supported``. "15" was in the source, so the sentence was accepted."""
     claim = Claim(
         text="The workshop raised its prices by 15 percent.",
+        quote=SOURCE_TEXT,
         source_id="s1",
     )
     artifact = _artifact([claim])
@@ -79,7 +80,16 @@ def test_matching_figures_are_not_support():
 
     assert claim.support == "unassessed", claim.note
     assert claim.verdict != "supported"
-    assert "not proof of meaning" in claim.note
+    assert claim.quote_status == "verbatim"
+
+    missing_quote = Claim(
+        text="The workshop raised its prices by 15 percent.",
+        source_id="s1",
+    )
+    artifact = _artifact([missing_quote])
+    verifier.verify(artifact)
+    assert missing_quote.support == "unsupported"
+    assert "no quotation supplied" in missing_quote.note
 
 
 def test_a_fabricated_quotation_is_unsupported():
@@ -111,6 +121,7 @@ def test_an_incomplete_result_is_not_a_verified_success(store, orchestrator):
             artifact.claims = [
                 Claim(
                     text="The market softened as supply outran demand.",
+                    quote=artifact.sources[0].text[:200],
                     source_id=artifact.sources[0].id,
                 )
             ]

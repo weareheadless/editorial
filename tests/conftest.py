@@ -18,6 +18,18 @@ ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "examples" / "evidence.json"
 
 
+@pytest.fixture(autouse=True)
+def _no_host_llm_credentials(tmp_path_factory, monkeypatch):
+    """Tests never reach a host key file or the network by accident."""
+    monkeypatch.setenv(
+        "LLM_KEYS_FILE", str(tmp_path_factory.mktemp("llm") / "missing.env")
+    )
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    for name in ("OPENCODE", "COMMANDCODE", "OPENROUTER"):
+        monkeypatch.delenv(f"LLM_{name}_BASE_URL", raising=False)
+        monkeypatch.delenv(f"LLM_{name}_MODEL", raising=False)
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(
