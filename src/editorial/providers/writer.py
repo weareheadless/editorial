@@ -661,9 +661,9 @@ def _claims_from_payload(data: dict[str, Any]) -> list[Claim]:
         claims.append(
             Claim(
                 text=text_value,
-                # A quote is no longer requested. When a writer sends one anyway
-                # it is kept as provenance for a human reader, but nothing in
-                # verification depends on it, and it never reaches the article.
+                # Every claim carries the passage copied verbatim from the
+                # source that states it; verification checks the quotation
+                # against the source and judges whether it states the claim.
                 quote=str(row.get("quote") or "").strip()[:1200],
                 source_id=source_id,
             )
@@ -704,6 +704,7 @@ def _edition_from_payload(
     by_id = {source.id: source for source in sources}
     items: list[dict[str, Any]] = []
     claims: list[Claim] = []
+    attributed = bool(data.get("claims"))
     for row in data.get("items") or []:
         if not isinstance(row, dict):
             continue
@@ -725,9 +726,12 @@ def _edition_from_payload(
                 "source_ids": known,
             }
         )
-        claims.append(Claim(text=summary[:300], source_id=source.id))
+        if not attributed:
+            claims.append(Claim(text=summary[:300], source_id=source.id))
     if not items:
         raise WriterError("the newsletter selected no items")
+    if attributed:
+        claims = _claims_from_payload(data)
     return Artifact(
         locale=locale,
         title=title,
@@ -909,7 +913,13 @@ def _social_from_payload(
         facts.append(
             SocialFact(text=text_value, source_url=source.url or source.final_url or cited)
         )
-        claims.append(Claim(text=text_value, source_id=source.id))
+        claims.append(
+            Claim(
+                text=text_value,
+                quote=str(row.get("quote") or "").strip()[:1200],
+                source_id=source.id,
+            )
+        )
 
     artifact = Artifact(
         locale=locale,
@@ -1328,7 +1338,9 @@ class FakeWriter:
             passage = (source.passages or [source.text[:600]])[0]
             sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", passage) if len(s.strip()) > 40]
             quote = sentences[0] if sentences else passage[:300]
-            claims.append(Claim(text=quote[:300], source_id=source.id))
+            claims.append(
+                Claim(text=quote[:300], quote=quote[:300], source_id=source.id)
+            )
             paragraphs.append(
                 f"## {source.title or 'Reported'}\n\n{quote} "
                 f"[{source.title or source.url}]({source.url})"
@@ -1386,7 +1398,9 @@ class FakeWriter:
                     "source_ids": [source.id],
                 }
             )
-            claims.append(Claim(text=summary[:300], source_id=source.id))
+            claims.append(
+                Claim(text=summary[:300], quote=summary[:300], source_id=source.id)
+            )
         if not items:
             raise WriterError("no source carries an item")
         intro = (
@@ -1440,7 +1454,13 @@ class FakeWriter:
             statement = (sentences[0] if sentences else passage[:300]).strip()
             if statement:
                 facts = [SocialFact(text=statement[:300], source_url=source.url)]
-                claims = [Claim(text=statement[:300], source_id=source.id)]
+                claims = [
+                    Claim(
+                        text=statement[:300],
+                        quote=statement[:300],
+                        source_id=source.id,
+                    )
+                ]
         artifact = Artifact(
             locale=locale,
             title=headline,
@@ -1490,7 +1510,9 @@ class FakeWriter:
                     "value": value[:600],
                 }
             )
-            claims.append(Claim(text=value[:300], source_id=source.id))
+            claims.append(
+                Claim(text=value[:300], quote=value[:300], source_id=source.id)
+            )
         if not fields:
             raise WriterError("no source fills a field")
         excerpt = trim_excerpt(brief.topic.angle or brief.topic.question)
@@ -1537,7 +1559,9 @@ class FakeWriter:
             else:
                 slot = f"section.{slugify(source.title or 'reported')[:40]}"
             fields.append({"slot": slot, "value": value[:600]})
-            claims.append(Claim(text=value[:300], source_id=source.id))
+            claims.append(
+                Claim(text=value[:300], quote=value[:300], source_id=source.id)
+            )
         if not fields:
             raise WriterError("no source fills a field")
         document: dict[str, Any] = {"fields": fields}
@@ -1601,7 +1625,13 @@ class FakeWriter:
                 heading = f"{base} ({suffix})"
                 suffix += 1
             sections.append({"heading": heading, "paragraphs": paragraphs[:6]})
-            claims.append(Claim(text=paragraphs[0]["text"][:300], source_id=source.id))
+            claims.append(
+                Claim(
+                    text=paragraphs[0]["text"][:300],
+                    quote=paragraphs[0]["text"][:300],
+                    source_id=source.id,
+                )
+            )
         if not sections or not claims:
             raise WriterError("the sources do not carry enough text for a guide")
         body = body_from_sections(sections)

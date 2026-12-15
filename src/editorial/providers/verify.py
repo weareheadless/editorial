@@ -22,8 +22,12 @@ reporting: the figures can be checked across languages, the meaning cannot.
 
 An assertion is ``unsupported`` only when the check can say so: the document is
 missing or unreadable, the figures it states are absent from the document, the
-quotation the writer supplied is not in the document at all, or the claim is too
-short to be a claim. No model grades its own facts.
+quotation the writer supplied is not in the document at all, the claim carries
+no quotation and is not itself verbatim in the document, or the claim is too
+short to be a claim. Deterministic verification does not grade meaning; an
+independent judge (``providers.judge``) may later check strictly the
+unassessed claims that carry an authentic quotation. No model grades its own
+facts.
 
 What this does not do is judge style, length, shape or topic. Those are advisory
 and live where they always lived: the writer's instruction and the caller's
@@ -54,8 +58,8 @@ def normalize(text: str) -> str:
 def quotation_status(quote: str, document: str) -> str:
     """Where the supplied passage is, relative to the document it cites.
 
-    ``none``     nothing was supplied. Not a failure: a claim is not required to
-                 carry a quotation.
+    ``none``     nothing was supplied. Accepted only when the claim sentence is
+                 itself literally in the document; otherwise it is unsupported.
     ``verbatim`` the passage is in the document (optionally stopping at the last
                  complete sentence, because a reader stores a page in paragraphs).
     ``absent``   the passage is not in the document, or is too short to be
@@ -97,6 +101,12 @@ def assess(claim: Claim, document: str) -> tuple[str, str, str]:
     if len(statement) < 12:
         return status, "unsupported", "the claim is too short to verify"
     text = normalize(document)
+    if status == "none" and statement not in text:
+        return (
+            status,
+            "unsupported",
+            "no quotation supplied; quote the passage that states this",
+        )
     missing = _unproved_figures(claim.text, document)
     if missing:
         return status, "unsupported", "figures absent from the source: " + ", ".join(missing)

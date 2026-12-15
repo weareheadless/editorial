@@ -43,7 +43,7 @@ def artifact(body: str, claims: list[Claim], *, text: str = SPANISH) -> Artifact
 
 
 def claim(text: str, source_id: str = "src_1") -> Claim:
-    return Claim(text=text, source_id=source_id)
+    return Claim(text=text, quote=SPANISH, source_id=source_id)
 
 
 # -- a figure is proved by value, across languages ---------------------------

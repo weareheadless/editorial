@@ -112,9 +112,17 @@ def _claims(parent: Artifact, answer: dict[str, Any]) -> list[Claim]:
     for index, claim in enumerate(parent.claims):
         row = given[index] if index < len(given) and isinstance(given[index], dict) else None
         text = str((row or {}).get("text") or "").strip()[:500]
+        # The quotation is the parent claim's passage from the cited source,
+        # copied rather than translated: a localisation does not get a say in
+        # what its evidence is. When the parent was supported only because its
+        # own sentence was verbatim in the source, that sentence is the quote.
+        quote = claim.quote.strip()
+        if not quote and claim.support == "supported" and claim.text.strip():
+            quote = claim.text.strip()
         claims.append(
             Claim(
                 text=text,
+                quote=quote[:1200],
                 # The source is the parent's, never the translator's: a localisation
                 # does not get a say in what its evidence is.
                 source_id=claim.source_id,
@@ -278,6 +286,7 @@ def build(
         document={"sections": sections},
         editorial={
             "writer": str(answer.get("model") or "translator"),
+            "model": str(answer.get("model") or "translator"),
             "parent_locale": parent.locale,
             "parent_artifact": parent.id,
             "parent_post": parent.post_id,
