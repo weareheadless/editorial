@@ -244,7 +244,185 @@ def _figure_issues(artifact: Artifact, context: str) -> list[str]:
 
 
 def unsupported(artifact: Artifact) -> list[Claim]:
-    return [claim for claim in artifact.claims if claim.support == "unsupported"]
+    return [
+        claim
+        for claim in artifact.claims
+        if claim.support == "unsupported" and claim.verdict != "removed"
+    ]
+
+
+def claim_identity(claim: Claim) -> tuple[str, str]:
+    """The identity a guard compares across an omission pass."""
+    return normalize(claim.text), claim.source_id
+
+
+def sentence_spans(text: str) -> list[tuple[int, int]]:
+    """Sentence spans inside one paragraph, trimming surrounding whitespace."""
+    from .writer import _is_sentence_end
+
+    closers = "\"'”’»)]}"
+    spans: list[tuple[int, int]] = []
+    start = 0
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char not in ".!?…":
+            index += 1
+            continue
+        if index + 1 < length and text[index + 1] in ".!?…":
+            index += 1
+            continue
+        cursor = index + 1
+        while cursor < length and text[cursor] in closers:
+            cursor += 1
+        if cursor < length and not text[cursor].isspace():
+            index += 1
+            continue
+        if not _is_sentence_end(text, index):
+            index += 1
+            continue
+        left, right = start, cursor
+        while left < right and text[left].isspace():
+            left += 1
+        while right > left and text[right - 1].isspace():
+            right -= 1
+        if right > left:
+            spans.append((left, right))
+        start = cursor
+        while start < length and text[start].isspace():
+            start += 1
+        index = start
+    left, right = start, length
+    while left < right and text[left].isspace():
+        left += 1
+    while right > left and text[right - 1].isspace():
+        right -= 1
+    if right > left:
+        spans.append((left, right))
+    return spans
+
+
+def _sentence_matches(sentence: str, target: str) -> bool:
+    if sentence == target:
+        return True
+    if sentence.rstrip(".!?… ") == target.rstrip(".!?… "):
+        return True
+    # A markdown citation or link may follow the claim sentence in the body.
+    if sentence.startswith(target + " "):
+        rest = sentence[len(target) + 1 :].strip()
+        return bool(
+            rest
+            and re.fullmatch(
+                r"(?:\[[^\]]*\]\([^)]*\)|\[[^\]]*\])(?:[\s.,;:]*"
+                r"(?:\[[^\]]*\]\([^)]*\)|\[[^\]]*\]))*[\s.,;:]*",
+                rest,
+            )
+        )
+    return False
+
+
+def _remove_from_text(
+    text: str, targets: list[str]
+) -> tuple[str, dict[int, str], list[tuple[int, int]]]:
+    spans = sentence_spans(text)
+    matched: dict[int, str] = {}
+    removals: list[tuple[int, int]] = []
+    for start, end in spans:
+        sentence = text[start:end]
+        normalized = normalize(sentence)
+        hit = False
+        for index, target in enumerate(targets):
+            if _sentence_matches(normalized, target):
+                matched.setdefault(index, sentence.strip())
+                hit = True
+        if hit:
+            removals.append((start, end))
+    if not removals:
+        return text, matched, []
+    result = text
+    for start, end in sorted(removals, reverse=True):
+        result = result[:start] + result[end:]
+    result = re.sub(r"[ \t]{2,}", " ", result)
+    result = re.sub(r"[ \t]+([.,;:!?])", r"\1", result)
+    result = result.strip()
+    return result, matched, removals
+
+
+def remove_claim_sentences(
+    artifact: Artifact, claims: list[Claim]
+) -> list[str] | None:
+    """Deterministically remove claim sentences from the body.
+
+    Returns one removed sentence per claim, or ``None`` without changing the
+    artifact when any claim cannot be located as a whole sentence. A paragraph
+    left empty is dropped. Removed claims stay on the artifact with verdict
+    ``removed`` so the check has a record of what was omitted.
+    """
+    if not claims:
+        return []
+    targets = [normalize(claim.text) for claim in claims]
+    if any(not target for target in targets):
+        return None
+    body = artifact.body_markdown or ""
+    blocks = re.split(r"(?:\r?\n)[ \t]*(?:\r?\n)+", body)
+    matched_by_target: dict[int, str] = {}
+    prepared: list[tuple[str, bool]] = []
+    for block in blocks:
+        stripped = block.strip()
+        if not stripped:
+            continue
+        if re.match(r"^#{1,6}\s", stripped) or stripped.startswith("<!--"):
+            prepared.append((stripped, True))
+            continue
+        stripped, matched, removals = _remove_from_text(stripped, targets)
+        for index, sentence in matched.items():
+            matched_by_target.setdefault(index, sentence)
+        if removals and not stripped:
+            continue
+        prepared.append((stripped, False))
+    missing = [index for index in range(len(targets)) if index not in matched_by_target]
+    if missing:
+        # A claim that is not a whole sentence in the body cannot be cut safely.
+        return None
+    # Keep headings even when a paragraph was all that remained under them.
+    artifact.body_markdown = "\n\n".join(
+        text for text, _is_heading in prepared if text
+    )
+    document = artifact.document if isinstance(artifact.document, dict) else None
+    section_lists = []
+    if isinstance(document, dict):
+        if isinstance(document.get("sections"), list):
+            section_lists.append(document["sections"])
+        inner = document.get("document")
+        if isinstance(inner, dict) and isinstance(inner.get("sections"), list):
+            section_lists.append(inner["sections"])
+    for sections in section_lists:
+        for section in sections:
+            if not isinstance(section, dict):
+                continue
+            paragraphs = section.get("paragraphs")
+            if not isinstance(paragraphs, list):
+                continue
+            kept: list[dict] = []
+            for paragraph in paragraphs:
+                if not isinstance(paragraph, dict):
+                    kept.append(paragraph)
+                    continue
+                updated, _, removals = _remove_from_text(
+                    str(paragraph.get("text") or ""), targets
+                )
+                if removals and not updated:
+                    continue
+                if removals:
+                    paragraph = dict(paragraph)
+                    paragraph["text"] = updated
+                kept.append(paragraph)
+            section["paragraphs"] = kept
+    for claim in claims:
+        claim.verdict = "removed"
+        claim.note = "removed by the final omission pass after failing verification"
+    return [matched_by_target[index] for index in range(len(targets))]
 
 
 def strip(artifact: Artifact) -> list[Claim]:

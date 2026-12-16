@@ -69,6 +69,7 @@ class Writer(Protocol):
         sources: list[Source],
         previous: Artifact | None = None,
         issues: list[str] | None = None,
+        omit_sentences: list[str] | None = None,
     ) -> Artifact: ...
 
 
@@ -235,6 +236,46 @@ def _write_prompt(
         instructions
         if instructions is not None
         else Prompts().render("writer.article", locale=locale)
+    )
+    return "\n\n".join(parts)
+
+
+OMISSION_INSTRUCTION = (
+    "OMISSION ONLY. Return the same article with exactly these sentences "
+    "removed, no other change, and no new claims. Do not rewrite, add or alter "
+    "any other sentence. Remove the claims for these sentences as well and "
+    "leave every other field unchanged."
+)
+
+
+def _omission_prompt(
+    *,
+    brief: Brief,
+    previous: Artifact,
+    sentences: list[str],
+) -> str:
+    parts = _assignment(brief)
+    payload = {
+        "title": previous.title,
+        "dek": previous.dek,
+        "slug": previous.slug,
+        "excerpt": previous.excerpt,
+        "meta_title": previous.meta_title,
+        "meta_description": previous.meta_description,
+        "body_markdown": previous.body_markdown[:14000],
+        "claims": [
+            {"text": claim.text, "quote": claim.quote, "source_id": claim.source_id}
+            for claim in previous.claims
+            if claim.verdict != "removed"
+        ],
+    }
+    parts.append(
+        "Your previous draft:\n" + json.dumps(payload, ensure_ascii=False)[:18000]
+    )
+    parts.append(
+        OMISSION_INSTRUCTION
+        + "\n- "
+        + "\n- ".join(sentence[:500] for sentence in sentences[:20])
     )
     return "\n\n".join(parts)
 
@@ -1233,6 +1274,7 @@ class OpenAIWriter:
         sources: list[Source],
         previous: Artifact | None = None,
         issues: list[str] | None = None,
+        omit_sentences: list[str] | None = None,
     ) -> Artifact:
         """Write the piece from the research and the reporting.
 
@@ -1256,7 +1298,16 @@ class OpenAIWriter:
         shape = deliverable_mode(kind)
         part = shape.prompt
         instructions = self.prompts.render(part, locale=locale)
-        if kind == "guide":
+        if omit_sentences is not None and previous is not None and kind in {
+            "article",
+            "guide",
+        }:
+            prompt = _omission_prompt(
+                brief=brief,
+                previous=previous,
+                sentences=list(omit_sentences),
+            )
+        elif kind == "guide":
             prompt = _guide_prompt(
                 brief=brief,
                 locale=locale,
@@ -1329,7 +1380,14 @@ class FakeWriter:
         sources: list[Source],
         previous: Artifact | None = None,
         issues: list[str] | None = None,
+        omit_sentences: list[str] | None = None,
     ) -> Artifact:
+        if omit_sentences is not None and previous is not None:
+            # The deterministic path already tried exact sentence matching, so a
+            # fallback fake keeps the previous draft; a real writer gets the
+            # omission prompt above. Returning it unchanged makes the guard hold
+            # rather than silently rewriting test fixtures.
+            return previous.model_copy(deep=True)
         topic = brief.topic.question or brief.topic.primary_keyword
         title = topic.rstrip("?").strip().capitalize()[:120]
         if len(title) < 8:
