@@ -761,7 +761,10 @@ def test_correction_round_uses_cached_judge_verdict_for_unchanged_claim(
     else:
         raise AssertionError("a not_entailed claim must hold")
 
-    assert len(writer.calls) == 1
+    # One correction round and one omission-only pass; the unchanged claim
+    # leaves the omission guard holding.
+    assert len(writer.calls) == 2
+    assert "OMISSION ONLY" in "\n".join(writer.calls[1]["issues"])
     # Two verification passes, one judge call: the unchanged claim was cached.
     assert len(calls) == 1
     judged_events = [

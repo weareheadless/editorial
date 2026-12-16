@@ -980,27 +980,217 @@ class Orchestrator:
                 + ("; ".join(reasons) or "the parity check did not pass")
             )
         if verifier.unsupported(artifact):
-            reasons = [str(issue)[:300] for issue in issues]
-            artifact.status = "held"
-            artifact.editorial["hold"] = {
-                "reason": f"{len(reasons)} unproved fact(s) in the localisation",
-                "issues": reasons,
-                "unsupported": [
-                    {
-                        "text": claim.text[:300],
-                        "source_id": claim.source_id,
-                        "note": claim.note,
-                    }
-                    for claim in verifier.unsupported(artifact)
-                ],
-            }
+            artifact, issues, omission_failure = self._final_omission_pass(
+                post,
+                artifact,
+                context=post.brief.evidence.context,
+                voice=self._voice(post),
+                attempt=0,
+                issues=issues,
+            )
+            if omission_failure or issues:
+                base_reason = f"{len(issues)} unproved fact(s) in the localisation"
+                reason = (
+                    f"{omission_failure}; {base_reason}"
+                    if omission_failure and issues
+                    else (omission_failure or base_reason)
+                )
+                reasons = [str(issue)[:300] for issue in issues] or (
+                    [omission_failure] if omission_failure else []
+                )
+                artifact.status = "held"
+                artifact.editorial["hold"] = {
+                    "reason": reason,
+                    "issues": reasons,
+                    "unsupported": [
+                        {
+                            "text": claim.text[:300],
+                            "source_id": claim.source_id,
+                            "note": claim.note,
+                        }
+                        for claim in verifier.unsupported(artifact)
+                    ],
+                }
+                self.store.put_artifact(artifact)
+                post.artifacts[locale] = artifact
+                self._record_evidence(post)
+                raise Hold(f"{locale} has {reason}")
+            gaps = verifier.gaps(artifact)
+            artifact.content_hash = artifact.fingerprint()
+            artifact.evidence = self._artifact_evidence(artifact)
+            artifact.status = "verified" if not gaps else "incomplete"
+            if (
+                isinstance(artifact.document, dict)
+                and artifact.document.get("kind") == "translation"
+                and isinstance(artifact.document.get("document"), dict)
+                and isinstance(
+                    artifact.document["document"].get("sections"), list
+                )
+            ):
+                artifact.document = {
+                    "sections": artifact.document["document"]["sections"]
+                }
+            artifact.document = deliverables.document_for(artifact)
             self.store.put_artifact(artifact)
             post.artifacts[locale] = artifact
-            self._record_evidence(post)
-            raise Hold(
-                f"{locale} has {len(reasons)} unproved fact(s) in the localisation"
+            self._event(
+                post,
+                "artifact.verified",
+                locale=locale,
+                revision=artifact.revision,
+                content_hash=artifact.content_hash,
+                claims=len(artifact.claims),
+                unassessed=len(gaps),
+                words=artifact.word_count(),
+                role=artifact.role,
+                parent_hash=artifact.parent_hash,
+                parity=parity.get("status", ""),
+                parity_missing=(parity.get("missing") or {}),
             )
         return self._settle(post)
+
+    def _final_omission_pass(
+        self,
+        post: Post,
+        artifact: Artifact,
+        *,
+        context: str,
+        voice: Voice,
+        attempt: int,
+        issues: list[str],
+    ) -> tuple[Artifact, list[str], str | None]:
+        """One last chance to publish: remove the sentences that failed.
+
+        A correction round is allowed to rewrite, and a rewrite can introduce
+        new unproved statements. Once the declared rounds are exhausted, one
+        omission-only pass cuts the offending sentences deterministically when
+        they map to whole body sentences, or asks the writer for an exact
+        deletion when they do not. The guard permits only claims that were
+        already accepted before the pass, re-verifies the result, and keeps the
+        existing word floor. Anything else still holds.
+        """
+        pending = [
+            claim
+            for claim in artifact.claims
+            if claim.support == "unsupported" and claim.verdict != "removed"
+        ]
+        if not pending:
+            return artifact, issues, None
+        allowed = {
+            verifier.claim_identity(claim)
+            for claim in artifact.claims
+            if claim.verdict != "removed" and claim.support != "unsupported"
+        }
+        unsupported_keys = {verifier.claim_identity(claim) for claim in pending}
+        prior = artifact.model_copy(deep=True)
+        deterministic = True
+        removed_sentences = verifier.remove_claim_sentences(artifact, pending)
+        if removed_sentences is None:
+            deterministic = False
+            sentences = [claim.text for claim in pending]
+            omission_issue = (
+                "OMISSION ONLY: return the same article with exactly these "
+                "sentences removed, no other change, and no new claims: "
+                + " | ".join(sentences[:20])
+            )
+            write_kwargs = {
+                "brief": post.brief,
+                "voice": voice,
+                "locale": artifact.locale,
+                "sources": artifact.sources,
+                "previous": artifact,
+                "issues": [omission_issue],
+                "omit_sentences": sentences,
+            }
+            try:
+                artifact = self.writer.write(**write_kwargs)
+            except TypeError as exc:
+                if "omit_sentences" not in str(exc):
+                    raise
+                write_kwargs.pop("omit_sentences")
+                artifact = self.writer.write(**write_kwargs)
+            active_keys = {
+                verifier.claim_identity(claim)
+                for claim in artifact.claims
+                if claim.verdict != "removed"
+            }
+            removed_claims = [
+                claim
+                for claim in pending
+                if verifier.claim_identity(claim) not in active_keys
+            ]
+            removed_sentences = [claim.text for claim in removed_claims]
+        else:
+            removed_claims = list(pending)
+        self._event(
+            post,
+            "correction.omitted",
+            locale=artifact.locale,
+            removed=len(removed_claims),
+            sentences=[sentence[:120] for sentence in removed_sentences],
+        )
+        active = [
+            claim for claim in artifact.claims if claim.verdict != "removed"
+        ]
+        new_claims = [
+            claim
+            for claim in active
+            if verifier.claim_identity(claim) not in allowed
+            and verifier.claim_identity(claim) not in unsupported_keys
+        ]
+        left_unproved = [
+            claim
+            for claim in active
+            if verifier.claim_identity(claim) not in allowed
+            and verifier.claim_identity(claim) in unsupported_keys
+        ]
+        if new_claims or left_unproved:
+            parts = []
+            if new_claims:
+                parts.append(
+                    "omission pass introduced a new claim: "
+                    + "; ".join(claim.text[:120] for claim in new_claims)
+                )
+            if left_unproved:
+                parts.append(
+                    "omission pass left an unproved claim in place: "
+                    + "; ".join(claim.text[:120] for claim in left_unproved)
+                )
+            failure = "; ".join(parts)
+            if not deterministic:
+                # The writer's rejected rewrite is not the draft to keep.
+                artifact = prior
+            return artifact, issues, failure
+        artifact.post_id = post.id
+        artifact.revision += 1
+        artifact.id = f"art_{post.id}_{artifact.locale}_r{artifact.revision}"
+        artifact.status = "draft"
+        artifact.content_hash = ""
+        self.store.put_artifact(artifact)
+        post.artifacts[artifact.locale] = artifact
+        rechecked = self._verify_and_judge(
+            post, artifact, context=context, round=attempt + 1
+        )
+        self._event(
+            post,
+            "verification.pass",
+            locale=artifact.locale,
+            round=attempt + 1,
+            issues=len(rechecked),
+            unsupported=[
+                claim.text[:120] for claim in verifier.unsupported(artifact)
+            ],
+        )
+        mode = deliverable_mode(artifact.deliverable or post.brief.artifact_kind)
+        floor = int(post.brief.policy.min_words * 0.6)
+        if mode.word_floor and artifact.word_count() < floor:
+            return (
+                artifact,
+                rechecked,
+                f"omission pass left the draft at {artifact.word_count()} words, "
+                f"below the {post.brief.policy.min_words} requested word floor",
+            )
+        return artifact, rechecked, None
 
     def _verify_loop(self, post: Post, artifact: Artifact, voice: Voice) -> Artifact:
         import re
@@ -1357,14 +1547,33 @@ class Orchestrator:
                 unsupported=[claim.text[:120] for claim in verifier.unsupported(artifact)],
             )
         if issues:
+            artifact, issues, omission_failure = self._final_omission_pass(
+                post,
+                artifact,
+                context=context,
+                voice=voice,
+                attempt=attempt,
+                issues=issues,
+            )
+            if not omission_failure and not issues:
+                return artifact
             # The draft is kept before the post is held. A hold is an editorial
             # outcome, and the only way to review one is to read what was refused
             # — otherwise "held" is a word and the reason for the decision
             # disappears with the process.
+            base_reason = (
+                f"{len(issues)} unproved fact(s) after {attempt} correction round(s)"
+            )
+            reason = (
+                f"{omission_failure}; {base_reason}"
+                if omission_failure and issues
+                else (omission_failure or base_reason)
+            )
             artifact.status = "held"
             artifact.editorial["hold"] = {
-                "reason": f"{len(issues)} unproved fact(s) after {attempt} correction round(s)",
-                "issues": [str(issue)[:300] for issue in issues],
+                "reason": reason,
+                "issues": [str(issue)[:300] for issue in issues]
+                or ([omission_failure] if omission_failure else []),
                 "unsupported": [
                     {"text": claim.text[:300], "source_id": claim.source_id,
                      "note": claim.note}
@@ -1375,10 +1584,7 @@ class Orchestrator:
             self.store.put_artifact(artifact)
             post.artifacts[artifact.locale] = artifact
             self._record_evidence(post)
-            raise Hold(
-                f"{artifact.locale} has {len(issues)} unproved fact(s) after "
-                f"{attempt} correction round(s)"
-            )
+            raise Hold(f"{artifact.locale} has {reason}")
         return artifact
 
     # -- the four results -------------------------------------------------
@@ -1386,6 +1592,8 @@ class Orchestrator:
         """What the checks established about one artifact."""
         counts = {"supported": 0, "unassessed": 0, "unsupported": 0}
         for claim in artifact.claims:
+            if claim.verdict == "removed":
+                continue
             if claim.support in counts:
                 counts[claim.support] += 1
         gaps = verifier.gaps(artifact)
