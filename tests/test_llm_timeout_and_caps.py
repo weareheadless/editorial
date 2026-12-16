@@ -282,13 +282,19 @@ def test_judge_uses_its_1800_second_default(monkeypatch):
 
 
 def test_policy_deadline_exceeds_one_model_call_across_the_chain():
-    assert llm.call_wall_seconds(1800) == 5400.0
-    assert Policy().deadline_seconds >= llm.call_wall_seconds(1800)
+    timeout = 1800.0
+    expected = len(llm.PROVIDERS) * (
+        llm.UNUSABLE_RETRIES_PER_PROVIDER * timeout
+        + sum(llm._RETRY_BACKOFF_SECONDS)
+    )
+    assert llm.call_wall_seconds(timeout) == expected
+    assert Policy().deadline_seconds >= llm.call_wall_seconds(timeout)
 
 
-def test_a_timeout_across_the_whole_chain_is_not_retried(monkeypatch):
-    """A full-chain timeout fails after one chain pass, not three attempts."""
+def test_a_timeout_across_the_whole_chain_is_not_retried_by_the_writer(monkeypatch):
+    """Each provider gets its retry budget once; the writer does not repeat the chain."""
     seen: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
 
     def post(url, **kwargs):
         seen.append(url)
@@ -302,7 +308,7 @@ def test_a_timeout_across_the_whole_chain_is_not_retried(monkeypatch):
     with pytest.raises(WriterError, match="ReadTimeout"):
         writer._call("system", "user")
 
-    assert len(seen) == 3
+    assert len(seen) == 3 * llm.UNUSABLE_RETRIES_PER_PROVIDER
 
 
 def test_orchestrator_deadline_is_floored_above_a_short_policy(

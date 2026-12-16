@@ -155,6 +155,9 @@ def test_a_malformed_completion_is_retried_not_failed(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": self._content}}]}
 
+    from editorial.providers import llm
+
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
     monkeypatch.setattr(httpx, "post", lambda *a, **k: Response(responses.pop(0)))
     writer = OpenAIWriter(base_url="https://example.test", api_key="key", model="model")
     assert writer._call("system", "user") == {"title": "ok"}

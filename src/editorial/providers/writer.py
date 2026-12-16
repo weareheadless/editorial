@@ -1163,13 +1163,14 @@ class OpenAIWriter:
         """One completion, retrying malformed answers but never chain timeouts.
 
         Wall time for one call is bounded by the provider chain: each account is
-        tried once with ``self.timeout`` seconds (1800 s by default), and when
-        the whole chain times out `llm.chat` raises a non-retryable
-        `LLMUnavailable`, so this loop stops instead of multiplying the wall
-        time by its three attempts. With the default three-account chain one
-        timed-out call is at most 3 x 1800 = 5400 s; per locale the draft plus
-        ``fact_check_rounds`` corrections bound the work, and the orchestrator's
-        per-locale deadline is floored above this call ceiling.
+        tried up to ``UNUSABLE_RETRIES_PER_PROVIDER`` times with
+        ``self.timeout`` seconds each (1800 s by default), and when the whole
+        chain times out `llm.chat` raises a non-retryable `LLMUnavailable`, so
+        this loop stops instead of multiplying the wall time by its three
+        attempts. The ceiling is `llm.call_wall_seconds(self.timeout)`; per
+        locale the draft plus ``fact_check_rounds`` corrections bound the work,
+        and the orchestrator's per-locale deadline is floored above this call
+        ceiling.
         """
         if not self.providers:
             raise WriterError(

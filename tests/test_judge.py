@@ -276,11 +276,14 @@ def test_malformed_answer_is_unassessed_and_fails_closed(monkeypatch):
     claim = artifact.claims[0]
 
     # Missing the required reason, so the validator rejects the answer.
+    calls: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
     monkeypatch.setattr(
         llm.httpx,
         "post",
-        lambda url, **kwargs: _ok(
-            {"verdicts": [{"id": "c1", "verdict": "entailed"}]}
+        lambda url, **kwargs: (
+            calls.append(url)
+            or _ok({"verdicts": [{"id": "c1", "verdict": "entailed"}]})
         ),
     )
     summary = judge.judge_artifact(artifact, providers=_providers("commandcode"))
@@ -289,6 +292,7 @@ def test_malformed_answer_is_unassessed_and_fails_closed(monkeypatch):
     assert "quotation judge unavailable" in claim.note
     assert summary.entailed == 0
     assert summary.insufficient == 1
+    assert len(calls) == llm.UNUSABLE_RETRIES_PER_PROVIDER
 
 
 @pytest.mark.parametrize(
@@ -325,6 +329,7 @@ def test_prompt_injection_in_the_quote_does_not_change_handling(monkeypatch):
     verify(artifact)
     claim = artifact.claims[0]
     captured: dict = {}
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
 
     def post(url, **kwargs):
         captured.update(kwargs["json"])

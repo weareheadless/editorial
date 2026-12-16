@@ -217,8 +217,9 @@ def test_the_session_header_is_sent_only_to_opencode(monkeypatch):
     assert "x-opencode-session" not in seen[1][1]
 
 
-def test_transient_unavailability_falls_through(monkeypatch):
+def test_transient_unavailability_retries_same_provider_then_succeeds(monkeypatch):
     seen: list[str] = []
+    sleeps: list[float] = []
 
     def post(url, **kwargs):
         seen.append(url)
@@ -226,17 +227,21 @@ def test_transient_unavailability_falls_through(monkeypatch):
             raise httpx.ConnectTimeout("timed out", request=httpx.Request("POST", url))
         return _ok()
 
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
     monkeypatch.setattr(llm.httpx, "post", post)
     data, provider = llm.chat(
         system="s", user="u", providers=_providers("opencode", "commandcode")
     )
-    assert provider.name == "commandcode"
-    assert len(seen) == 2
+    assert provider.name == "opencode"
+    assert seen == ["https://opencode.invalid/v1/chat/completions"] * 2
+    assert sleeps == [2.0]
 
 
-@pytest.mark.parametrize("status", [408, 425, 500, 502, 503, 504])
-def test_transient_statuses_fall_through(status, monkeypatch):
+@pytest.mark.parametrize("status", [408, 500, 502, 503, 504])
+def test_transient_statuses_retry_the_same_provider(status, monkeypatch):
     seen: list[str] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
     monkeypatch.setattr(
         llm.httpx,
         "post",
@@ -245,8 +250,36 @@ def test_transient_statuses_fall_through(status, monkeypatch):
     data, provider = llm.chat(
         system="s", user="u", providers=_providers("opencode", "commandcode")
     )
+    assert provider.name == "opencode"
+    assert seen == ["https://opencode.invalid/v1/chat/completions"] * 2
+    assert sleeps == [2.0]
+    assert llm.last_call().skipped[0]["kind"] == "transient"
+    assert llm.last_call().skipped[0]["attempt"] == 1
+
+
+def test_transient_failures_exhaust_retries_then_move_to_the_next_provider(monkeypatch):
+    seen: list[str] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [_Response(503, "unavailable")] * 3 + [_ok()],
+            seen,
+        ),
+    )
+    data, provider = llm.chat(
+        system="s", user="u", providers=_providers("opencode", "commandcode")
+    )
     assert provider.name == "commandcode"
-    assert len(seen) == 2
+    assert seen == [
+        "https://opencode.invalid/v1/chat/completions",
+        "https://opencode.invalid/v1/chat/completions",
+        "https://opencode.invalid/v1/chat/completions",
+        "https://commandcode.invalid/v1/chat/completions",
+    ]
+    assert sleeps == [2.0, 5.0]
 
 
 @pytest.mark.parametrize(
@@ -261,19 +294,24 @@ def test_transient_statuses_fall_through(status, monkeypatch):
         _Response(200, "not json"),
     ],
 )
-def test_empty_or_malformed_successful_responses_fall_through(bad, monkeypatch):
+def test_empty_or_malformed_successful_responses_retry_three_times_then_fall_through(
+    bad, monkeypatch
+):
     seen: list[str] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
     monkeypatch.setattr(
         llm.httpx,
         "post",
-        _fake_post([bad, _ok()], seen),
+        _fake_post([bad, bad, bad, _ok()], seen),
     )
     data, provider = llm.chat(
         system="s", user="u", providers=_providers("opencode", "commandcode")
     )
     assert provider.name == "commandcode"
     assert data["choices"][0]["message"]["content"] == '{"ok": true}'
-    assert len(seen) == 2
+    assert len(seen) == 4
+    assert sleeps == [2.0, 5.0]
 
 
 def test_failure_reasons_never_expose_keys(monkeypatch):
@@ -355,10 +393,11 @@ def test_writer_falls_through_a_malformed_completion_to_the_next_provider(
 
     _shared_keys(tmp_path, monkeypatch)
     seen: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
 
     def post(url, **kwargs):
         seen.append(url)
-        if len(seen) == 1:
+        if len(seen) <= 3:
             return _ok("I cannot return JSON today.")
         return _ok('{"title": "ok"}')
 
@@ -367,6 +406,8 @@ def test_writer_falls_through_a_malformed_completion_to_the_next_provider(
     assert writer._call("system", "user") == {"title": "ok"}
     assert writer.last_model == "commandcode:deepseek/deepseek-v4.1-flash"
     assert seen == [
+        "https://opencode.ai/inference/go/openai/v1/chat/completions",
+        "https://opencode.ai/inference/go/openai/v1/chat/completions",
         "https://opencode.ai/inference/go/openai/v1/chat/completions",
         "https://api.commandcode.ai/provider/v1/chat/completions",
     ]
@@ -380,10 +421,11 @@ def test_translator_falls_through_a_malformed_completion_to_the_next_provider(
 
     _shared_keys(tmp_path, monkeypatch)
     seen: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
 
     def post(url, **kwargs):
         seen.append(url)
-        if len(seen) == 1:
+        if len(seen) <= 3:
             return _ok("not a JSON object")
         return _ok('{"sections": []}')
 
@@ -399,6 +441,8 @@ def test_translator_falls_through_a_malformed_completion_to_the_next_provider(
     answer = translator.translate(parent=parent, brief=brief, locale="es")
     assert answer["model"] == "commandcode:deepseek/deepseek-v4.1-flash"
     assert seen == [
+        "https://opencode.ai/inference/go/openai/v1/chat/completions",
+        "https://opencode.ai/inference/go/openai/v1/chat/completions",
         "https://opencode.ai/inference/go/openai/v1/chat/completions",
         "https://api.commandcode.ai/provider/v1/chat/completions",
     ]
@@ -421,6 +465,7 @@ def test_an_isolated_direct_constructor_with_a_key_stays_pinned(tmp_path, monkey
 
 def test_timeout_fallthrough_records_skipped_and_answering_provider(monkeypatch):
     seen: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
 
     def post(url, **kwargs):
         seen.append(url)
@@ -432,16 +477,17 @@ def test_timeout_fallthrough_records_skipped_and_answering_provider(monkeypatch)
     data, provider = llm.chat(
         system="s", user="u", providers=_providers("opencode", "commandcode")
     )
-    assert provider.name == "commandcode"
+    assert provider.name == "opencode"
     info = llm.last_call()
     assert info is not None
-    assert info.provider == "commandcode"
-    assert info.model == "commandcode-model"
+    assert info.provider == "opencode"
+    assert info.model == "opencode-model"
     assert info.elapsed_ms >= 0
     assert len(info.skipped) == 1
     skipped = info.skipped[0]
     assert skipped["name"] == "opencode"
     assert skipped["kind"] == "timeout"
+    assert skipped["attempt"] == 1
     assert skipped["elapsed_ms"] >= 0
     assert len(skipped["detail"]) <= 200
     assert "status" not in skipped
@@ -464,7 +510,10 @@ def test_exhausted_429_is_recorded_with_status_and_redacted_detail(monkeypatch):
     assert providers[0].api_key not in skipped[0]["detail"]
 
 
-def test_unusable_completion_is_recorded(monkeypatch):
+def test_unusable_completion_is_recorded_with_attempts(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+
     def reject(content):
         if content != '{"ok": true}':
             raise ValueError("not the JSON asked for")
@@ -472,7 +521,7 @@ def test_unusable_completion_is_recorded(monkeypatch):
     monkeypatch.setattr(
         llm.httpx,
         "post",
-        _fake_post([_ok("not json"), _ok('{"ok": true}')], []),
+        _fake_post([_ok("not json")] * 3 + [_ok('{"ok": true}')], []),
     )
     _, provider = llm.chat(
         system="s",
@@ -482,9 +531,11 @@ def test_unusable_completion_is_recorded(monkeypatch):
     )
     assert provider.name == "commandcode"
     skipped = llm.last_call().skipped
-    assert skipped[0]["name"] == "opencode"
-    assert skipped[0]["kind"] == "unusable"
-    assert "not the JSON asked for" in skipped[0]["detail"]
+    assert [row["name"] for row in skipped] == ["opencode", "opencode", "opencode"]
+    assert [row["kind"] for row in skipped] == ["unusable", "unusable", "unusable"]
+    assert [row["attempt"] for row in skipped] == [1, 2, 3]
+    assert all("not the JSON asked for" in row["detail"] for row in skipped)
+    assert sleeps == [2.0, 5.0]
 
 
 def test_no_skipped_entries_when_the_first_provider_answers(monkeypatch):
@@ -509,15 +560,16 @@ def test_writer_emits_llm_call_event_with_skipped_reasons_and_no_secrets(
 
     providers = _providers("opencode", "commandcode", "openrouter")
     seen: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
 
     def post(url, **kwargs):
         seen.append(url)
-        if len(seen) == 1:
+        if len(seen) <= 3:
             raise httpx.ConnectTimeout(
                 f"timed out with {providers[0].api_key}",
                 request=httpx.Request("POST", url),
             )
-        if len(seen) == 2:
+        if len(seen) == 4:
             return _Response(429, f"rate limited with {providers[1].api_key}")
         return _ok(
             json.dumps(
@@ -567,10 +619,18 @@ def test_writer_emits_llm_call_event_with_skipped_reasons_and_no_secrets(
     assert isinstance(payload["elapsed_ms"], int) and payload["elapsed_ms"] >= 0
     assert [item["name"] for item in payload["skipped"]] == [
         "opencode",
+        "opencode",
+        "opencode",
         "commandcode",
     ]
-    assert [item["kind"] for item in payload["skipped"]] == ["timeout", "exhausted"]
-    assert payload["skipped"][1]["status"] == 429
+    assert [item["kind"] for item in payload["skipped"]] == [
+        "timeout",
+        "timeout",
+        "timeout",
+        "exhausted",
+    ]
+    assert [item["attempt"] for item in payload["skipped"]] == [1, 2, 3, 1]
+    assert payload["skipped"][3]["status"] == 429
     assert all(len(item["detail"]) <= 200 for item in payload["skipped"])
     encoded = json.dumps(payload)
     for secret in (providers[0].api_key, providers[1].api_key, providers[2].api_key):
@@ -650,6 +710,7 @@ def test_translation_emits_llm_call_event_with_translation_stage(
     from .conftest import make_brief, new_post
 
     providers = _providers("opencode", "commandcode")
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
     monkeypatch.setattr(
         llm.httpx,
         "post",
@@ -721,6 +782,259 @@ def test_translation_emits_llm_call_event_with_translation_stage(
     payload = events[0]["data"]
     assert payload["stage"] == "translation"
     assert payload["locale"] == "es"
-    assert payload["provider"] == "commandcode"
-    assert payload["skipped"][0]["name"] == "opencode"
+    assert payload["provider"] == "opencode"
+    assert [row["name"] for row in payload["skipped"]] == ["opencode"]
     assert payload["skipped"][0]["kind"] == "empty"
+    assert payload["skipped"][0]["attempt"] == 1
+
+
+# -- same-provider retries, exhausted accounts, and retryability -------------
+
+
+def test_unusable_answer_retries_same_provider_then_succeeds(monkeypatch):
+    sleeps: list[float] = []
+
+    def reject(content):
+        if content != '{"ok": true}':
+            raise ValueError("not the JSON asked for")
+
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_ok("not json"), _ok('{"ok": true}')], []),
+    )
+    data, provider = llm.chat(
+        system="s",
+        user="u",
+        providers=_providers("opencode", "commandcode"),
+        validator=reject,
+    )
+    assert provider.name == "opencode"
+    assert data["choices"][0]["message"]["content"] == '{"ok": true}'
+    skipped = llm.last_call().skipped
+    assert len(skipped) == 1
+    assert skipped[0]["name"] == "opencode"
+    assert skipped[0]["kind"] == "unusable"
+    assert skipped[0]["attempt"] == 1
+    assert sleeps == [2.0]
+
+
+def test_unreadable_json_body_retries_same_provider_then_succeeds(monkeypatch):
+    sleeps: list[float] = []
+    seen: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_Response(200, "not json"), _ok()], seen),
+    )
+    data, provider = llm.chat(
+        system="s", user="u", providers=_providers("opencode", "commandcode")
+    )
+    assert provider.name == "opencode"
+    assert len(seen) == 2
+    assert seen[0] == seen[1]
+    skipped = llm.last_call().skipped
+    assert [(row["kind"], row["attempt"]) for row in skipped] == [("unreadable", 1)]
+    assert sleeps == [2.0]
+
+
+def test_sleep_callback_is_injectable(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_ok(""), _ok()], []),
+    )
+    _, provider = llm.chat(
+        system="s",
+        user="u",
+        providers=_providers("opencode"),
+        sleep=sleeps.append,
+    )
+    assert provider.name == "opencode"
+    assert sleeps == [2.0]
+
+
+def test_exhausted_providers_are_skipped_immediately_without_retry(monkeypatch):
+    sleeps: list[float] = []
+    seen: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [
+                _Response(429, "rate limited"),
+                _Response(402, "Out of credits"),
+                _ok(),
+            ],
+            seen,
+        ),
+    )
+    _, provider = llm.chat(
+        system="s",
+        user="u",
+        providers=_providers("opencode", "commandcode", "openrouter"),
+    )
+    assert provider.name == "openrouter"
+    assert seen == [
+        "https://opencode.invalid/v1/chat/completions",
+        "https://commandcode.invalid/v1/chat/completions",
+        "https://openrouter.invalid/v1/chat/completions",
+    ]
+    assert sleeps == []
+    skipped = llm.last_call().skipped
+    assert [(row["name"], row["kind"], row["attempt"]) for row in skipped] == [
+        ("opencode", "exhausted", 1),
+        ("commandcode", "exhausted", 1),
+    ]
+
+
+def test_bad_request_raises_immediately_without_retry_or_sleep(monkeypatch):
+    sleeps: list[float] = []
+    seen: list[str] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_Response(400, "unsupported parameter")], seen),
+    )
+    with pytest.raises(llm.LLMUnavailable) as excinfo:
+        llm.chat(
+            system="s",
+            user="u",
+            providers=_providers("opencode", "commandcode"),
+        )
+    assert "400" in str(excinfo.value)
+    assert excinfo.value.retryable is False
+    assert len(seen) == 1
+    assert sleeps == []
+
+
+def test_retryable_is_true_for_mixed_exhausted_and_invalid_providers(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [
+                _Response(200, {"choices": []}),
+                _Response(200, {"choices": []}),
+                _Response(200, {"choices": []}),
+                _Response(402, "Out of credits"),
+            ],
+            [],
+        ),
+    )
+    with pytest.raises(llm.LLMUnavailable) as excinfo:
+        llm.chat(
+            system="s",
+            user="u",
+            providers=_providers("opencode", "commandcode"),
+        )
+    assert excinfo.value.retryable is True
+    assert sleeps == [2.0, 5.0]
+    skipped = excinfo.value.skipped
+    assert [(row["name"], row["kind"], row["attempt"]) for row in skipped] == [
+        ("opencode", "empty", 1),
+        ("opencode", "empty", 2),
+        ("opencode", "empty", 3),
+        ("commandcode", "exhausted", 1),
+    ]
+
+
+def test_retryable_is_false_when_only_exhausted_providers_failed(monkeypatch):
+    seen: list[str] = []
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [_Response(402, "Out of credits"), _Response(429, "rate limited")],
+            seen,
+        ),
+    )
+    with pytest.raises(llm.LLMUnavailable) as excinfo:
+        llm.chat(
+            system="s",
+            user="u",
+            providers=_providers("opencode", "commandcode"),
+        )
+    assert excinfo.value.retryable is False
+    assert len(seen) == 2
+
+
+def test_translator_retries_malformed_json_from_chat_then_succeeds(
+    tmp_path, monkeypatch
+):
+    from editorial.models import Artifact, Brief
+    from editorial.providers import translate as translate_module
+
+    content = '{"title": "Precios", "sections": []}'
+    responses = [
+        _ok("not a JSON object"),
+        _ok(content),
+    ]
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    monkeypatch.setattr(llm.httpx, "post", _fake_post(responses, []))
+    translator = translate_module.LLMTranslator(providers=_providers("opencode"))
+    parent = Artifact(
+        locale="en",
+        title="A guide",
+        body_markdown="## A heading\n\nA paragraph.",
+        document={
+            "sections": [
+                {"heading": "A heading", "paragraphs": [{"text": "A paragraph."}]}
+            ]
+        },
+    )
+    brief = Brief.model_validate(
+        {"tenant": "demo", "mode": "brief", "topic": {"question": "Q"}}
+    )
+    answer = translator.translate(parent=parent, brief=brief, locale="es")
+    assert answer["title"] == "Precios"
+    assert answer["model"] == "opencode:opencode-model"
+    assert sleeps == [2.0]
+
+
+def test_translator_retries_post_chat_parse_failure_then_succeeds(
+    tmp_path, monkeypatch
+):
+    from editorial.models import Artifact, Brief
+    from editorial.providers import translate as translate_module
+
+    good = '{"title": "Precios", "sections": []}'
+    replies = [
+        {"choices": [{"message": {"content": "not JSON at all"}}]},
+        {"choices": [{"message": {"content": good}}]},
+    ]
+    calls: list[str] = []
+    sleeps: list[float] = []
+
+    def fake_chat(**kwargs):
+        calls.append(kwargs["validator"] and "validator" or "no-validator")
+        return replies.pop(0), _providers("opencode")[0]
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    monkeypatch.setattr(translate_module, "_sleep", sleeps.append)
+    translator = translate_module.LLMTranslator(providers=_providers("opencode"))
+    parent = Artifact(
+        locale="en",
+        title="A guide",
+        body_markdown="## A heading\n\nA paragraph.",
+        document={
+            "sections": [
+                {"heading": "A heading", "paragraphs": [{"text": "A paragraph."}]}
+            ]
+        },
+    )
+    brief = Brief.model_validate(
+        {"tenant": "demo", "mode": "brief", "topic": {"question": "Q"}}
+    )
+    answer = translator.translate(parent=parent, brief=brief, locale="es")
+    assert answer["title"] == "Precios"
+    assert len(calls) == 2
+    assert sleeps == [2.0]

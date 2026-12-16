@@ -16,7 +16,8 @@ make about itself.
 from __future__ import annotations
 
 import json
-from typing import Any, Protocol
+import time
+from typing import Any, Callable, Protocol
 
 from ..guides import guide_sections
 from ..models import Artifact, Brief
@@ -29,6 +30,25 @@ TRANSLATOR_MAX_TOKENS = 24000
 # Per-provider timeout for a full translation; a slow reasoning model may run
 # for many minutes, so give it 30 minutes to answer.
 DEFAULT_TIMEOUT_SECONDS = 1800.0
+# Same retry budget as the writer: a malformed translation is one bad answer,
+# not a verdict on the parent.
+TRANSLATION_ATTEMPTS = 3
+# Injectable backoff for tests; unset falls back to llm's sleeper, then sleep.
+_sleep: Callable[[float], None] | None = None
+sleep: Callable[[float], None] | None = None
+
+
+def _pause(seconds: float) -> None:
+    if _sleep is not None:
+        _sleep(seconds)
+    elif sleep is not None:
+        sleep(seconds)
+    elif llm._sleep is not None:
+        llm._sleep(seconds)
+    elif llm.sleep is not None:
+        llm.sleep(seconds)
+    else:
+        time.sleep(seconds)
 
 
 class TranslationError(RuntimeError):
@@ -118,30 +138,51 @@ class LLMTranslator:
             + "\n\n"
             + _json(payload)
         )
-        from .writer import _json_object
+        from .writer import WriterError, _json_object
 
-        try:
-            data, provider = llm.chat(
-                system=system,
-                user=user,
-                payload={
-                    "temperature": 0.2,
-                    "max_tokens": TRANSLATOR_MAX_TOKENS,
-                    "response_format": {"type": "json_object"},
-                },
-                timeout=self.timeout,
-                providers=self.providers,
-                validator=_json_object,
-            )
-        except llm.LLMUnavailable as exc:
-            # Every provider's reason travels, with keys already redacted.
-            raise TranslationError(str(exc)) from exc
-        self.last_model = f"{provider.name}:{provider.model}"
-        self.last_call = llm.last_call()
-        content = data["choices"][0]["message"]["content"]
-        answer = _json_object(str(content))
-        answer["model"] = self.last_model
-        return answer
+        last: Exception | None = None
+        for attempt in range(TRANSLATION_ATTEMPTS):
+            try:
+                data, provider = llm.chat(
+                    system=system,
+                    user=user,
+                    payload={
+                        "temperature": 0.2,
+                        "max_tokens": TRANSLATOR_MAX_TOKENS,
+                        "response_format": {"type": "json_object"},
+                    },
+                    timeout=self.timeout,
+                    providers=self.providers,
+                    validator=_json_object,
+                )
+                self.last_model = f"{provider.name}:{provider.model}"
+                self.last_call = llm.last_call()
+                content = data["choices"][0]["message"]["content"]
+                answer = _json_object(str(content))
+                answer["model"] = self.last_model
+                return answer
+            except llm.LLMUnavailable as exc:
+                # A malformed completion from every account is one bad round
+                # and may be retried; an exhausted chain or rejected request
+                # (400) cannot change by re-asking, so it is raised at once.
+                if exc.retryable and attempt < TRANSLATION_ATTEMPTS - 1:
+                    last = TranslationError(str(exc))
+                    _pause(2 * (attempt + 1))
+                    continue
+                raise TranslationError(str(exc)) from exc
+            except (TranslationError, WriterError, ValueError, KeyError, IndexError, TypeError) as exc:
+                last = exc
+                if attempt < TRANSLATION_ATTEMPTS - 1:
+                    _pause(2 * (attempt + 1))
+        if isinstance(last, TranslationError):
+            raise last
+        if isinstance(last, WriterError):
+            raise TranslationError(str(last)) from last
+        if isinstance(last, (KeyError, IndexError, TypeError)):
+            raise TranslationError("translator response has no message content") from last
+        if isinstance(last, ValueError):
+            raise TranslationError("translator returned a non-JSON response") from last
+        raise TranslationError(f"translator request failed after retries: {last}") from last
 
 
 class FakeTranslator:
