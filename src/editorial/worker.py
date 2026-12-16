@@ -8,6 +8,7 @@ import contextlib
 from .config import Settings
 from .models import PostState
 from .orchestrator import Orchestrator
+from .providers import llm
 from .store import Store
 
 
@@ -22,7 +23,18 @@ class Worker:
     def run_once(self) -> bool:
         """Claim and run one job. Returns True when a job was processed."""
         self.store.recover_leases()
-        job = self.store.claim_job(self.settings.worker_lease_seconds)
+        job = self.store.claim_job(
+            self.settings.worker_lease_seconds,
+            min_lease_per_locale_seconds=llm.call_wall_seconds(
+                float(
+                    getattr(
+                        self.settings,
+                        "llm_timeout_seconds",
+                        llm.DEFAULT_TIMEOUT_SECONDS,
+                    )
+                )
+            ),
+        )
         if job is None:
             return False
         post_id = str(job["post_id"])

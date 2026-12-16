@@ -78,6 +78,41 @@ def test_a_dead_workers_job_is_reclaimed_after_its_lease_expires(store):
     assert store.claim_job(lease_seconds=300) is not None
 
 
+def test_a_short_policy_lease_still_outlives_a_full_provider_chain_call(store):
+    _post(store, deadline_seconds=60)
+    store.claim_job(
+        lease_seconds=300, min_lease_per_locale_seconds=5400
+    )
+
+    remaining = _lease_seconds(store, "job_lease")
+    assert remaining > 5400
+    assert remaining <= 5400 + LEASE_MARGIN_SECONDS + 5
+
+
+def test_the_lease_floor_is_per_locale(store):
+    brief = Brief.model_validate(
+        {
+            "tenant": "demo",
+            "mode": "brief",
+            "topic": {"question": "What changed?"},
+            "locales": ["es", "en"],
+            "policy": {"deadline_seconds": 60},
+            "idempotency_key": "lease-floor-two",
+        }
+    )
+    post = Post(id="post_floor", tenant="demo", state=PostState.QUEUED, brief=brief)
+    store.create_post(post, idempotency_key=brief.idempotency_key)
+    store.enqueue("job_floor", post.id)
+    store.claim_job(
+        lease_seconds=300, min_lease_per_locale_seconds=5400
+    )
+
+    row = store.job_for_post("post_floor")
+    remaining = (datetime.fromisoformat(row["lease_until"]) - utcnow()).total_seconds()
+    assert remaining > 10800
+    assert remaining <= 10800 + LEASE_MARGIN_SECONDS + 5
+
+
 def test_the_deadline_is_per_locale_not_flat(store):
     """Two editions are twice the drafting, verifying and reviewing."""
     brief = Brief.model_validate(

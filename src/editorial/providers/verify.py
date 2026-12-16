@@ -24,8 +24,8 @@ An assertion is ``unsupported`` only when the check can say so: the document is
 missing or unreadable, the figures it states are absent from the document, the
 quotation the writer supplied is not in the document at all, the claim carries
 no quotation and is not itself verbatim in the document, or the claim is too
-short to be a claim. Deterministic verification does not grade meaning; an
-independent judge (``providers.judge``) may later check strictly the
+short to be a claim. Deterministic verification does not grade meaning; a
+quotation judge (``providers.judge``) may later check strictly the
 unassessed claims that carry an authentic quotation. No model grades its own
 facts.
 

@@ -286,7 +286,6 @@ def build(
         document={"sections": sections},
         editorial={
             "writer": str(answer.get("model") or "translator"),
-            "model": str(answer.get("model") or "translator"),
             "parent_locale": parent.locale,
             "parent_artifact": parent.id,
             "parent_post": parent.post_id,

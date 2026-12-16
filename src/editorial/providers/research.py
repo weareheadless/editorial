@@ -41,6 +41,12 @@ class ResearchError(RuntimeError):
 
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+# Slow reasoning models get 30 minutes per provider for research/discovery.
+DEFAULT_RESEARCH_TIMEOUT_SECONDS = 1800.0
+
+# A URL list is short, but a reasoning model spends output tokens before it
+# answers; without a cap a metered provider reserves its whole context window.
+DISCOVERY_MAX_TOKENS = 8000
 
 
 def _post_json(url: str, payload: dict[str, Any], *, headers: dict[str, str], timeout: float) -> dict[str, Any]:
@@ -95,7 +101,7 @@ class DeepSeekDiscovery:
         base_url: str = DEEPSEEK_BASE_URL,
         model: str = "deepseek-flash",
         timeout: float = 60.0,
-        research_timeout: float = 300.0,
+        research_timeout: float = DEFAULT_RESEARCH_TIMEOUT_SECONDS,
         per_query: int = 8,
     ):
         self.api_key = api_key
@@ -563,6 +569,9 @@ def build_discovery(settings: Any) -> DeepSeekDiscovery | None:
         api_key=api_key,
         base_url=str(getattr(settings, "deepseek_base_url", DEEPSEEK_BASE_URL)),
         model=str(getattr(settings, "deepseek_model", "deepseek-flash")),
+        research_timeout=float(
+            getattr(settings, "llm_timeout_seconds", DEFAULT_RESEARCH_TIMEOUT_SECONDS)
+        ),
     )
 
 
@@ -597,7 +606,10 @@ class ChatDiscovery(DeepSeekDiscovery):
                         "markdown, no numbering."
                     ),
                     user=self._research_prompt(brief) + f"\n\nSearch for: {query}",
-                    payload={"temperature": 0.2},
+                    payload={
+                        "temperature": 0.2,
+                        "max_tokens": DISCOVERY_MAX_TOKENS,
+                    },
                     timeout=self.research_timeout,
                 )
                 answer = str(
@@ -635,4 +647,11 @@ def build_discovery_chain(settings: Any) -> DeepSeekDiscovery | None:
         return direct
     if not llm.chain():
         return None
-    return ChatDiscovery(api_key="chain", base_url="", model="")
+    return ChatDiscovery(
+        api_key="chain",
+        base_url="",
+        model="",
+        research_timeout=float(
+            getattr(settings, "llm_timeout_seconds", DEFAULT_RESEARCH_TIMEOUT_SECONDS)
+        ),
+    )

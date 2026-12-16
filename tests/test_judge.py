@@ -1,10 +1,10 @@
-"""The independent judge: quotation plus a second model for paraphrases.
+"""The quotation judge: quote plus a model check for paraphrases.
 
 The deterministic verifier proves that a quotation is verbatim in its source.
 When the article paraphrases or translates that quotation, the judge checks
 that the quotation alone states the claim. It never sees the document or the
-brief, it is never the provider that wrote or translated the piece, and a
-missing, malformed or unavailable answer leaves the claim unassessed.
+brief, it uses the normal ordered provider chain, and a missing, malformed or
+unavailable answer leaves the claim unassessed.
 """
 
 from __future__ import annotations
@@ -162,7 +162,7 @@ def test_entailed_becomes_supported_with_the_provider_named(monkeypatch):
 
     assert claim.support == "supported"
     assert claim.verdict == "supported"
-    assert claim.note == "independent check: the quotation states this (commandcode)"
+    assert claim.note == "quotation check: the quotation states this (commandcode)"
     assert (summary.judged, summary.entailed, summary.not_entailed, summary.insufficient) == (
         1,
         1,
@@ -246,26 +246,26 @@ def test_provider_unavailable_stays_unassessed_and_fails_closed(monkeypatch):
 
     assert claim.support == "unassessed"
     assert claim.verdict == "unassessed"
-    assert claim.note.startswith("independent judge unavailable:")
+    assert claim.note.startswith("quotation judge unavailable:")
     assert "402" in claim.note
     assert "commandcode-secret-key" not in claim.note
     assert summary.insufficient == 1
     assert summary.provider == ""
 
 
-def test_no_independent_provider_left_stays_unassessed(monkeypatch):
+def test_empty_provider_chain_stays_unassessed(monkeypatch):
     artifact = _artifact(model="commandcode:judge-model")
     verify(artifact)
     claim = artifact.claims[0]
 
     def fail_post(*args, **kwargs):
-        raise AssertionError("no network call when only the author is left")
+        raise AssertionError("no network call without a provider")
 
     monkeypatch.setattr(llm.httpx, "post", fail_post)
-    summary = judge.judge_artifact(artifact, providers=_providers("commandcode"))
+    summary = judge.judge_artifact(artifact, providers=[])
 
     assert claim.support == "unassessed"
-    assert "no independent provider" in claim.note
+    assert "no provider is available" in claim.note
     assert summary.insufficient == 1
     assert summary.judged == 1
 
@@ -286,7 +286,7 @@ def test_malformed_answer_is_unassessed_and_fails_closed(monkeypatch):
     summary = judge.judge_artifact(artifact, providers=_providers("commandcode"))
 
     assert claim.support == "unassessed"
-    assert "independent judge unavailable" in claim.note
+    assert "quotation judge unavailable" in claim.note
     assert summary.entailed == 0
     assert summary.insufficient == 1
 
@@ -342,16 +342,18 @@ def test_prompt_injection_in_the_quote_does_not_change_handling(monkeypatch):
     assert summary.insufficient == 1
 
 
-# -- isolation: provider exclusion and what the judge sees --------------------
+# -- isolation: chain order and what the judge sees ---------------------------
 
 
-def test_writer_provider_is_excluded_from_the_judge_chain(monkeypatch):
+def test_writer_provider_stays_in_the_judge_chain_in_order(monkeypatch):
     artifact = _artifact(model="opencode:deepseek-v4.1-flash")
     verify(artifact)
     seen: list[str] = []
 
     def post(url, **kwargs):
         seen.append(url)
+        if len(seen) == 1:
+            return _Response(402, "Out of credits")
         return _ok(
             {"verdicts": [{"id": "c1", "verdict": "entailed", "reason": "Yes."}]}
         )
@@ -361,7 +363,30 @@ def test_writer_provider_is_excluded_from_the_judge_chain(monkeypatch):
         artifact, providers=_providers("opencode", "commandcode", "openrouter")
     )
 
-    assert seen == ["https://commandcode.invalid/v1/chat/completions"]
+    assert seen == [
+        "https://opencode.invalid/v1/chat/completions",
+        "https://commandcode.invalid/v1/chat/completions",
+    ]
+
+
+def test_judge_uses_llm_chain_when_no_providers_are_passed(monkeypatch):
+    artifact = _artifact(model="opencode:deepseek-v4.1-flash")
+    verify(artifact)
+    chain = _providers("opencode", "commandcode", "openrouter")
+    monkeypatch.setattr(llm, "chain", lambda **kwargs: chain)
+    seen: list[str] = []
+
+    def post(url, **kwargs):
+        seen.append(url)
+        return _ok(
+            {"verdicts": [{"id": "c1", "verdict": "entailed", "reason": "Yes."}]}
+        )
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    summary = judge.judge_artifact(artifact)
+
+    assert seen == ["https://opencode.invalid/v1/chat/completions"]
+    assert summary.provider == "opencode"
 
 
 def test_judge_request_carries_only_id_claim_and_quote(monkeypatch):
@@ -393,8 +418,8 @@ def test_judge_request_carries_only_id_claim_and_quote(monkeypatch):
     assert "What changed in Tulum" not in everything
 
 
-def test_translator_provider_is_excluded_for_a_translation(store, orchestrator, monkeypatch):
-    """The provider that translated the Spanish must not judge its claims."""
+def test_translator_provider_stays_in_the_judge_chain(store, orchestrator, monkeypatch):
+    """The provider that translated the Spanish is still first in the judge chain."""
     parent_post = new_post(store, make_brief(tenant="demo", locales=["en"]))
     parent_source = _source()
     parent_source.sha256 = "sha256:" + "a" * 64
@@ -501,10 +526,10 @@ def test_translator_provider_is_excluded_for_a_translation(store, orchestrator, 
     result = orchestrator.run(created.id)
 
     assert result.state == PostState.READY, result.error
-    assert seen == ["https://commandcode.invalid/v1/chat/completions"]
+    assert seen == ["https://opencode.invalid/v1/chat/completions"]
     spanish = result.artifacts["es"]
     assert spanish.claims[0].support == "supported"
-    assert "commandcode" in spanish.claims[0].note
+    assert "opencode" in spanish.claims[0].note
     assert spanish.claims[0].quote == QUOTE
 
 
@@ -685,7 +710,7 @@ def test_not_entailed_triggers_the_correction_round(store, orchestrator, monkeyp
     issued = "\n".join(writer.calls[0]["issues"])
     assert "The quote gives prices, not rental yields." in issued
     assert "verbatim" in issued and "24 characters" in issued
-    assert calls == ["https://commandcode.invalid/v1/chat/completions"]
+    assert calls == ["https://opencode.invalid/v1/chat/completions"]
     assert artifact.claims[0].support == "supported"
 
 
@@ -749,7 +774,7 @@ def test_judge_events_record_calls_and_redact_secrets(store, orchestrator, monke
         seen.append(url)
         if len(seen) == 1:
             return _Response(
-                402, f"Out of credits with {providers[1].api_key}"
+                402, f"Out of credits with {providers[0].api_key}"
             )
         return _ok(
             {"verdicts": [{"id": "c1", "verdict": "entailed", "reason": "Yes."}]}
@@ -769,8 +794,8 @@ def test_judge_events_record_calls_and_redact_secrets(store, orchestrator, monke
     assert len(judge_calls) == 1
     data = judge_calls[0]["data"]
     assert data["locale"] == "en"
-    assert data["provider"] == "openrouter"
-    assert [row["name"] for row in data["skipped"]] == ["commandcode"]
+    assert data["provider"] == "commandcode"
+    assert [row["name"] for row in data["skipped"]] == ["opencode"]
 
     summaries = [event["data"] for event in events if event["type"] == "verification.judge"]
     assert len(summaries) == 1
@@ -781,7 +806,7 @@ def test_judge_events_record_calls_and_redact_secrets(store, orchestrator, monke
     assert summary["entailed"] == 1
     assert summary["not_entailed"] == 0
     assert summary["insufficient"] == 0
-    assert summary["provider"] == "openrouter"
+    assert summary["provider"] == "commandcode"
 
     encoded = json.dumps(events, default=str)
     for provider in providers:

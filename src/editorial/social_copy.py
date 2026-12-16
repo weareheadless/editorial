@@ -285,7 +285,7 @@ class OpenAIWriter:
     name = "openai-compatible"
 
     def __init__(
-        self, *, base_url: str, api_key: str, model: str, timeout: float = 120.0
+        self, *, base_url: str, api_key: str, model: str, timeout: float = 1800.0
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -416,5 +416,6 @@ def build_social_copy(settings) -> OpenAIWriter | FakeWriter:
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key,
             model=settings.llm_model,
+            timeout=float(getattr(settings, "llm_timeout_seconds", 1800.0)),
         )
     return FakeWriter()

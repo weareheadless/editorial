@@ -23,6 +23,13 @@ from ..models import Artifact, Brief
 from ..prompts import Prompts
 from . import llm
 
+# A full translated guide is as long as the parent article; without a cap a
+# metered provider reserves its entire context window and 402.
+TRANSLATOR_MAX_TOKENS = 24000
+# Per-provider timeout for a full translation; a slow reasoning model may run
+# for many minutes, so give it 30 minutes to answer.
+DEFAULT_TIMEOUT_SECONDS = 1800.0
+
 
 class TranslationError(RuntimeError):
     """The parent cannot be translated, or the answer is not a translation."""
@@ -47,7 +54,7 @@ class LLMTranslator:
         base_url: str = "",
         api_key: str = "",
         model: str = "",
-        timeout: float = 120.0,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
         providers: list[llm.Provider] | None = None,
         prompts: Prompts | None = None,
     ) -> None:
@@ -117,7 +124,11 @@ class LLMTranslator:
             data, provider = llm.chat(
                 system=system,
                 user=user,
-                payload={"temperature": 0.2, "response_format": {"type": "json_object"}},
+                payload={
+                    "temperature": 0.2,
+                    "max_tokens": TRANSLATOR_MAX_TOKENS,
+                    "response_format": {"type": "json_object"},
+                },
                 timeout=self.timeout,
                 providers=self.providers,
                 validator=_json_object,
@@ -182,6 +193,7 @@ def build_translator(settings: Any) -> Translator:
         base_url=base_url,
         api_key="",
         model=model,
+        timeout=float(getattr(settings, "llm_timeout_seconds", DEFAULT_TIMEOUT_SECONDS)),
         providers=llm.resolve_providers(
             base_url=base_url,
             api_key=api_key,

@@ -31,6 +31,14 @@ REFUSAL_REASONS = frozenset(
 )
 
 
+# One full article or correction, JSON and reasoning tokens included; an uncapped
+# request makes a metered provider reserve its entire context window and 402.
+WRITER_MAX_TOKENS = 24000
+# Per-provider timeout for a full article; a slow reasoning model may run for
+# many minutes, so give it 30 minutes to answer.
+DEFAULT_TIMEOUT_SECONDS = 1800.0
+
+
 class WriterError(RuntimeError):
     pass
 
@@ -1111,7 +1119,7 @@ class OpenAIWriter:
         base_url: str = "",
         api_key: str = "",
         model: str = "",
-        timeout: float = 120.0,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
         providers: list[llm.Provider] | None = None,
         prompts: Prompts | None = None,
     ):
@@ -1152,6 +1160,17 @@ class OpenAIWriter:
         return self._providers
 
     def _call(self, system: str, user: str) -> dict[str, Any]:
+        """One completion, retrying malformed answers but never chain timeouts.
+
+        Wall time for one call is bounded by the provider chain: each account is
+        tried once with ``self.timeout`` seconds (1800 s by default), and when
+        the whole chain times out `llm.chat` raises a non-retryable
+        `LLMUnavailable`, so this loop stops instead of multiplying the wall
+        time by its three attempts. With the default three-account chain one
+        timed-out call is at most 3 x 1800 = 5400 s; per locale the draft plus
+        ``fact_check_rounds`` corrections bound the work, and the orchestrator's
+        per-locale deadline is floored above this call ceiling.
+        """
         if not self.providers:
             raise WriterError(
                 "no writer is configured: set EDITORIAL_LLM_API_KEY, or put provider "
@@ -1159,6 +1178,7 @@ class OpenAIWriter:
             )
         payload = {
             "temperature": 0.4,
+            "max_tokens": WRITER_MAX_TOKENS,
             "response_format": {"type": "json_object"},
         }
         last: Exception | None = None
@@ -1669,6 +1689,7 @@ def build_writer(settings: Any) -> Writer:
             base_url=base_url,
             api_key="",
             model=model,
+            timeout=float(getattr(settings, "llm_timeout_seconds", DEFAULT_TIMEOUT_SECONDS)),
             providers=llm.resolve_providers(
                 base_url=base_url,
                 api_key=api_key,
