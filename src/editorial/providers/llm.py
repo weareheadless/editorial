@@ -196,6 +196,7 @@ def _skipped(
     secrets: Iterable[str],
     status: int | None = None,
     attempt: int | None = None,
+    completion_tokens: int | None = None,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "name": provider.name,
@@ -207,6 +208,8 @@ def _skipped(
         entry["status"] = status
     if attempt is not None:
         entry["attempt"] = attempt
+    if completion_tokens is not None:
+        entry["completion_tokens"] = completion_tokens
     return entry
 
 
@@ -295,6 +298,35 @@ def resolve_providers(
     ]
 
 
+# A reasoning model's reasoning tokens count toward max_tokens. An answer cut off
+# by the cap has finish_reason "length" and no content; the retry doubles the cap
+# up to this ceiling instead of repeating the same doomed request.
+MAX_TOKENS_CEILING = 65536
+
+
+def _finish_reason(data: object) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    first = choices[0]
+    if not isinstance(first, dict):
+        return None
+    reason = first.get("finish_reason")
+    return reason if isinstance(reason, str) else None
+
+
+def _completion_tokens(data: object) -> int | None:
+    if not isinstance(data, dict):
+        return None
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    tokens = usage.get("completion_tokens")
+    return tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else None
+
+
 def _message_content(data: object) -> str | None:
     """The assistant text of a successful response, or None if it is unusable."""
     if not isinstance(data, dict):
@@ -372,9 +404,13 @@ def chat(
     skipped: list[dict[str, Any]] = []
     invalid_responses = 0
     for provider in candidates:
+        has_max_tokens = "max_tokens" in (payload or {})
+        max_tokens = payload.get("max_tokens") if payload else None
         for attempt in range(1, UNUSABLE_RETRIES_PER_PROVIDER + 1):
             started = time.perf_counter()
             body = dict(payload or {})
+            if has_max_tokens and max_tokens is not None:
+                body["max_tokens"] = max_tokens
             body["model"] = provider.model
             body["messages"] = messages
             headers = {
@@ -440,15 +476,26 @@ def chat(
                 content = _message_content(data)
                 if content is None:
                     invalid_responses += 1
-                    detail = "empty or malformed response"
+                    tokens = _completion_tokens(data)
+                    if _finish_reason(data) == "length":
+                        kind = "truncated"
+                        detail = "truncated response: finish_reason=length with no content"
+                        if tokens is not None:
+                            detail += f" (completion_tokens={tokens})"
+                        if has_max_tokens and isinstance(max_tokens, int) and not isinstance(max_tokens, bool):
+                            max_tokens = min(max_tokens * 2, MAX_TOKENS_CEILING)
+                    else:
+                        kind = "empty"
+                        detail = "empty or malformed response"
                     skipped.append(
                         _skipped(
                             provider,
-                            kind="empty",
+                            kind=kind,
                             elapsed_ms=_elapsed_ms(started),
                             detail=detail,
                             secrets=secrets,
                             attempt=attempt,
+                            completion_tokens=tokens if kind == "truncated" else None,
                         )
                     )
                     reasons.append(f"{provider.name}: {detail}")

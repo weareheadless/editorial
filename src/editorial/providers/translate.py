@@ -24,8 +24,9 @@ from ..models import Artifact, Brief
 from ..prompts import Prompts
 from . import llm
 
-# A full translated guide is as long as the parent article; without a cap a
-# metered provider reserves its entire context window and 402.
+# A full translated guide is as long as the parent article, and reasoning tokens
+# count toward max_tokens; without a cap a metered provider reserves its entire
+# context window and 402.
 TRANSLATOR_MAX_TOKENS = 24000
 # Per-provider timeout for a full translation; a slow reasoning model may run
 # for many minutes, so give it 30 minutes to answer.
