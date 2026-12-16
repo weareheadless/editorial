@@ -246,7 +246,9 @@ class Policy(BaseModel):
     # option is gone rather than left looking like it works.
     on_unverified: Literal["hold"] = "hold"
     max_cost_usd: float = 0.75
-    deadline_seconds: int = 900
+    # Per-locale wall clock. It must exceed one model call across the provider
+    # chain (3 x 1800 s by default), and slow generation should be allowed to run.
+    deadline_seconds: int = 7200
 
     def total_deadline_seconds(self, locales: int) -> int:
         """How long this post may run, in one place for every caller.

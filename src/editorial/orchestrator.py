@@ -15,6 +15,7 @@ finished is retried; that is not duplication, it is the unit of work.
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from contextlib import contextmanager
@@ -194,17 +195,27 @@ class Orchestrator:
         context: str,
         round: int,
     ) -> list[str]:
-        """Deterministic verification, then the independent judge on the gaps.
+        """Deterministic verification, then the quotation check on the gaps.
 
-        The judge runs after the cheap deterministic check and before issues are
-        read: only claims that are ``unassessed`` with a ``verbatim`` quotation
-        are candidates, and an answer that does not conform, a provider outage
-        or no independent provider leaves the claim unassessed.
+        The quotation check runs after the cheap deterministic check and before
+        issues are read: only claims that are ``unassessed`` with a ``verbatim``
+        quotation are candidates, and an answer that does not conform, a provider
+        outage or no provider leaves the claim unassessed.
         """
         issues = verifier.verify(artifact, context=context)
         cache = self._judge_caches.setdefault(post.id, {})
         with self._llm_events(post, stage="judge", locale=artifact.locale):
-            summary = judge_provider.judge_artifact(artifact, cache=cache)
+            summary = judge_provider.judge_artifact(
+                artifact,
+                cache=cache,
+                timeout=float(
+                    getattr(
+                        self.settings,
+                        "llm_timeout_seconds",
+                        llm.DEFAULT_TIMEOUT_SECONDS,
+                    )
+                ),
+            )
         if summary.judged:
             self._event(
                 post,
@@ -385,7 +396,25 @@ class Orchestrator:
         if post.state in SETTLED:
             return post
         started = time.monotonic()
-        budget = post.brief.policy.total_deadline_seconds(len(post.brief.locales))
+        locales = max(1, len(post.brief.locales))
+        declared = post.brief.policy.total_deadline_seconds(len(post.brief.locales))
+        # A deadline shorter than one model call across the provider chain would
+        # abort a slow but progressing generation after it answered. Floor each
+        # locale at the worst-case chat call wall time.
+        call_ceiling = int(
+            math.ceil(
+                llm.call_wall_seconds(
+                    float(
+                        getattr(
+                            self.settings,
+                            "llm_timeout_seconds",
+                            llm.DEFAULT_TIMEOUT_SECONDS,
+                        )
+                    )
+                )
+            )
+        )
+        budget = max(declared, call_ceiling * locales)
         deadline = started + budget
 
         def guard() -> None:

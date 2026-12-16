@@ -72,6 +72,9 @@ class Settings:
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-v4-flash"
+    # Per-provider timeout for every chat call. Speed does not matter and a slow
+    # reasoning model may need many minutes; 30 minutes lets it finish.
+    llm_timeout_seconds: int = 1800
     adapters: set[str] = field(default_factory=lambda: {"filesystem"})
     allow_anon: bool = False
     worker_poll_seconds: float = 1.0
@@ -143,6 +146,7 @@ class Settings:
             llm_base_url=os.getenv("EDITORIAL_LLM_BASE_URL", "https://api.openai.com/v1"),
             llm_api_key=os.getenv("EDITORIAL_LLM_API_KEY", ""),
             llm_model=os.getenv("EDITORIAL_LLM_MODEL", "deepseek-v4-flash"),
+            llm_timeout_seconds=_int("EDITORIAL_LLM_TIMEOUT_SECONDS", 1800),
             adapters=adapters,
             allow_anon=_bool("EDITORIAL_ALLOW_ANON"),
             worker_poll_seconds=_float("EDITORIAL_WORKER_POLL", 1.0),

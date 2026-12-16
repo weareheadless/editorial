@@ -63,6 +63,14 @@ PROVIDERS: dict[str, tuple[str, str]] = {
     "openrouter": ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash"),
 }
 DEFAULT_ORDER = ("opencode", "commandcode", "openrouter")
+# Every chat call gets this long to answer per provider unless the caller
+# overrides it; slow reasoning models can take many minutes.
+DEFAULT_TIMEOUT_SECONDS = 1800.0
+
+
+def call_wall_seconds(timeout: float) -> float:
+    """Worst-case wall time of one chat() call across every known provider."""
+    return max(1, len(PROVIDERS)) * max(0.1, float(timeout))
 
 # The failures that mean *this account cannot answer*, rather than *this request
 # is wrong*. Only these move to the next provider: a malformed prompt or an
@@ -289,7 +297,7 @@ def chat(
     system: str,
     user: str,
     payload: dict | None = None,
-    timeout: float = 180.0,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
     providers: list[Provider] | None = None,
     validator: Callable[[str], object] | None = None,
 ) -> tuple[dict, Provider]:

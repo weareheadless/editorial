@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -508,7 +509,12 @@ class Store:
                 (job_id, post_id, _iso()),
             )
 
-    def claim_job(self, lease_seconds: int) -> dict[str, Any] | None:
+    def claim_job(
+        self,
+        lease_seconds: int,
+        *,
+        min_lease_per_locale_seconds: float = 0.0,
+    ) -> dict[str, Any] | None:
         """Claim one due job, with a lease that outlives the work it authorises.
 
         The lease exists for one purpose: a process that died mid-run leaves a
@@ -517,7 +523,9 @@ class Store:
         deadline would hand a live post to a second worker while the first was
         still writing it — two articles, two bills, two writes to one document.
         So the lease is derived from the post's own deadline, the same number the
-        orchestrator enforces, plus one margin for the request in flight.
+        orchestrator enforces, plus one margin for the request in flight. It is
+        also floored at the worst-case model call time per locale so a lease can
+        never expire while one provider call is still running.
         """
         now = utcnow()
         with self._lock, self._conn:
@@ -531,16 +539,23 @@ class Store:
             if not row:
                 return None
             seconds = max(1, int(lease_seconds))
+            locale_count = 1
+            declared = 0
             try:
                 brief = json.loads(row["brief"] or "{}")
                 policy = brief.get("policy") or {}
-                declared = int(policy.get("deadline_seconds") or 0) * max(
-                    1, len(brief.get("locales") or ["en"])
-                )
+                locale_count = max(1, len(brief.get("locales") or ["en"]))
+                declared = int(policy.get("deadline_seconds") or 0)
             except (ValueError, TypeError):
                 declared = 0
+            floor = int(math.ceil(max(0.0, float(min_lease_per_locale_seconds))))
             if declared > 0:
-                seconds = declared + LEASE_MARGIN_SECONDS
+                per_locale = max(declared, floor)
+                seconds = per_locale * locale_count + LEASE_MARGIN_SECONDS
+            elif floor > 0:
+                seconds = max(
+                    seconds, floor * locale_count + LEASE_MARGIN_SECONDS
+                )
             lease = _iso(now + timedelta(seconds=seconds))
             self._conn.execute(
                 "UPDATE jobs SET state = 'running', lease_until = ?, attempts = attempts + 1"
