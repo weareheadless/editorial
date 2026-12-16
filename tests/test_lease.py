@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from editorial.models import Brief, Post, PostState, utcnow
+from editorial.providers import llm
 from editorial.store import LEASE_MARGIN_SECONDS, Store
 
 
@@ -79,14 +80,15 @@ def test_a_dead_workers_job_is_reclaimed_after_its_lease_expires(store):
 
 
 def test_a_short_policy_lease_still_outlives_a_full_provider_chain_call(store):
+    wall = llm.call_wall_seconds(llm.DEFAULT_TIMEOUT_SECONDS)
     _post(store, deadline_seconds=60)
     store.claim_job(
-        lease_seconds=300, min_lease_per_locale_seconds=5400
+        lease_seconds=300, min_lease_per_locale_seconds=wall
     )
 
     remaining = _lease_seconds(store, "job_lease")
-    assert remaining > 5400
-    assert remaining <= 5400 + LEASE_MARGIN_SECONDS + 5
+    assert remaining > wall
+    assert remaining <= wall + LEASE_MARGIN_SECONDS + 5
 
 
 def test_the_lease_floor_is_per_locale(store):
@@ -103,14 +105,16 @@ def test_the_lease_floor_is_per_locale(store):
     post = Post(id="post_floor", tenant="demo", state=PostState.QUEUED, brief=brief)
     store.create_post(post, idempotency_key=brief.idempotency_key)
     store.enqueue("job_floor", post.id)
+    wall = llm.call_wall_seconds(llm.DEFAULT_TIMEOUT_SECONDS)
     store.claim_job(
-        lease_seconds=300, min_lease_per_locale_seconds=5400
+        lease_seconds=300, min_lease_per_locale_seconds=wall
     )
 
     row = store.job_for_post("post_floor")
     remaining = (datetime.fromisoformat(row["lease_until"]) - utcnow()).total_seconds()
-    assert remaining > 10800
-    assert remaining <= 10800 + LEASE_MARGIN_SECONDS + 5
+    expected = wall * 2
+    assert remaining > expected
+    assert remaining <= expected + LEASE_MARGIN_SECONDS + 5
 
 
 def test_the_deadline_is_per_locale_not_flat(store):

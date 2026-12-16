@@ -66,11 +66,46 @@ DEFAULT_ORDER = ("opencode", "commandcode", "openrouter")
 # Every chat call gets this long to answer per provider unless the caller
 # overrides it; slow reasoning models can take many minutes.
 DEFAULT_TIMEOUT_SECONDS = 1800.0
+# A provider that returns an unusable answer or a transient transport failure is
+# asked the same question again before the chain gives up on it: one bad reply
+# from the only account with balance should not decide the post.
+UNUSABLE_RETRIES_PER_PROVIDER = 3
+_RETRY_BACKOFF_SECONDS = (2.0, 5.0)
+# Tests replace this (or pass `sleep=` to chat, or replace time.sleep) so
+# backoff does not wait.
+_sleep: Callable[[float], None] | None = None
+sleep: Callable[[float], None] | None = None
+
+
+def _pause(seconds: float, sleep_fn: Callable[[float], None] | None = None) -> None:
+    if sleep_fn is not None:
+        sleep_fn(seconds)
+    elif _sleep is not None:
+        _sleep(seconds)
+    elif sleep is not None:
+        sleep(seconds)
+    else:
+        time.sleep(seconds)
+
+
+def _retry_wait(attempt: int) -> float:
+    """Backoff after failed attempt ``attempt`` (1-based), before the next."""
+    index = min(max(attempt - 1, 0), len(_RETRY_BACKOFF_SECONDS) - 1)
+    return _RETRY_BACKOFF_SECONDS[index]
 
 
 def call_wall_seconds(timeout: float) -> float:
-    """Worst-case wall time of one chat() call across every known provider."""
-    return max(1, len(PROVIDERS)) * max(0.1, float(timeout))
+    """Worst-case wall time of one chat() call across every known provider.
+
+    Each provider may be asked up to ``UNUSABLE_RETRIES_PER_PROVIDER`` times
+    (timeouts are retried on the same account) with the backoff between those
+    attempts, before the chain moves to the next provider.
+    """
+    per_provider = (
+        UNUSABLE_RETRIES_PER_PROVIDER * max(0.1, float(timeout))
+        + sum(_RETRY_BACKOFF_SECONDS)
+    )
+    return max(1, len(PROVIDERS)) * per_provider
 
 # The failures that mean *this account cannot answer*, rather than *this request
 # is wrong*. Only these move to the next provider: a malformed prompt or an
@@ -107,9 +142,10 @@ class LLMUnavailable(RuntimeError):
         skipped: list[dict[str, Any]] | None = None,
     ) -> None:
         super().__init__(message)
-        # True only when every account answered with an unusable completion
-        # (200 with no/malformed content). A caller may retry such a response;
-        # an exhausted chain or a 400 is final.
+        # True when at least one account answered with an unusable completion
+        # and no account rejected the request itself; exhausted accounts do not
+        # block a retry. A caller may retry such a response; an exhausted-only
+        # chain or a 400 is final.
         self.retryable = retryable
         self.skipped = list(skipped or [])
 
@@ -159,6 +195,7 @@ def _skipped(
     detail: str,
     secrets: Iterable[str],
     status: int | None = None,
+    attempt: int | None = None,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "name": provider.name,
@@ -168,6 +205,8 @@ def _skipped(
     }
     if status is not None:
         entry["status"] = status
+    if attempt is not None:
+        entry["attempt"] = attempt
     return entry
 
 
@@ -300,6 +339,7 @@ def chat(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     providers: list[Provider] | None = None,
     validator: Callable[[str], object] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> tuple[dict, Provider]:
     """One chat completion, from the first provider that can answer.
 
@@ -308,10 +348,13 @@ def chat(
     `LLMUnavailable` carrying every provider's own reason, because "all three
     failed" is not a diagnosis. Provider keys are redacted from every reason.
 
-    A 200 that carries no usable message (invalid JSON, missing choices, empty
-    content, or content the caller's validator rejects) is a provider failure
-    and moves to the next account. A real request error (400 and friends) is
-    raised at once: it would fail on every account.
+    An unusable answer (invalid JSON, missing choices, empty content, or content
+    the caller's validator rejects) and a transient transport failure (timeout,
+    connection error, HTTP 408 or 5xx) are retried on the same provider up to
+    `UNUSABLE_RETRIES_PER_PROVIDER` total attempts with a short backoff before
+    moving to the next account. An exhausted account (402/429 quota) moves on
+    immediately. A real request error (400 and friends) is raised at once: it
+    would fail on every account.
     """
     candidates = providers if providers is not None else chain()
     if not candidates:
@@ -327,131 +370,184 @@ def chat(
     _LAST_CALL.set(None)
     reasons: list[str] = []
     skipped: list[dict[str, Any]] = []
-    attempted = 0
     invalid_responses = 0
     for provider in candidates:
-        attempted += 1
-        started = time.perf_counter()
-        body = dict(payload or {})
-        body["model"] = provider.model
-        body["messages"] = messages
-        headers = {
-            "Authorization": f"Bearer {provider.api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": USER_AGENT,
-        }
-        if provider.name == "opencode":
-            # The opencode-go gateway requires a session id; it carries no
-            # credential, only a per-request trace identity.
-            headers["x-opencode-session"] = f"editorial-{uuid.uuid4().hex}"
-        try:
-            response = httpx.post(
-                f"{provider.base_url}/chat/completions",
-                json=body,
-                timeout=timeout,
-                headers=headers,
-            )
-        except httpx.HTTPError as exc:
-            # A dropped connection is the provider's failure too: the next one
-            # may well answer, and a weekly run should not lose the week to it.
-            kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
-            detail = f"{type(exc).__name__}: {exc}"
-            skipped.append(
-                _skipped(
-                    provider,
-                    kind=kind,
-                    elapsed_ms=_elapsed_ms(started),
-                    detail=detail,
-                    secrets=secrets,
-                )
-            )
-            reasons.append(f"{provider.name}: {type(exc).__name__}: {exc}")
-            continue
-        if response.status_code == 200:
+        for attempt in range(1, UNUSABLE_RETRIES_PER_PROVIDER + 1):
+            started = time.perf_counter()
+            body = dict(payload or {})
+            body["model"] = provider.model
+            body["messages"] = messages
+            headers = {
+                "Authorization": f"Bearer {provider.api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": USER_AGENT,
+            }
+            if provider.name == "opencode":
+                # The opencode-go gateway requires a session id; it carries no
+                # credential, only a per-request trace identity.
+                headers["x-opencode-session"] = f"editorial-{uuid.uuid4().hex}"
+
             try:
-                data = response.json()
-            except ValueError as exc:
-                invalid_responses += 1
-                detail = f"unreadable JSON: {exc}"
+                response = httpx.post(
+                    f"{provider.base_url}/chat/completions",
+                    json=body,
+                    timeout=timeout,
+                    headers=headers,
+                )
+            except httpx.HTTPError as exc:
+                # A dropped connection is the provider's failure too: the next
+                # attempt or the next account may well answer, and a weekly run
+                # should not lose the week to it.
+                kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
+                detail = f"{type(exc).__name__}: {exc}"
                 skipped.append(
                     _skipped(
                         provider,
-                        kind="unreadable",
+                        kind=kind,
                         elapsed_ms=_elapsed_ms(started),
                         detail=detail,
                         secrets=secrets,
+                        attempt=attempt,
                     )
                 )
                 reasons.append(f"{provider.name}: {detail}")
-                continue
-            content = _message_content(data)
-            if content is None:
-                invalid_responses += 1
-                detail = "empty or malformed response"
-                skipped.append(
-                    _skipped(
-                        provider,
-                        kind="empty",
-                        elapsed_ms=_elapsed_ms(started),
-                        detail=detail,
-                        secrets=secrets,
-                    )
-                )
-                reasons.append(f"{provider.name}: {detail}")
-                continue
-            if validator is not None:
+                if attempt < UNUSABLE_RETRIES_PER_PROVIDER:
+                    _pause(_retry_wait(attempt), sleep)
+                    continue
+                break
+
+            if response.status_code == 200:
                 try:
-                    validator(content)
-                except Exception as exc:  # noqa: BLE001 - any unusable answer moves on
+                    data = response.json()
+                except ValueError as exc:
                     invalid_responses += 1
-                    detail = f"unusable completion: {type(exc).__name__}: {exc}"
+                    detail = f"unreadable JSON: {exc}"
                     skipped.append(
                         _skipped(
                             provider,
-                            kind="unusable",
+                            kind="unreadable",
                             elapsed_ms=_elapsed_ms(started),
                             detail=detail,
                             secrets=secrets,
+                            attempt=attempt,
                         )
                     )
                     reasons.append(f"{provider.name}: {detail}")
+                    if attempt < UNUSABLE_RETRIES_PER_PROVIDER:
+                        _pause(_retry_wait(attempt), sleep)
+                        continue
+                    break
+                content = _message_content(data)
+                if content is None:
+                    invalid_responses += 1
+                    detail = "empty or malformed response"
+                    skipped.append(
+                        _skipped(
+                            provider,
+                            kind="empty",
+                            elapsed_ms=_elapsed_ms(started),
+                            detail=detail,
+                            secrets=secrets,
+                            attempt=attempt,
+                        )
+                    )
+                    reasons.append(f"{provider.name}: {detail}")
+                    if attempt < UNUSABLE_RETRIES_PER_PROVIDER:
+                        _pause(_retry_wait(attempt), sleep)
+                        continue
+                    break
+                if validator is not None:
+                    try:
+                        validator(content)
+                    except Exception as exc:  # noqa: BLE001 - any unusable answer retries
+                        invalid_responses += 1
+                        detail = f"unusable completion: {type(exc).__name__}: {exc}"
+                        skipped.append(
+                            _skipped(
+                                provider,
+                                kind="unusable",
+                                elapsed_ms=_elapsed_ms(started),
+                                detail=detail,
+                                secrets=secrets,
+                                attempt=attempt,
+                            )
+                        )
+                        reasons.append(f"{provider.name}: {detail}")
+                        if attempt < UNUSABLE_RETRIES_PER_PROVIDER:
+                            _pause(_retry_wait(attempt), sleep)
+                            continue
+                        break
+                info = CallInfo(
+                    provider=provider.name,
+                    model=provider.model,
+                    elapsed_ms=_elapsed_ms(started),
+                    skipped=list(skipped),
+                )
+                _LAST_CALL.set(info)
+                observer = _OBSERVER.get()
+                if observer is not None:
+                    observer(info)
+                return data, provider
+
+            text = _redact(response.text or "", secrets)[:300]
+            status = response.status_code
+            if status == 408 or 500 <= status <= 599:
+                detail = f"{status} {text}"
+                skipped.append(
+                    _skipped(
+                        provider,
+                        kind="transient",
+                        elapsed_ms=_elapsed_ms(started),
+                        detail=detail,
+                        secrets=secrets,
+                        status=status,
+                        attempt=attempt,
+                    )
+                )
+                reasons.append(f"{provider.name}: {detail}")
+                if attempt < UNUSABLE_RETRIES_PER_PROVIDER:
+                    _pause(_retry_wait(attempt), sleep)
                     continue
-            info = CallInfo(
-                provider=provider.name,
-                model=provider.model,
-                elapsed_ms=_elapsed_ms(started),
-                skipped=list(skipped),
+                break
+            if not is_exhausted(status, text):
+                # Not the account: the request is wrong at every provider, so
+                # asking the next one only delays an honest error.
+                detail = f"{status} {text}"
+                skipped.append(
+                    _skipped(
+                        provider,
+                        kind="rejected",
+                        elapsed_ms=_elapsed_ms(started),
+                        detail=detail,
+                        secrets=secrets,
+                        status=status,
+                        attempt=attempt,
+                    )
+                )
+                raise LLMUnavailable(
+                    _redact(
+                        f"{provider.name} rejected the request ({status}): {text}",
+                        secrets,
+                    ),
+                    skipped=skipped,
+                )
+            skipped.append(
+                _skipped(
+                    provider,
+                    kind="exhausted",
+                    elapsed_ms=_elapsed_ms(started),
+                    detail=f"{status} {text}",
+                    secrets=secrets,
+                    status=status,
+                    attempt=attempt,
+                )
             )
-            _LAST_CALL.set(info)
-            observer = _OBSERVER.get()
-            if observer is not None:
-                observer(info)
-            return data, provider
-        text = _redact(response.text or "", secrets)[:300]
-        if not is_exhausted(response.status_code, text):
-            # Not the account: the request is wrong at every provider, so
-            # asking the next one only delays an honest error.
-            raise LLMUnavailable(
-                _redact(
-                    f"{provider.name} rejected the request ({response.status_code}): {text}",
-                    secrets,
-                ),
-                skipped=skipped,
-            )
-        skipped.append(
-            _skipped(
-                provider,
-                kind="exhausted",
-                elapsed_ms=_elapsed_ms(started),
-                detail=f"{response.status_code} {text}",
-                secrets=secrets,
-                status=response.status_code,
-            )
-        )
-        reasons.append(f"{provider.name}: {response.status_code} {text}")
+            reasons.append(f"{provider.name}: {status} {text}")
+            # The account cannot answer this request; do not ask it again.
+            break
     message = _redact("every provider in the chain refused:\n  " + "\n  ".join(reasons), secrets)
     raise LLMUnavailable(
         message,
-        retryable=attempted > 0 and invalid_responses == attempted,
+        retryable=invalid_responses > 0,
         skipped=skipped,
     )
