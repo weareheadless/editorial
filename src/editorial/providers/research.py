@@ -45,8 +45,10 @@ DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_RESEARCH_TIMEOUT_SECONDS = 1800.0
 
 # A URL list is short, but a reasoning model spends output tokens before it
-# answers; without a cap a metered provider reserves its whole context window.
-DISCOVERY_MAX_TOKENS = 8000
+# answers and those reasoning tokens count toward max_tokens; without a cap a
+# metered provider reserves its whole context window. 24000 leaves reasoning
+# room without asking for the full context.
+DISCOVERY_MAX_TOKENS = 24000
 
 
 def _post_json(url: str, payload: dict[str, Any], *, headers: dict[str, str], timeout: float) -> dict[str, Any]:

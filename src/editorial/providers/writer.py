@@ -31,8 +31,9 @@ REFUSAL_REASONS = frozenset(
 )
 
 
-# One full article or correction, JSON and reasoning tokens included; an uncapped
-# request makes a metered provider reserve its entire context window and 402.
+# One full article or correction, JSON and reasoning tokens included (reasoning
+# tokens count toward max_tokens); an uncapped request makes a metered provider
+# reserve its entire context window and 402.
 WRITER_MAX_TOKENS = 24000
 # Per-provider timeout for a full article; a slow reasoning model may run for
 # many minutes, so give it 30 minutes to answer.

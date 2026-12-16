@@ -26,9 +26,11 @@ from ..models import Artifact, Claim
 from . import llm
 
 BATCH_SIZE = 20
-# Twenty verdicts with 160-character reasons fit well inside this; reasoning
-# models also spend output tokens before the answer, hence the headroom.
-JUDGE_MAX_TOKENS = 4000
+# Twenty verdicts with 160-character reasons fit well inside this, but reasoning
+# tokens count toward max_tokens: a 13-claim batch on deepseek-v4.1-flash spent
+# 4294 reasoning tokens before answering, and a 4000 cap cut it off with
+# finish_reason "length" and empty content. Keep enough headroom for reasoning.
+JUDGE_MAX_TOKENS = 24000
 MAX_REASON = 160
 # Per-provider timeout for a judge call; slow reasoning models get 30 minutes.
 DEFAULT_TIMEOUT_SECONDS = 1800.0

@@ -177,7 +177,7 @@ def test_writer_article_and_correction_payloads_include_max_tokens(monkeypatch):
 
     assert len(calls) == 2
     assert all(call["json"]["max_tokens"] == WRITER_MAX_TOKENS for call in calls)
-    assert WRITER_MAX_TOKENS == 24000
+    assert WRITER_MAX_TOKENS >= 24000
     assert all(call["timeout"] == 137 for call in calls)
 
 
@@ -204,7 +204,7 @@ def test_translator_payload_includes_max_tokens(monkeypatch):
 
     assert len(calls) == 1
     assert calls[0]["json"]["max_tokens"] == TRANSLATOR_MAX_TOKENS
-    assert TRANSLATOR_MAX_TOKENS == 24000
+    assert TRANSLATOR_MAX_TOKENS >= 24000
     assert calls[0]["timeout"] == 99
 
 
@@ -227,7 +227,7 @@ def test_research_discovery_payload_includes_max_tokens(tmp_path, monkeypatch):
         call["json"]["max_tokens"] == research.DISCOVERY_MAX_TOKENS
         for call in calls
     )
-    assert research.DISCOVERY_MAX_TOKENS == 8000
+    assert research.DISCOVERY_MAX_TOKENS >= 24000
 
 
 def _judge_artifact():
@@ -336,3 +336,26 @@ def test_orchestrator_deadline_is_floored_above_a_short_policy(
     created = new_post(store, brief)
     result = orchestrator.run(created.id)
     assert result.state != PostState.FAILED
+
+
+def test_every_output_cap_leaves_room_for_reasoning_tokens():
+    assert judge.JUDGE_MAX_TOKENS == 24000
+    assert WRITER_MAX_TOKENS >= 24000
+    assert TRANSLATOR_MAX_TOKENS >= 24000
+    assert research.DISCOVERY_MAX_TOKENS >= 24000
+
+
+def test_judge_payload_uses_the_24000_cap(monkeypatch):
+    calls: list[dict] = []
+
+    def post(url, **kwargs):
+        calls.append(kwargs)
+        return _Response(json.dumps({
+            "verdicts": [
+                {"id": "c1", "verdict": "entailed", "reason": "It says so."}
+            ]
+        }))
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    judge.judge_artifact(_judge_artifact(), providers=_providers("commandcode"))
+    assert calls[0]["json"]["max_tokens"] == 24000

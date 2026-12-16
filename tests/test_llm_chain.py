@@ -1038,3 +1038,126 @@ def test_translator_retries_post_chat_parse_failure_then_succeeds(
     assert answer["title"] == "Precios"
     assert len(calls) == 2
     assert sleeps == [2.0]
+
+
+# -- a reasoning cap cut-off doubles max_tokens on the same provider ----------
+
+
+def _length_truncated(*, completion_tokens: int | None = 4000) -> _Response:
+    body: dict = {
+        "choices": [
+            {"message": {"content": ""}, "finish_reason": "length"}
+        ]
+    }
+    if completion_tokens is not None:
+        body["usage"] = {"completion_tokens": completion_tokens}
+    return _Response(200, body)
+
+
+def test_truncated_answer_records_truncated_and_retries_with_doubled_max_tokens(monkeypatch):
+    calls: list[dict] = []
+    sleeps: list[float] = []
+    responses = [_length_truncated(completion_tokens=4000), _ok()]
+
+    def post(url, **kwargs):
+        calls.append(kwargs["json"])
+        return responses.pop(0)
+
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    monkeypatch.setattr(llm.httpx, "post", post)
+    data, provider = llm.chat(
+        system="s",
+        user="u",
+        providers=_providers("opencode", "commandcode"),
+        payload={"max_tokens": 4000},
+    )
+
+    assert provider.name == "opencode"
+    assert data["choices"][0]["message"]["content"] == '{"ok": true}'
+    assert [call["max_tokens"] for call in calls] == [4000, 8000]
+    skipped = llm.last_call().skipped
+    assert len(skipped) == 1
+    assert skipped[0]["name"] == "opencode"
+    assert skipped[0]["kind"] == "truncated"
+    assert skipped[0]["completion_tokens"] == 4000
+    assert "4000" in skipped[0]["detail"]
+    assert sleeps == [2.0]
+
+
+def test_truncated_retry_doubling_respects_the_65536_ceiling(monkeypatch):
+    calls: list[dict] = []
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
+
+    def post(url, **kwargs):
+        calls.append(kwargs["json"])
+        return _length_truncated(completion_tokens=32000)
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    with pytest.raises(llm.LLMUnavailable) as excinfo:
+        llm.chat(
+            system="s",
+            user="u",
+            providers=_providers("opencode"),
+            payload={"max_tokens": 40000},
+        )
+
+    assert [call["max_tokens"] for call in calls] == [40000, 65536, 65536]
+    assert all(call["max_tokens"] <= 65536 for call in calls)
+    assert [row["kind"] for row in excinfo.value.skipped] == ["truncated"] * 3
+    assert excinfo.value.retryable is True
+
+
+def test_truncated_answer_without_max_tokens_is_not_given_a_cap(monkeypatch):
+    calls: list[dict] = []
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
+    responses = [_length_truncated(completion_tokens=9000), _ok()]
+
+    def post(url, **kwargs):
+        calls.append(kwargs["json"])
+        return responses.pop(0)
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    data, provider = llm.chat(
+        system="s", user="u", providers=_providers("opencode")
+    )
+
+    assert provider.name == "opencode"
+    assert all("max_tokens" not in call for call in calls)
+    assert len(calls) == 2
+    skipped = llm.last_call().skipped
+    assert [row["kind"] for row in skipped] == ["truncated"]
+    assert skipped[0]["completion_tokens"] == 9000
+
+
+def test_truncated_answer_without_usage_still_records_kind(monkeypatch):
+    calls: list[dict] = []
+    responses = [_length_truncated(completion_tokens=None), _ok()]
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        llm.httpx, "post",
+        lambda url, **kwargs: (calls.append(kwargs["json"]), responses.pop(0))[1],
+    )
+    llm.chat(
+        system="s", user="u", providers=_providers("opencode"),
+        payload={"max_tokens": 4000},
+    )
+    skipped = llm.last_call().skipped[0]
+    assert skipped["kind"] == "truncated"
+    assert "completion_tokens" not in skipped
+    assert [call["max_tokens"] for call in calls] == [4000, 8000]
+
+
+def test_empty_response_without_length_keeps_empty_kind_and_cap(monkeypatch):
+    calls: list[dict] = []
+    responses = [_ok(""), _ok()]
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        llm.httpx, "post",
+        lambda url, **kwargs: (calls.append(kwargs["json"]), responses.pop(0))[1],
+    )
+    llm.chat(
+        system="s", user="u", providers=_providers("opencode"),
+        payload={"max_tokens": 4000},
+    )
+    assert [call["max_tokens"] for call in calls] == [4000, 4000]
+    assert llm.last_call().skipped[0]["kind"] == "empty"
