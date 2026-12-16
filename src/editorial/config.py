@@ -42,6 +42,10 @@ class Token:
     # because that is the only identity a configured token can prove; a caller
     # cannot write its own name into the approval body.
     actor: str = ""
+    # The tenant gateway: the token proves the caller is the app, and a signed
+    # tenant assertion in `X-Tenant-Assertion` proves which tenant the request
+    # acts on. Read/write only; publish and approve are never granted here.
+    requires_assertion: bool = False
 
     def may_name(self, tenant: str) -> bool:
         return tenant == self.tenant or "*" in self.tenants or tenant in self.tenants
@@ -83,6 +87,9 @@ class Settings:
     callback_timeout_seconds: int = 10
     tokens: dict[str, Token] = field(default_factory=dict)
     webhook_allowed_hosts: set[str] = field(default_factory=set)
+    # The dashboard's public JWKS for tenant assertions. One URL for every
+    # tenant; the keys are cached and refetched on an unknown `kid`.
+    tenant_assertion_jwks_url: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -99,12 +106,16 @@ class Settings:
                 named = value.get("tenants")
                 if named is not None and not isinstance(named, list):
                     raise ValueError("an EDITORIAL_TOKENS entry's tenants must be a list")
+                requires_assertion = value.get("requires_assertion", False)
+                if not isinstance(requires_assertion, bool):
+                    raise ValueError("an EDITORIAL_TOKENS entry's requires_assertion must be a boolean")
                 tokens[token] = Token(
                     token=token,
                     tenant=str(value["tenant"]),
                     scopes=set(value.get("scopes") or ["read", "write"]),
                     tenants=frozenset(str(item) for item in named or []),
                     actor=str(value.get("actor") or ""),
+                    requires_assertion=requires_assertion,
                 )
         dev_token = os.getenv("EDITORIAL_DEV_TOKEN", "").strip()
         if dev_token:
@@ -155,6 +166,7 @@ class Settings:
             callback_timeout_seconds=_int("EDITORIAL_CALLBACK_TIMEOUT", 10),
             tokens=tokens,
             webhook_allowed_hosts=allowed,
+            tenant_assertion_jwks_url=os.getenv("TENANT_ASSERTION_JWKS_URL", "").strip(),
         )
 
     def ensure_dirs(self) -> None:

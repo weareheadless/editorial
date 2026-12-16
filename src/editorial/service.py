@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .assertion import AssertionClaims
 from .config import Settings, Token
 from .deliverables import KINDS
 from .models import Brief, Post, PostState
@@ -55,11 +56,22 @@ class Caller:
     actor: str = ""
     scopes: frozenset[str] = frozenset({"read", "write"})
     tenants: frozenset[str] = frozenset()
+    # Set only for a `requires_assertion` token (the tenant gateway): the tenant
+    # and scopes come from the verified assertion, and publish/approve never do.
+    requires_assertion: bool = False
+    assertion_tenant: str = ""
+    assertion_scopes: frozenset[str] = frozenset()
 
     def allows(self, scope: str) -> bool:
+        if self.requires_assertion:
+            if scope not in {"read", "write"}:
+                return False
+            return scope in self.scopes and scope in self.assertion_scopes
         return scope in self.scopes
 
     def may_name(self, tenant: str) -> bool:
+        if self.requires_assertion:
+            return bool(self.assertion_tenant) and tenant == self.assertion_tenant
         return tenant == self.tenant or "*" in self.tenants or tenant in self.tenants
 
     @property
@@ -77,7 +89,19 @@ class Caller:
         )
 
     @classmethod
-    def from_token(cls, token: Token) -> "Caller":
+    def from_token(cls, token: Token, assertion: AssertionClaims | None = None) -> "Caller":
+        if token.requires_assertion:
+            if assertion is None:
+                raise ValueError("a requires_assertion token needs a verified assertion")
+            return cls(
+                tenant=token.tenant,
+                actor=token.actor or token.tenant,
+                scopes=frozenset(token.scopes),
+                tenants=frozenset(token.tenants),
+                requires_assertion=True,
+                assertion_tenant=assertion.editorial_tenant,
+                assertion_scopes=assertion.scope,
+            )
         return cls(
             tenant=token.tenant,
             actor=token.actor or token.tenant,
@@ -181,9 +205,13 @@ class EditorialService:
 
     def _visible(self, post_id: str, caller: Caller) -> Post:
         post = self.store.get_post(post_id)
-        if post is None or not caller.may_name(post.tenant):
-            # A post that exists in another tenant does not exist for this
-            # caller. The distinction is not observable.
+        if post is None:
+            raise NotFound(f"post not found: {post_id}")
+        if not caller.may_name(post.tenant):
+            if caller.requires_assertion:
+                raise PermissionDenied("tenant assertion does not match this post's tenant")
+            # Other callers: a post that exists in another tenant does not exist
+            # for this caller. The distinction is not observable.
             raise NotFound(f"post not found: {post_id}")
         return post
 
@@ -274,9 +302,11 @@ class EditorialService:
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         self._require(caller, "read")
-        wanted = tenant or caller.tenant
         if tenant and not caller.may_name(tenant):
             raise PermissionDenied("this caller cannot read that tenant")
+        wanted = tenant or (caller.assertion_tenant if caller.requires_assertion else caller.tenant)
+        if caller.requires_assertion and not wanted:
+            raise PermissionDenied("the assertion names no tenant")
         return self.store.list_posts(tenant=wanted, state=state_filter, limit=limit)
 
     def artifact(self, post_id: str, locale: str, caller: Caller) -> Any:
@@ -288,9 +318,11 @@ class EditorialService:
 
     def candidates(self, caller: Caller, *, tenant: str = "", limit: int = 20) -> list[dict]:
         self._require(caller, "read")
-        wanted = tenant or caller.tenant
         if tenant and not caller.may_name(tenant):
             raise PermissionDenied("this caller cannot read that tenant")
+        wanted = tenant or (caller.assertion_tenant if caller.requires_assertion else caller.tenant)
+        if caller.requires_assertion and not wanted:
+            raise PermissionDenied("the assertion names no tenant")
         from .providers import candidates as candidate_feed
 
         source = candidate_feed.build_candidate_source(self.settings)
@@ -305,6 +337,8 @@ class EditorialService:
         reference: str = "",
         approved_by: str = "",
     ) -> Post:
+        if caller.requires_assertion:
+            raise PermissionDenied("the tenant gateway never approves")
         self._require(caller, "approve")
         post = self._actionable(post_id, caller)
         if post.brief.policy.publish:
@@ -323,6 +357,8 @@ class EditorialService:
         )
 
     def publish(self, post_id: str, caller: Caller) -> Post:
+        if caller.requires_assertion:
+            raise PermissionDenied("the tenant gateway never publishes")
         self._require(caller, "publish")
         self._actionable(post_id, caller)
         return self.orchestrator.publish(post_id)

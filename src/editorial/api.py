@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from . import state
 from .adapters import AdapterError, AdapterUnavailable, Registry
+from .assertion import AssertionRefused, verify_tenant_assertion
 from .config import Settings, Token
 from .console import build_console
 from .models import Brief, PostState
@@ -93,7 +94,24 @@ def _authorize(request: Request, authorization: str | None) -> Caller:
     if raw:
         token: Token | None = settings.token(raw)
         if token is not None:
-            return Caller.from_token(token)
+            if not token.requires_assertion:
+                return Caller.from_token(token)
+            assertion = request.headers.get("x-tenant-assertion")
+            if not assertion:
+                raise HTTPException(status_code=401, detail="missing tenant assertion")
+            try:
+                claims = verify_tenant_assertion(
+                    assertion,
+                    jwks_url=settings.tenant_assertion_jwks_url,
+                    audience="editorial",
+                )
+            except AssertionRefused as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            except Exception as exc:  # noqa: BLE001 - JWKS fetch failed
+                raise HTTPException(status_code=503, detail="tenant assertion verifier unavailable") from exc
+            return Caller.from_token(token, claims)
     if settings.allow_anon:
         return Caller(
             tenant="dev",
