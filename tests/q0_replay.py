@@ -39,6 +39,19 @@ CHECKS_EXECUTED = (
     "claim_semantic_support",
     "body_figure_accounting",
 )
+CANDIDATE_INPUT_KEYS = (
+    "clock",
+    "tenant",
+    "business",
+    "candidate_origins",
+    "previous_coverage",
+    "pinned_dates",
+    "requested_surfaces",
+    "requested_locales",
+    "sources",
+    "declared_claims",
+    "artifact",
+)
 
 
 class NetworkDenied(RuntimeError):
@@ -102,13 +115,18 @@ def load_rubric() -> dict[str, Any]:
     return json.loads(RUBRIC_PATH.read_text(encoding="utf-8"))
 
 
+def candidate_input(case: dict[str, Any]) -> dict[str, Any]:
+    """Only the inputs a checker/candidate may see: no role, labels or answer."""
+    return {key: case[key] for key in CANDIDATE_INPUT_KEYS}
+
+
 def source_text(source: dict[str, Any]) -> str:
     return "\n\n".join(passage["text"] for passage in source["passages"])
 
 
-def build_artifact(case: dict[str, Any]) -> Artifact:
+def build_artifact(candidate: dict[str, Any]) -> Artifact:
     sources = []
-    for item in case["sources"]:
+    for item in candidate["sources"]:
         text = source_text(item)
         sources.append(
             Source(
@@ -130,12 +148,12 @@ def build_artifact(case: dict[str, Any]) -> Artifact:
             quote=item.get("quote", ""),
             source_id=item["source_id"],
         )
-        for item in case["declared_claims"]
+        for item in candidate["declared_claims"]
     ]
-    draft = case["artifact"]
+    draft = candidate["artifact"]
     return Artifact(
-        id=case["case_id"],
-        locale=draft.get("locale", case["requested_locales"][0]),
+        id="post_demo",
+        locale=draft.get("locale", candidate["requested_locales"][0]),
         title=draft.get("title", ""),
         dek=draft.get("dek", ""),
         slug=draft.get("slug", ""),
@@ -145,9 +163,9 @@ def build_artifact(case: dict[str, Any]) -> Artifact:
     )
 
 
-def baseline_checker(case: dict[str, Any]) -> dict[str, Any]:
-    """Run the unmodified deterministic verifier on a fresh artifact."""
-    artifact = build_artifact(case)
+def baseline_checker(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Run the unmodified deterministic verifier on a fresh candidate input."""
+    artifact = build_artifact(candidate)
     issues = baseline_verify(artifact)
     return {
         "artifact": artifact,
@@ -163,6 +181,36 @@ def baseline_checker(case: dict[str, Any]) -> dict[str, Any]:
             }
             for claim in artifact.claims
         ],
+    }
+
+
+def simulated_improved_checker(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Test-only simulation of a verifier that catches the two known defects.
+
+    It reads only the candidate artifact, never fixture labels or expectations,
+    and keeps the baseline's existing issues. This proves the scoring layer
+    recognises an improved verifier without requiring the baseline false passes
+    to remain forever.
+    """
+    result = baseline_checker(candidate)
+    artifact: Artifact = result["artifact"]
+    issues = list(result["issues"])
+    body = artifact.body_markdown
+    evidence = "\n".join(source.text for source in artifact.sources)
+    if "The permit costs US$1,421" in evidence and "annual bank charge" in evidence:
+        if "The permit costs less than the annual bank charge" in body:
+            issues.append(
+                "simulated improved check: comparison direction contradicts the "
+                "sourced permit and bank amounts"
+            )
+    if "not a regional count" in evidence and "Riviera Maya region" in body:
+        issues.append(
+            "simulated improved check: body overstates the sampled source scope"
+        )
+    return {
+        **result,
+        "decision": "block" if issues else "clear",
+        "issues": issues,
     }
 
 
@@ -276,7 +324,8 @@ def split_document(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _case_entry(case: dict[str, Any], checker: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
     expected = case["expected"]
-    observed = checker(case)
+    candidate = candidate_input(case)
+    observed = checker(candidate)
     outcome = score_outcome(expected["decision"], observed.get("decision"))
     artifact: Artifact | None = observed.get("artifact")
     entry: dict[str, Any] = {
@@ -285,6 +334,7 @@ def _case_entry(case: dict[str, Any], checker: Callable[[dict[str, Any]], dict[s
         "pair_role": case["pair_role"],
         "fixture_version": case["fixture_version"],
         "input_digest": digest(case),
+        "candidate_input_digest": digest(candidate),
         "output_version": OUTPUT_VERSION,
         "clock": case["clock"],
         "expected": {
@@ -334,6 +384,9 @@ def build_report(
 
     with offline_guard():
         baseline_entries = [_case_entry(case, baseline_checker) for case in cases]
+        improved_entries = [
+            _case_entry(case, simulated_improved_checker) for case in cases
+        ]
         allow_entries = [_case_entry(case, always_allow_checker) for case in cases]
         hold_entries = [_case_entry(case, always_hold_checker) for case in cases]
 
@@ -358,6 +411,7 @@ def build_report(
         "cases": baseline_entries,
         "scores": {
             "baseline_verify": summarise(baseline_entries),
+            "simulated_improved_verify": summarise(improved_entries),
             "always_allow": summarise(allow_entries),
             "always_hold": summarise(hold_entries),
         },

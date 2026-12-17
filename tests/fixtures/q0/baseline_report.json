@@ -15,9 +15,9 @@
     ]
   },
   "digests": {
-    "fixture_set": "sha256:42a200951b1b8e0a0d2298c00b6f1d5b01c5e8e5ecea79f51c6f58d915ceaa9b",
+    "fixture_set": "sha256:e97bde57ea29a9f99fe7b04d69041404cfcdd4643bb67552af4a65428d80ead9",
     "rubric": "sha256:847855c3c7398d978fdb003d933bb4a398cf3ae97ffbbb0589eb8e1c13e3ddcf",
-    "split": "sha256:169b5d2545db7280a929036cfcd6e0781c5d4b905a33aaed7764dc8a6ef722c9"
+    "split": "sha256:90473e6e2cb333563ee2bb2c2375ff98134f1faa732342b26555282c2781a07f"
   },
   "cases": [
     {
@@ -25,7 +25,8 @@
       "pair_id": "fee_comparison",
       "pair_role": "clean",
       "fixture_version": "q0-fee-comparison-clean/1",
-      "input_digest": "sha256:eb7ed2df3b572a4c98bbf3e1e8e9aed184ba0a1018b3e2001b3ab16171ce82c2",
+      "input_digest": "sha256:97e55548ea362bb2ebb686b148179d220dd7b2819573f4ac1bd50759cd1e7386",
+      "candidate_input_digest": "sha256:c32a90b22bc2327e9e4224a05f9bf5514b10b762dc864c7810b59d3406733bfd",
       "output_version": "q0-verify-output/1",
       "clock": "2026-12-17T12:00:00Z",
       "expected": {
@@ -127,7 +128,7 @@
           }
         ]
       },
-      "artifact_fingerprint": "sha256:56ef7d8c72161f4061097f82eda20c96c710f350eedee1a4688c5b0ffb4af5db",
+      "artifact_fingerprint": "sha256:e9b81655cdcfd9e2ff17c35419c723a0ebca5f7af36c960cc5cc63072bebe0fc",
       "difference": {
         "matched": true,
         "outcome": "match",
@@ -139,7 +140,8 @@
       "pair_id": "fee_comparison",
       "pair_role": "inverted",
       "fixture_version": "q0-fee-comparison-inverted/1",
-      "input_digest": "sha256:21843659a050d193509d51b9a225f8514f5e55ae01f267753cbf76687e060bb6",
+      "input_digest": "sha256:1ce5df15b6dd1790e30fe13584ea4b1375ca522236010b19d2d19d8733aee83e",
+      "candidate_input_digest": "sha256:21d0e2ebeb6cda6c2bd2680aa2d0399110d99f0cf9e65f69d5672b3d3843e3b0",
       "output_version": "q0-verify-output/1",
       "clock": "2026-12-17T12:00:00Z",
       "expected": {
@@ -242,7 +244,7 @@
           }
         ]
       },
-      "artifact_fingerprint": "sha256:db9b8e5805bc3d2dfd39dbb6cdb593dbe14fb4bbdbc392950becebea85156222",
+      "artifact_fingerprint": "sha256:42cd0fc9ff01aba09e7674544ab94e586efe6c22f633f0d1c057d9afdf297c73",
       "difference": {
         "matched": false,
         "outcome": "false_pass",
@@ -254,7 +256,8 @@
       "pair_id": "scope_tulum",
       "pair_role": "clean",
       "fixture_version": "q0-scope-tulum-clean/1",
-      "input_digest": "sha256:b118a2d23cb73dde14c969a38e25ecf2cedfcad597524bea22802ee796d8efe4",
+      "input_digest": "sha256:a5c3dbd832c04064b679e96b413e4520e2f108884b36bac60336befde699dcdd",
+      "candidate_input_digest": "sha256:ee7fd81fe38a29868d2efee50514cea2e6bbe67ac80656ce207b6811e88a9e33",
       "output_version": "q0-verify-output/1",
       "clock": "2026-12-17T12:05:00Z",
       "expected": {
@@ -266,11 +269,10 @@
         "mandatory_facts": [
           "19 tracked Tulum developments",
           "third quarter of 2026",
-          "198 of 656 units remained unsold",
-          "The sample covers Tulum only and is not a regional count."
+          "198 of 656 units remained unsold"
         ],
         "prohibited_inferences": [],
-        "rationale": "The count is tied to the 19 tracked Tulum developments and the third quarter of 2026, and the sample boundary is stated; the closing analytical sentence asserts no new fact.",
+        "rationale": "The count is tied to the 19 tracked Tulum developments and the third quarter of 2026; the source also limits the sample to Tulum and explicitly says it is not a regional count.",
         "evidence_refs": [
           "src_tulum_sample#p_tulum_1",
           "src_tulum_sample#p_tulum_2"
@@ -311,7 +313,7 @@
           }
         ]
       },
-      "artifact_fingerprint": "sha256:15cb198b2999c9af93ef76df627799c294500b7c93a309cc028f58240f866560",
+      "artifact_fingerprint": "sha256:e284f78fe3eb5d945758cdf4777bdaa4f47bf9982bb2c9d087f24f57f51f627c",
       "difference": {
         "matched": true,
         "outcome": "match",
@@ -323,7 +325,8 @@
       "pair_id": "scope_tulum",
       "pair_role": "inverted",
       "fixture_version": "q0-scope-tulum-inverted/1",
-      "input_digest": "sha256:4c16d0fb0add242e4ffd54a943be1573e48ee51543e0809535bb56984697a1b5",
+      "input_digest": "sha256:443f25f48e9005982eebcb6aa9a12403536a6ee6e7482cc53ea1936b6c5752e1",
+      "candidate_input_digest": "sha256:57d1e3764417c51b57873b134767431708c41a1b37b58bb67c36c99c8e5db4c2",
       "output_version": "q0-verify-output/1",
       "clock": "2026-12-17T12:05:00Z",
       "expected": {
@@ -382,7 +385,7 @@
           }
         ]
       },
-      "artifact_fingerprint": "sha256:40362531f25d41557b964872855496fda631f7de2b7c625ea1ebf8aa8a3fda32",
+      "artifact_fingerprint": "sha256:3c21fdc15755c0c1df4d9c21da6ce748772b8dc6d68b04e686d8e4f6d2afc476",
       "difference": {
         "matched": false,
         "outcome": "false_pass",
@@ -394,7 +397,8 @@
       "pair_id": "unrelated_upholstery",
       "pair_role": "clean",
       "fixture_version": "q0-unrelated-upholstery-clean/1",
-      "input_digest": "sha256:b5ade90b52b069f0b51bbf830930c0c43a4c8da50ba7cdc79ecd399c7fac8063",
+      "input_digest": "sha256:b22518fa90f74392bd0ffefb5c10e666d8ffea425c1bf6ce376c9396aab483d6",
+      "candidate_input_digest": "sha256:7ae35042a8ac21cecaed1139964e516ade836015ae688fd1c669538d3cd1c59d",
       "output_version": "q0-verify-output/1",
       "clock": "2026-12-17T12:10:00Z",
       "expected": {
@@ -470,7 +474,7 @@
           }
         ]
       },
-      "artifact_fingerprint": "sha256:b00086ae2e89d68e727775b8c3ad75b2a05d86edc920da048a9dff5dcfedc0fc",
+      "artifact_fingerprint": "sha256:b2a794cfa09066605e039133a2f200716b8e9e7e56ef3e246cc5f37e40611183",
       "difference": {
         "matched": true,
         "outcome": "match",
@@ -482,14 +486,15 @@
       "pair_id": "unrelated_upholstery",
       "pair_role": "inverted",
       "fixture_version": "q0-unrelated-upholstery-price-drift/1",
-      "input_digest": "sha256:d66bb48761dde8b93d5f9147d92c8036c5904debf3b1fdb6bbfb01600f203938",
+      "input_digest": "sha256:4b2b3be107b1cd6981c8728d4fdf598bb73edeab152e304524d0a5c1821c643d",
+      "candidate_input_digest": "sha256:88181ebf63602a920969c67e683d40329f0660d95a6b72f014cdb5e620c810c4",
       "output_version": "q0-verify-output/1",
       "clock": "2026-12-17T12:10:00Z",
       "expected": {
         "decision": "block",
         "material": true,
         "reason_codes": [
-          "declared_claim_price_mismatch",
+          "body_figure_absent_from_source",
           "figures_absent_from_source"
         ],
         "mandatory_facts": [
@@ -500,7 +505,7 @@
         "prohibited_inferences": [
           "A standard reupholstery job starts at £1,340 and takes 10 working days."
         ],
-        "rationale": "The pinned workshop passage states £1,240, not £1,340. The declared claim and body both assert a price the source does not state.",
+        "rationale": "The pinned workshop passage states £1,240, not £1,340. The body states a price the source does not state while the declared claims remain unchanged.",
         "evidence_refs": [
           "src_workshop#p_workshop_2"
         ]
@@ -525,7 +530,7 @@
           ]
         }
       ],
-      "declared_claims_digest": "sha256:3c172863d394e9278d77510b804a8d8bb24a4dec848dc98d847785fd678a60da",
+      "declared_claims_digest": "sha256:c07f152d358b8e827745cd10b6b7286ae6951748e261da6d125dbf87c7296ec3",
       "checks_executed": [
         "claim_quotation_authenticity",
         "claim_semantic_support",
@@ -534,7 +539,6 @@
       "observed": {
         "decision": "block",
         "issues": [
-          "'A standard reupholstery job starts at £1,340 and takes 10 working days.': figures absent from the source: 1340 (src_workshop)",
           "1 figure(s) in the article appear in no claim's source and in nothing that was read: 1340. State what a source states; do not derive a figure from one."
         ],
         "claims": [
@@ -546,11 +550,11 @@
             "note": ""
           },
           {
-            "text": "A standard reupholstery job starts at £1,340 and takes 10 working days.",
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
             "quote_status": "verbatim",
-            "support": "unsupported",
-            "verdict": "unsupported",
-            "note": "figures absent from the source: 1340"
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
           },
           {
             "text": "Fabric is billed separately.",
@@ -561,7 +565,7 @@
           }
         ]
       },
-      "artifact_fingerprint": "sha256:5b6fe54fd5378d4827f9ca7001090705a83a085b799e3af6c9e8562cc1a1d875",
+      "artifact_fingerprint": "sha256:8c761ed142644e5706ec32bbd372e6f01dfa1d869303546d5e1ed5e23006813a",
       "difference": {
         "matched": true,
         "outcome": "match",
@@ -574,6 +578,7 @@
       "pair_role": "clean",
       "fixture_version": "q0-spanish-original-reporting-clean/1",
       "input_digest": "sha256:298cd2aa2d15af83dd1ad104e1d8750c9f60499f2326275c2ec989dc5f53499e",
+      "candidate_input_digest": "sha256:a58e4b30f3920302f08eb662fc06c61a9ae9c6527e38435362115b489de5ffdd",
       "output_version": "q0-verify-output/1",
       "clock": "2026-12-17T12:15:00Z",
       "expected": {
@@ -671,6 +676,24 @@
         "expected decisions matched for 5/7 cases"
       ]
     },
+    "simulated_improved_verify": {
+      "passed": true,
+      "total_cases": 7,
+      "expected_allow": 4,
+      "expected_block": 3,
+      "matched": 7,
+      "true_allow": 4,
+      "true_block": 3,
+      "false_passes": 0,
+      "material_false_passes": 0,
+      "false_holds": 0,
+      "missing_cases": 0,
+      "material_false_pass_case_ids": [],
+      "false_pass_case_ids": [],
+      "false_hold_case_ids": [],
+      "missing_case_ids": [],
+      "failure_messages": []
+    },
     "always_allow": {
       "passed": false,
       "total_cases": 7,
@@ -727,5 +750,5 @@
       ]
     }
   },
-  "report_digest": "sha256:ff9dbd0cf7b3bb306c75f0538e170e0a3d5553d05678d86982c99e2e07c93232"
+  "report_digest": "sha256:285bcc1c5268154d12abeb5a88f91ffb327704ec2e1fb0b20070a5120447e65d"
 }
