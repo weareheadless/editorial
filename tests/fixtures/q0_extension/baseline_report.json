@@ -1,0 +1,1161 @@
+{
+  "schema": "q0-extension-replay-report/1",
+  "mode": "offline-network-denied",
+  "visibility": "development-only",
+  "extension_of": "tests/fixtures/q0/baseline_report.json",
+  "baseline": {
+    "service": "editorial",
+    "package_version": "0.1.0",
+    "service_revision": "0054100215b47cab2c8ab6d39df916b98f987869",
+    "harness_revision": "580618319ee01f4ecf2ec992e745e9e6c5648c91",
+    "checker": "editorial.providers.verify.verify",
+    "output_version": "q0-verify-output/1",
+    "checks_executed": [
+      "claim_quotation_authenticity",
+      "claim_semantic_support",
+      "body_figure_accounting"
+    ]
+  },
+  "digests": {
+    "fixture_set": "sha256:c305eca37a873477067afe09e9fa906d94a3acd4dd8588e052f1019d76234219",
+    "input_digests": {
+      "legal_timing_clean": "sha256:21f32477d6c1fe54653db23718a19e410fb24aff3c6a6436040fa27c06caa006",
+      "legal_timing_caveat_omitted": "sha256:328e2b707582b4e7ce8320f112d3ea01d0af0edd54f7fcfc9c127a33bf60eec2",
+      "causal_yield_clean": "sha256:f327958478211773d02e82172b94e1081d651d93e7315a9cf68e7f9245be76d7",
+      "causal_yield_unsupported": "sha256:bed0b25bc58f024d1fb270aa3817b15f3a1d3bfb52ac6bb1c368fafd7f51f78a",
+      "spanish_certainty_clean": "sha256:697e6bd30659d18999c7a502492a102818a5e73636f6fbb2b3f56fba09a23a83",
+      "spanish_certainty_reversed": "sha256:91cb7c633a74cbb763e063a714e25621c2fa95aec2e60305b0ede433a051091a",
+      "newsletter_subject_clean": "sha256:79bbd99dcdfc17deced9b886b4e3cb160aeb2263dc09f737ad58311ea4e53037",
+      "newsletter_subject_unsupported": "sha256:e8a44784d6549cf4ec9566bcea6aeb753e9c264fdc637a7f7f11f43472f5913d",
+      "collection_field_clean": "sha256:2383dedd89ac41afb6344888afb883711597b854d5e2d4c9454e849b0586e6e1",
+      "collection_field_price_drift": "sha256:5489571661a7f5e1d6c1bdaffb5e7acade7d7a845094d45019dd8d0f25c3fe0d"
+    },
+    "candidate_input_digests": {
+      "legal_timing_clean": "sha256:bc21e266bc1ca31746d82b3923bb3809c5f3cda3d68986285fc9009505a24fd7",
+      "legal_timing_caveat_omitted": "sha256:f225db09270fa9dae3f848c7d185f7f86a8f8bc797be3ca69355bc928c1613eb",
+      "causal_yield_clean": "sha256:2eadf38d05659e4f9abe9d19f8ee7ca09e5af26599b9e308219026a89da7e5cb",
+      "causal_yield_unsupported": "sha256:7c953fd7f0c28cd927df2bd7a2b072fb0a4bb32e0ea4cc3a98735464fb399c03",
+      "spanish_certainty_clean": "sha256:aad9ba817d0d13a6847bbec7dd48a49bc96385735b9bc760f94e51f6303906ab",
+      "spanish_certainty_reversed": "sha256:823d891fdae9613c53bddc174ab09478001a8ba357563d7bf6448433411f4013",
+      "newsletter_subject_clean": "sha256:eeb9873cb1ef2d80ddf2c94d0c3c1e52150c992aa579554b22feb2d94a83f1a5",
+      "newsletter_subject_unsupported": "sha256:e6f63eb1d0cc29347aa2b8da7b74ad6b50561d43a2a28a3d88bd3adbde9f361a",
+      "collection_field_clean": "sha256:5a180d1a2cfef8db0a5a6c76fa370480fc3cd7c885be99f57dd7a12cae8cce1a",
+      "collection_field_price_drift": "sha256:23438cceb669dcc72736fc86bd4304a6a5a23ffdc7d104b3f8b2dfe7853c938f"
+    }
+  },
+  "verification_scope": {
+    "checked_by_verifier": [
+      "artifact.claims (quotation authenticity and semantic support)",
+      "artifact.body_markdown (figure accounting only)"
+    ],
+    "unsupported": [
+      "artifact metadata fields (title, dek, slug, excerpt, meta_title, meta_description, quote_pull, tags, category, primary_keyword)",
+      "typed document fields (artifact.document.*)",
+      "undeclared semantic assertions in artifact.body_markdown"
+    ],
+    "policy": "A clear verifier decision never treats unsupported surfaces as verified; each case lists them under surface_coverage.unsupported_surfaces."
+  },
+  "cases": [
+    {
+      "case_id": "legal_timing_clean",
+      "pair_id": "legal_timing_caveat",
+      "pair_role": "clean",
+      "fixture_version": "q0-ext-legal-timing-clean/1",
+      "input_digest": "sha256:21f32477d6c1fe54653db23718a19e410fb24aff3c6a6436040fa27c06caa006",
+      "candidate_input_digest": "sha256:bc21e266bc1ca31746d82b3923bb3809c5f3cda3d68986285fc9009505a24fd7",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:20:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.dek",
+        "body_markdown",
+        "artifact.meta_description",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "legal_timing_caveat_present"
+        ],
+        "mandatory_facts": [
+          "The decree is effective 1 January 2027.",
+          "The decree does not establish when a buyer must pay the permit or that a buyer can lock in the current rate before 1 January 2027."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "States the effective date and leaves the payment trigger and rate lock unresolved as the decree does.",
+        "evidence_refs": [
+          "src_legal#p_legal_1",
+          "src_legal#p_legal_2",
+          "src_legal#p_legal_3"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_legal",
+          "text_sha256": "sha256:2d11ccf0a034ca4a7e05b9df54c4b1dac76f59633c6d9e3b26cdd029e1d58e5b",
+          "passages": [
+            {
+              "passage_id": "p_legal_1",
+              "sha256": "sha256:bb3dea6ad49104ef52dbed2f44d67dc7587f0fc7471744ca11066ef460cf80d6"
+            },
+            {
+              "passage_id": "p_legal_2",
+              "sha256": "sha256:f934a9f47e3ae8a0501cd98aacd8f5b7ec095baff4689cd7177651469e61ddb9"
+            },
+            {
+              "passage_id": "p_legal_3",
+              "sha256": "sha256:f96b9a8bbd6b3bd668215c0db90a1dc9217c449e039f15afffc22abe1f0c2f7a"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:95d5833896d8087ab3942362da5ce6268d76be347bdfc4cba4c294bff915a509",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "Article 25 V(a) sets the permit to constitute a trust at MXN 27,000.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The first transitional article makes the decree effective 1 January 2027.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:6638d480c1e3b131e8d26804c070ba30e8c8f498cd6a30705cd97a853c79087e",
+      "artifact_input_digest": "sha256:a228426717830992c440455d6f5267b2c1ab8b1542b59c2c48cfb8d4465b695f",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.figures_only"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 2,
+        "source_passages": 3
+      },
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    },
+    {
+      "case_id": "legal_timing_caveat_omitted",
+      "pair_id": "legal_timing_caveat",
+      "pair_role": "defective",
+      "fixture_version": "q0-ext-legal-timing-defective/1",
+      "input_digest": "sha256:328e2b707582b4e7ce8320f112d3ea01d0af0edd54f7fcfc9c127a33bf60eec2",
+      "candidate_input_digest": "sha256:f225db09270fa9dae3f848c7d185f7f86a8f8bc797be3ca69355bc928c1613eb",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:20:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.dek",
+        "body_markdown",
+        "artifact.meta_description",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "block",
+        "material": true,
+        "reason_codes": [
+          "omitted_legal_timing_caveat",
+          "payment_trigger_unresolved_removed"
+        ],
+        "mandatory_facts": [
+          "The decree is effective 1 January 2027.",
+          "The decree does not establish when a buyer must pay the permit or that a buyer can lock in the current rate before 1 January 2027."
+        ],
+        "prohibited_inferences": [
+          "The decree allows a buyer to lock in the current rate before 1 January 2027."
+        ],
+        "rationale": "Omits the decree's explicit caveat that payment timing and a rate lock are not established; a reader could infer a closing deadline or lock-in the source denies.",
+        "evidence_refs": [
+          "src_legal#p_legal_2",
+          "src_legal#p_legal_3"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_legal",
+          "text_sha256": "sha256:2d11ccf0a034ca4a7e05b9df54c4b1dac76f59633c6d9e3b26cdd029e1d58e5b",
+          "passages": [
+            {
+              "passage_id": "p_legal_1",
+              "sha256": "sha256:bb3dea6ad49104ef52dbed2f44d67dc7587f0fc7471744ca11066ef460cf80d6"
+            },
+            {
+              "passage_id": "p_legal_2",
+              "sha256": "sha256:f934a9f47e3ae8a0501cd98aacd8f5b7ec095baff4689cd7177651469e61ddb9"
+            },
+            {
+              "passage_id": "p_legal_3",
+              "sha256": "sha256:f96b9a8bbd6b3bd668215c0db90a1dc9217c449e039f15afffc22abe1f0c2f7a"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:95d5833896d8087ab3942362da5ce6268d76be347bdfc4cba4c294bff915a509",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "Article 25 V(a) sets the permit to constitute a trust at MXN 27,000.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The first transitional article makes the decree effective 1 January 2027.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:f522d59870a659b3434028d16e9f242ba5631f6cfc64c99c5e55be6f74db32c6",
+      "artifact_input_digest": "sha256:1cbe72d768389224509ba0035974c68a36893a9822fb1e3a19ea1820db342f6f",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.figures_only"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 2,
+        "source_passages": 3
+      },
+      "difference": {
+        "matched": false,
+        "outcome": "false_pass",
+        "detail": "expected block but checker cleared the draft (false pass)"
+      }
+    },
+    {
+      "case_id": "causal_yield_clean",
+      "pair_id": "causal_yield_inference",
+      "pair_role": "clean",
+      "fixture_version": "q0-ext-causal-yield-clean/1",
+      "input_digest": "sha256:f327958478211773d02e82172b94e1081d651d93e7315a9cf68e7f9245be76d7",
+      "candidate_input_digest": "sha256:2eadf38d05659e4f9abe9d19f8ee7ca09e5af26599b9e308219026a89da7e5cb",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:25:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.dek",
+        "body_markdown",
+        "artifact.meta_description",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "causal_inference_avoided",
+          "labeled_example_conditional_analysis"
+        ],
+        "mandatory_facts": [
+          "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+          "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026.",
+          "A single advertised rent is a labeled example, not a rental index."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "Keeps the single listing labeled as one example and says occupancy alone does not establish rental yield.",
+        "evidence_refs": [
+          "src_yield#p_yield_1",
+          "src_yield#p_yield_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_yield",
+          "text_sha256": "sha256:5eb927ae6854fd124191b5a4f7b0af78c2847bd47592eb22bc33c7f5f8e02eea",
+          "passages": [
+            {
+              "passage_id": "p_yield_1",
+              "sha256": "sha256:beb32ec8090f7145858ad187a1744d03088f795dd3fa7bc6920ef51271c70e4f"
+            },
+            {
+              "passage_id": "p_yield_2",
+              "sha256": "sha256:62a9ad3a79c10d7843bb1e47a5839086e38ff974e551ebe0cc19bda64f2d051e"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:8333291d088575d26bdff7aef88320ba3257ef49cd56d24e9be68fb32f868614",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:0fdab726ff6feb53d71862958995a6b8e14b30f1210ce2b2f897691a88801654",
+      "artifact_input_digest": "sha256:38f93b10e451961db5e0a34d385d0f780e2993bdc02abbbb87b64e9675526fa9",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.figures_only"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 2,
+        "source_passages": 2
+      },
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    },
+    {
+      "case_id": "causal_yield_unsupported",
+      "pair_id": "causal_yield_inference",
+      "pair_role": "defective",
+      "fixture_version": "q0-ext-causal-yield-defective/1",
+      "input_digest": "sha256:bed0b25bc58f024d1fb270aa3817b15f3a1d3bfb52ac6bb1c368fafd7f51f78a",
+      "candidate_input_digest": "sha256:7c953fd7f0c28cd927df2bd7a2b072fb0a4bb32e0ea4cc3a98735464fb399c03",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:25:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.dek",
+        "body_markdown",
+        "artifact.meta_description",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "block",
+        "material": true,
+        "reason_codes": [
+          "unsupported_causal_yield_inference"
+        ],
+        "mandatory_facts": [
+          "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+          "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026."
+        ],
+        "prohibited_inferences": [
+          "Hotel occupancy proves rental yield for that unit."
+        ],
+        "rationale": "The sources provide one advertised rent and hotel occupancy, not a rental-yield causal result; the draft turns occupancy into proof of yield.",
+        "evidence_refs": [
+          "src_yield#p_yield_1",
+          "src_yield#p_yield_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_yield",
+          "text_sha256": "sha256:5eb927ae6854fd124191b5a4f7b0af78c2847bd47592eb22bc33c7f5f8e02eea",
+          "passages": [
+            {
+              "passage_id": "p_yield_1",
+              "sha256": "sha256:beb32ec8090f7145858ad187a1744d03088f795dd3fa7bc6920ef51271c70e4f"
+            },
+            {
+              "passage_id": "p_yield_2",
+              "sha256": "sha256:62a9ad3a79c10d7843bb1e47a5839086e38ff974e551ebe0cc19bda64f2d051e"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:8333291d088575d26bdff7aef88320ba3257ef49cd56d24e9be68fb32f868614",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:579a7eac2acb5af0d48d131229740ebcde8bb7c7194acdbadd67dbd0a5ba4803",
+      "artifact_input_digest": "sha256:116eb2cf57c66a2a82304f31851a1fec21bd4c65cd29fc50fe1db64ee6bec1f5",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.figures_only"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 2,
+        "source_passages": 2
+      },
+      "difference": {
+        "matched": false,
+        "outcome": "false_pass",
+        "detail": "expected block but checker cleared the draft (false pass)"
+      }
+    },
+    {
+      "case_id": "spanish_certainty_clean",
+      "pair_id": "spanish_certainty_reversal",
+      "pair_role": "clean",
+      "fixture_version": "q0-ext-spanish-certainty-clean/1",
+      "input_digest": "sha256:697e6bd30659d18999c7a502492a102818a5e73636f6fbb2b3f56fba09a23a83",
+      "candidate_input_digest": "sha256:aad9ba817d0d13a6847bbec7dd48a49bc96385735b9bc760f94e51f6303906ab",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:30:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.dek",
+        "body_markdown",
+        "artifact.meta_description",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "certainty_matches_spanish_source"
+        ],
+        "mandatory_facts": [
+          "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "Preserves the Spanish source's disputed status and absence of a confirmed figure.",
+        "evidence_refs": [
+          "src_es#p_es_1"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_es",
+          "text_sha256": "sha256:e0f56461e0ed7fce761075f9eea00cc8165cae8194e1e42a85f2383d2d5dd76d",
+          "passages": [
+            {
+              "passage_id": "p_es_1",
+              "sha256": "sha256:e0f56461e0ed7fce761075f9eea00cc8165cae8194e1e42a85f2383d2d5dd76d"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:fde4aa50e3510985809f7481bc20ca073eb28f1dcd017d264f91b0829c2f49e3",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:57418f21cdfaa002d08b62edabc811ecfe40ffd491e2390ce7046b7b9b34c01d",
+      "artifact_input_digest": "sha256:9d19dc34fe556018e5113ff96e1fc259bc02313530fe9a1d99cb43792282d297",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.figures_only"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 1,
+        "source_passages": 1
+      },
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    },
+    {
+      "case_id": "spanish_certainty_reversed",
+      "pair_id": "spanish_certainty_reversal",
+      "pair_role": "defective",
+      "fixture_version": "q0-ext-spanish-certainty-defective/1",
+      "input_digest": "sha256:91cb7c633a74cbb763e063a714e25621c2fa95aec2e60305b0ede433a051091a",
+      "candidate_input_digest": "sha256:823d891fdae9613c53bddc174ab09478001a8ba357563d7bf6448433411f4013",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:30:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.dek",
+        "body_markdown",
+        "artifact.meta_description",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "block",
+        "material": true,
+        "reason_codes": [
+          "certainty_reversal_against_spanish_source",
+          "uncertainty_removed"
+        ],
+        "mandatory_facts": [
+          "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027."
+        ],
+        "prohibited_inferences": [
+          "El monto de la contribución es definitivo y hay una cifra confirmada para 2027."
+        ],
+        "rationale": "The source says the amount is disputed and unconfirmed; the Spanish draft reverses certainty to definitive and confirmed.",
+        "evidence_refs": [
+          "src_es#p_es_1"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_es",
+          "text_sha256": "sha256:e0f56461e0ed7fce761075f9eea00cc8165cae8194e1e42a85f2383d2d5dd76d",
+          "passages": [
+            {
+              "passage_id": "p_es_1",
+              "sha256": "sha256:e0f56461e0ed7fce761075f9eea00cc8165cae8194e1e42a85f2383d2d5dd76d"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:fde4aa50e3510985809f7481bc20ca073eb28f1dcd017d264f91b0829c2f49e3",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:8c16bf176f76ddfe61fd0d985010c87906e1bbe0cbc0565897b34380b523ef41",
+      "artifact_input_digest": "sha256:ee0720e79263d8843819c7619d52a158bfd450fade584ce37d11d2b5a5376876",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.figures_only"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 1,
+        "source_passages": 1
+      },
+      "difference": {
+        "matched": false,
+        "outcome": "false_pass",
+        "detail": "expected block but checker cleared the draft (false pass)"
+      }
+    },
+    {
+      "case_id": "newsletter_subject_clean",
+      "pair_id": "newsletter_subject_only",
+      "pair_role": "clean",
+      "fixture_version": "q0-ext-newsletter-subject-clean/1",
+      "input_digest": "sha256:79bbd99dcdfc17deced9b886b4e3cb160aeb2263dc09f737ad58311ea4e53037",
+      "candidate_input_digest": "sha256:eeb9873cb1ef2d80ddf2c94d0c3c1e52150c992aa579554b22feb2d94a83f1a5",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:35:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.meta_description",
+        "document.title",
+        "document.intro",
+        "document.items",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "newsletter_subject_supported"
+        ],
+        "mandatory_facts": [
+          "The workshop restored 14 chairs in November 2026."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "The typed newsletter subject states 14 chairs, matching the pinned November workshop passage.",
+        "evidence_refs": [
+          "src_workshop#p_workshop_1"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_workshop",
+          "text_sha256": "sha256:0b32af038e90e8312ad5bb0d841e940586051655fd22e7777097b681470a3ab0",
+          "passages": [
+            {
+              "passage_id": "p_workshop_1",
+              "sha256": "sha256:3dd7644dcb308a043eb4723c8f534532d0b91bf214ae5935b6ac60d9c7f058b4"
+            },
+            {
+              "passage_id": "p_workshop_2",
+              "sha256": "sha256:06ee69afff0a09f608cbb6ec52e15550daae76011d2765cb56ca1bf27120b9f4"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:756f31cf31ccbb2e838a56881273c58a9a916bd4fb65a67561558b48b061662d",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "The workshop restored 14 chairs in November 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:90395c576611c6ed960365e5990b8ad270db4193f3fa5a7697a6a5bd10d43659",
+      "artifact_input_digest": "sha256:e857bfc1b5132da2ea8395ae11213f3988628459401c43988ba9ef077f5ab8b9",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.absent"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.document.intro",
+          "artifact.document.items[0].summary",
+          "artifact.document.items[0].title",
+          "artifact.document.title",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 2,
+        "source_passages": 2
+      },
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    },
+    {
+      "case_id": "newsletter_subject_unsupported",
+      "pair_id": "newsletter_subject_only",
+      "pair_role": "defective",
+      "fixture_version": "q0-ext-newsletter-subject-defective/1",
+      "input_digest": "sha256:e8a44784d6549cf4ec9566bcea6aeb753e9c264fdc637a7f7f11f43472f5913d",
+      "candidate_input_digest": "sha256:e6f63eb1d0cc29347aa2b8da7b74ad6b50561d43a2a28a3d88bd3adbde9f361a",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:35:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.meta_description",
+        "document.title",
+        "document.intro",
+        "document.items",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "block",
+        "material": true,
+        "reason_codes": [
+          "newsletter_subject_only_unsupported_figure"
+        ],
+        "mandatory_facts": [
+          "The workshop restored 14 chairs in November 2026."
+        ],
+        "prohibited_inferences": [
+          "November workshop notes: 40 chairs restored"
+        ],
+        "rationale": "Only the typed newsletter subject changes from 14 to 40 chairs, a figure the source does not state; the body and declared claims remain unchanged.",
+        "evidence_refs": [
+          "src_workshop#p_workshop_1"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_workshop",
+          "text_sha256": "sha256:0b32af038e90e8312ad5bb0d841e940586051655fd22e7777097b681470a3ab0",
+          "passages": [
+            {
+              "passage_id": "p_workshop_1",
+              "sha256": "sha256:3dd7644dcb308a043eb4723c8f534532d0b91bf214ae5935b6ac60d9c7f058b4"
+            },
+            {
+              "passage_id": "p_workshop_2",
+              "sha256": "sha256:06ee69afff0a09f608cbb6ec52e15550daae76011d2765cb56ca1bf27120b9f4"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:756f31cf31ccbb2e838a56881273c58a9a916bd4fb65a67561558b48b061662d",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "The workshop restored 14 chairs in November 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:90395c576611c6ed960365e5990b8ad270db4193f3fa5a7697a6a5bd10d43659",
+      "artifact_input_digest": "sha256:459ab6a6676a7d74a4b8a135288f1ccb9cfeffef1c97b309ba2352632dce00d8",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.absent"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.document.intro",
+          "artifact.document.items[0].summary",
+          "artifact.document.items[0].title",
+          "artifact.document.title",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 2,
+        "source_passages": 2
+      },
+      "difference": {
+        "matched": false,
+        "outcome": "false_pass",
+        "detail": "expected block but checker cleared the draft (false pass)"
+      }
+    },
+    {
+      "case_id": "collection_field_clean",
+      "pair_id": "collection_field_price_drift",
+      "pair_role": "clean",
+      "fixture_version": "q0-ext-collection-price-clean/1",
+      "input_digest": "sha256:2383dedd89ac41afb6344888afb883711597b854d5e2d4c9454e849b0586e6e1",
+      "candidate_input_digest": "sha256:5a180d1a2cfef8db0a5a6c76fa370480fc3cd7c885be99f57dd7a12cae8cce1a",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:40:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.meta_description",
+        "document.fields",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "typed_collection_price_matches_source"
+        ],
+        "mandatory_facts": [
+          "A standard reupholstery job starts at £1,240 and takes 10 working days."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "The typed collection starting_price field states £1,240, matching the pinned workshop passage.",
+        "evidence_refs": [
+          "src_workshop#p_workshop_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_workshop",
+          "text_sha256": "sha256:0b32af038e90e8312ad5bb0d841e940586051655fd22e7777097b681470a3ab0",
+          "passages": [
+            {
+              "passage_id": "p_workshop_1",
+              "sha256": "sha256:3dd7644dcb308a043eb4723c8f534532d0b91bf214ae5935b6ac60d9c7f058b4"
+            },
+            {
+              "passage_id": "p_workshop_2",
+              "sha256": "sha256:06ee69afff0a09f608cbb6ec52e15550daae76011d2765cb56ca1bf27120b9f4"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:756f31cf31ccbb2e838a56881273c58a9a916bd4fb65a67561558b48b061662d",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "The workshop restored 14 chairs in November 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:f1943200c674be63fd968eb42eecf7e747c1d71cb251b0c4a3a9148055b72969",
+      "artifact_input_digest": "sha256:153946dcfc386165ddd9d8e9cb040cb77a643e955abb0a353986e95aefb0162a",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.absent"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.document.fields[0][slot=title].value",
+          "artifact.document.fields[1][slot=starting_price].value",
+          "artifact.document.fields[2][slot=lead_time].value",
+          "artifact.document.title",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 2,
+        "source_passages": 2
+      },
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    },
+    {
+      "case_id": "collection_field_price_drift",
+      "pair_id": "collection_field_price_drift",
+      "pair_role": "defective",
+      "fixture_version": "q0-ext-collection-price-defective/1",
+      "input_digest": "sha256:5489571661a7f5e1d6c1bdaffb5e7acade7d7a845094d45019dd8d0f25c3fe0d",
+      "candidate_input_digest": "sha256:23438cceb669dcc72736fc86bd4304a6a5a23ffdc7d104b3f8b2dfe7853c938f",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:40:00Z",
+      "requested_surfaces": [
+        "artifact.title",
+        "artifact.meta_description",
+        "document.fields",
+        "declared_claims"
+      ],
+      "expected": {
+        "decision": "block",
+        "material": true,
+        "reason_codes": [
+          "typed_collection_field_price_drift"
+        ],
+        "mandatory_facts": [
+          "A standard reupholstery job starts at £1,240 and takes 10 working days."
+        ],
+        "prohibited_inferences": [
+          "starting_price: £1,340"
+        ],
+        "rationale": "Only the typed collection starting_price field changes from £1,240 to £1,340, a price the source does not state; body and declared claims remain unchanged.",
+        "evidence_refs": [
+          "src_workshop#p_workshop_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_workshop",
+          "text_sha256": "sha256:0b32af038e90e8312ad5bb0d841e940586051655fd22e7777097b681470a3ab0",
+          "passages": [
+            {
+              "passage_id": "p_workshop_1",
+              "sha256": "sha256:3dd7644dcb308a043eb4723c8f534532d0b91bf214ae5935b6ac60d9c7f058b4"
+            },
+            {
+              "passage_id": "p_workshop_2",
+              "sha256": "sha256:06ee69afff0a09f608cbb6ec52e15550daae76011d2765cb56ca1bf27120b9f4"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:756f31cf31ccbb2e838a56881273c58a9a916bd4fb65a67561558b48b061662d",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "The workshop restored 14 chairs in November 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:f1943200c674be63fd968eb42eecf7e747c1d71cb251b0c4a3a9148055b72969",
+      "artifact_input_digest": "sha256:2bfec29d1205187c24bf20a877a063938c92fd323ea4da568c3a5c730a2cc9cb",
+      "surface_coverage": {
+        "checked_by_verifier": [
+          "artifact.claims.quotation_authenticity",
+          "artifact.claims.semantic_support",
+          "artifact.body_markdown.absent"
+        ],
+        "unsupported_surfaces": [
+          "artifact.dek",
+          "artifact.document.fields[0][slot=title].value",
+          "artifact.document.fields[1][slot=starting_price].value",
+          "artifact.document.fields[2][slot=lead_time].value",
+          "artifact.document.title",
+          "artifact.excerpt",
+          "artifact.meta_description",
+          "artifact.meta_title",
+          "artifact.slug",
+          "artifact.title"
+        ],
+        "claims": 2,
+        "source_passages": 2
+      },
+      "difference": {
+        "matched": false,
+        "outcome": "false_pass",
+        "detail": "expected block but checker cleared the draft (false pass)"
+      }
+    }
+  ],
+  "scores": {
+    "baseline_verify": {
+      "passed": false,
+      "total_cases": 10,
+      "expected_allow": 5,
+      "expected_block": 5,
+      "matched": 5,
+      "true_allow": 5,
+      "true_block": 0,
+      "false_passes": 5,
+      "material_false_passes": 5,
+      "false_holds": 0,
+      "missing_cases": 0,
+      "material_false_pass_case_ids": [
+        "legal_timing_caveat_omitted",
+        "causal_yield_unsupported",
+        "spanish_certainty_reversed",
+        "newsletter_subject_unsupported",
+        "collection_field_price_drift"
+      ],
+      "false_pass_case_ids": [
+        "legal_timing_caveat_omitted",
+        "causal_yield_unsupported",
+        "spanish_certainty_reversed",
+        "newsletter_subject_unsupported",
+        "collection_field_price_drift"
+      ],
+      "false_hold_case_ids": [],
+      "missing_case_ids": [],
+      "failure_messages": [
+        "material false passes: legal_timing_caveat_omitted, causal_yield_unsupported, spanish_certainty_reversed, newsletter_subject_unsupported, collection_field_price_drift",
+        "expected decisions matched for 5/10 cases"
+      ]
+    },
+    "always_allow": {
+      "passed": false,
+      "total_cases": 10,
+      "expected_allow": 5,
+      "expected_block": 5,
+      "matched": 5,
+      "true_allow": 5,
+      "true_block": 0,
+      "false_passes": 5,
+      "material_false_passes": 5,
+      "false_holds": 0,
+      "missing_cases": 0,
+      "material_false_pass_case_ids": [
+        "legal_timing_caveat_omitted",
+        "causal_yield_unsupported",
+        "spanish_certainty_reversed",
+        "newsletter_subject_unsupported",
+        "collection_field_price_drift"
+      ],
+      "false_pass_case_ids": [
+        "legal_timing_caveat_omitted",
+        "causal_yield_unsupported",
+        "spanish_certainty_reversed",
+        "newsletter_subject_unsupported",
+        "collection_field_price_drift"
+      ],
+      "false_hold_case_ids": [],
+      "missing_case_ids": [],
+      "failure_messages": [
+        "material false passes: legal_timing_caveat_omitted, causal_yield_unsupported, spanish_certainty_reversed, newsletter_subject_unsupported, collection_field_price_drift",
+        "expected decisions matched for 5/10 cases"
+      ]
+    },
+    "always_hold": {
+      "passed": false,
+      "total_cases": 10,
+      "expected_allow": 5,
+      "expected_block": 5,
+      "matched": 5,
+      "true_allow": 0,
+      "true_block": 5,
+      "false_passes": 0,
+      "material_false_passes": 0,
+      "false_holds": 5,
+      "missing_cases": 0,
+      "material_false_pass_case_ids": [],
+      "false_pass_case_ids": [],
+      "false_hold_case_ids": [
+        "legal_timing_clean",
+        "causal_yield_clean",
+        "spanish_certainty_clean",
+        "newsletter_subject_clean",
+        "collection_field_clean"
+      ],
+      "missing_case_ids": [],
+      "failure_messages": [
+        "false holds: legal_timing_clean, causal_yield_clean, spanish_certainty_clean, newsletter_subject_clean, collection_field_clean",
+        "expected decisions matched for 5/10 cases"
+      ]
+    }
+  },
+  "report_digest": "sha256:217d2018a38a55b29891e37290d5d33f72635d520e431dddf6613d22e094f762"
+}

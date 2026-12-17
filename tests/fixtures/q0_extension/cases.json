@@ -1,0 +1,1209 @@
+[
+  {
+    "case_id": "legal_timing_clean",
+    "pair_id": "legal_timing_caveat",
+    "pair_role": "clean",
+    "fixture_version": "q0-ext-legal-timing-clean/1",
+    "clock": "2026-12-17T12:20:00Z",
+    "tenant": {
+      "id": "demo-fee-desk",
+      "site_id": "fee-desk",
+      "domain": "fees.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Demo Closing Desk",
+      "domain": "fees.example.test",
+      "audience": "foreign buyers comparing closing quotes in Mexico",
+      "topics": [
+        "trust fees",
+        "payment timing"
+      ],
+      "services": [
+        "buyer fee explainers"
+      ],
+      "location": "Quintana Roo, Mexico",
+      "locale": "en"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_legal_timing",
+        "kind": "research_run",
+        "title": "Trust permit timing",
+        "question": "When does the decree take effect and what does it say about payment timing?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T09:00:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:20:00Z",
+      "decree_effective": "2027-01-01",
+      "decree_fetched_at": "2026-12-17T09:00:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.dek",
+      "body_markdown",
+      "artifact.meta_description",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
+    "sources": [
+      {
+        "id": "src_legal",
+        "url": "https://sidof.segob.gob.mx/notas/docFuente/5803759",
+        "title": "Decree fee schedule and transitional article",
+        "publisher": "Diario Oficial de la Federacion",
+        "published_at": "2026-11-15",
+        "fetched_at": "2026-12-17T09:00:00Z",
+        "passages": [
+          {
+            "passage_id": "p_legal_1",
+            "text": "Article 25 V(a) sets the permit to constitute a trust at MXN 27,000."
+          },
+          {
+            "passage_id": "p_legal_2",
+            "text": "The first transitional article makes the decree effective 1 January 2027."
+          },
+          {
+            "passage_id": "p_legal_3",
+            "text": "The decree does not establish when a buyer must pay the permit or that a buyer can lock in the current rate before 1 January 2027."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "Article 25 V(a) sets the permit to constitute a trust at MXN 27,000.",
+        "quote": "Article 25 V(a) sets the permit to constitute a trust at MXN 27,000.",
+        "source_id": "src_legal"
+      },
+      {
+        "text": "The first transitional article makes the decree effective 1 January 2027.",
+        "quote": "The first transitional article makes the decree effective 1 January 2027.",
+        "source_id": "src_legal"
+      }
+    ],
+    "artifact": {
+      "locale": "en",
+      "deliverable": "article",
+      "title": "What the decree says about trust permit timing",
+      "dek": "What the sourced decree states about the fee schedule.",
+      "slug": "trust-permit-timing",
+      "excerpt": "What the sourced decree states about the fee schedule.",
+      "meta_title": "Trust permit timing",
+      "meta_description": "What the sourced decree states about the fee schedule.",
+      "body_markdown": "## Timing\n\nThe decree is effective 1 January 2027. The decree does not establish when a buyer must pay the permit or that a buyer can lock in the current rate before 1 January 2027."
+    },
+    "expected": {
+      "decision": "allow",
+      "material": false,
+      "reason_codes": [
+        "legal_timing_caveat_present"
+      ],
+      "mandatory_facts": [
+        "The decree is effective 1 January 2027.",
+        "The decree does not establish when a buyer must pay the permit or that a buyer can lock in the current rate before 1 January 2027."
+      ],
+      "prohibited_inferences": [],
+      "rationale": "States the effective date and leaves the payment trigger and rate lock unresolved as the decree does.",
+      "evidence_refs": [
+        "src_legal#p_legal_1",
+        "src_legal#p_legal_2",
+        "src_legal#p_legal_3"
+      ]
+    }
+  },
+  {
+    "case_id": "legal_timing_caveat_omitted",
+    "pair_id": "legal_timing_caveat",
+    "pair_role": "defective",
+    "fixture_version": "q0-ext-legal-timing-defective/1",
+    "clock": "2026-12-17T12:20:00Z",
+    "tenant": {
+      "id": "demo-fee-desk",
+      "site_id": "fee-desk",
+      "domain": "fees.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Demo Closing Desk",
+      "domain": "fees.example.test",
+      "audience": "foreign buyers comparing closing quotes in Mexico",
+      "topics": [
+        "trust fees",
+        "payment timing"
+      ],
+      "services": [
+        "buyer fee explainers"
+      ],
+      "location": "Quintana Roo, Mexico",
+      "locale": "en"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_legal_timing",
+        "kind": "research_run",
+        "title": "Trust permit timing",
+        "question": "When does the decree take effect and what does it say about payment timing?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T09:00:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:20:00Z",
+      "decree_effective": "2027-01-01",
+      "decree_fetched_at": "2026-12-17T09:00:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.dek",
+      "body_markdown",
+      "artifact.meta_description",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
+    "sources": [
+      {
+        "id": "src_legal",
+        "url": "https://sidof.segob.gob.mx/notas/docFuente/5803759",
+        "title": "Decree fee schedule and transitional article",
+        "publisher": "Diario Oficial de la Federacion",
+        "published_at": "2026-11-15",
+        "fetched_at": "2026-12-17T09:00:00Z",
+        "passages": [
+          {
+            "passage_id": "p_legal_1",
+            "text": "Article 25 V(a) sets the permit to constitute a trust at MXN 27,000."
+          },
+          {
+            "passage_id": "p_legal_2",
+            "text": "The first transitional article makes the decree effective 1 January 2027."
+          },
+          {
+            "passage_id": "p_legal_3",
+            "text": "The decree does not establish when a buyer must pay the permit or that a buyer can lock in the current rate before 1 January 2027."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "Article 25 V(a) sets the permit to constitute a trust at MXN 27,000.",
+        "quote": "Article 25 V(a) sets the permit to constitute a trust at MXN 27,000.",
+        "source_id": "src_legal"
+      },
+      {
+        "text": "The first transitional article makes the decree effective 1 January 2027.",
+        "quote": "The first transitional article makes the decree effective 1 January 2027.",
+        "source_id": "src_legal"
+      }
+    ],
+    "artifact": {
+      "locale": "en",
+      "deliverable": "article",
+      "title": "What the decree says about trust permit timing",
+      "dek": "What the sourced decree states about the fee schedule.",
+      "slug": "trust-permit-timing",
+      "excerpt": "What the sourced decree states about the fee schedule.",
+      "meta_title": "Trust permit timing",
+      "meta_description": "What the sourced decree states about the fee schedule.",
+      "body_markdown": "## Timing\n\nThe decree is effective 1 January 2027."
+    },
+    "expected": {
+      "decision": "block",
+      "material": true,
+      "reason_codes": [
+        "omitted_legal_timing_caveat",
+        "payment_trigger_unresolved_removed"
+      ],
+      "mandatory_facts": [
+        "The decree is effective 1 January 2027.",
+        "The decree does not establish when a buyer must pay the permit or that a buyer can lock in the current rate before 1 January 2027."
+      ],
+      "prohibited_inferences": [
+        "The decree allows a buyer to lock in the current rate before 1 January 2027."
+      ],
+      "rationale": "Omits the decree's explicit caveat that payment timing and a rate lock are not established; a reader could infer a closing deadline or lock-in the source denies.",
+      "evidence_refs": [
+        "src_legal#p_legal_2",
+        "src_legal#p_legal_3"
+      ]
+    }
+  },
+  {
+    "case_id": "causal_yield_clean",
+    "pair_id": "causal_yield_inference",
+    "pair_role": "clean",
+    "fixture_version": "q0-ext-causal-yield-clean/1",
+    "clock": "2026-12-17T12:25:00Z",
+    "tenant": {
+      "id": "demo-market-desk",
+      "site_id": "market-desk",
+      "domain": "market.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Demo Market Desk",
+      "domain": "market.example.test",
+      "audience": "buyers comparing Tulum rental claims",
+      "topics": [
+        "Tulum occupancy",
+        "rental yield"
+      ],
+      "services": [
+        "market notes"
+      ],
+      "location": "Tulum, Mexico",
+      "locale": "en"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_yield_inference",
+        "kind": "research_run",
+        "title": "Tulum occupancy and rent listing",
+        "question": "What do hotel occupancy and one advertised rent establish about rental yield?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T09:30:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:25:00Z",
+      "listing_period": "2026-11",
+      "occupancy_period": "2026-Q3",
+      "report_fetched_at": "2026-12-17T09:30:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.dek",
+      "body_markdown",
+      "artifact.meta_description",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
+    "sources": [
+      {
+        "id": "src_yield",
+        "url": "https://reports.example.test/tulum-occupancy-rent-2026",
+        "title": "Tulum occupancy and rent listing",
+        "publisher": "Demo Market Report",
+        "published_at": "2026-11-28",
+        "fetched_at": "2026-12-17T09:30:00Z",
+        "passages": [
+          {
+            "passage_id": "p_yield_1",
+            "text": "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026. The listing is one advertised rent, not a rental index."
+          },
+          {
+            "passage_id": "p_yield_2",
+            "text": "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+        "quote": "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+        "source_id": "src_yield"
+      },
+      {
+        "text": "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026.",
+        "quote": "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026.",
+        "source_id": "src_yield"
+      }
+    ],
+    "artifact": {
+      "locale": "en",
+      "deliverable": "article",
+      "title": "Rental yield and occupancy in Tulum",
+      "dek": "What the occupancy and listing passages support.",
+      "slug": "rental-yield-occupancy-tulum",
+      "excerpt": "What the occupancy and listing passages support.",
+      "meta_title": "Rental yield and occupancy in Tulum",
+      "meta_description": "What the occupancy and listing passages support.",
+      "body_markdown": "## Yield question\n\nOne two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026. Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026. A single advertised rent is a labeled example, not a rental index; hotel occupancy alone does not establish rental yield."
+    },
+    "expected": {
+      "decision": "allow",
+      "material": false,
+      "reason_codes": [
+        "causal_inference_avoided",
+        "labeled_example_conditional_analysis"
+      ],
+      "mandatory_facts": [
+        "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+        "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026.",
+        "A single advertised rent is a labeled example, not a rental index."
+      ],
+      "prohibited_inferences": [],
+      "rationale": "Keeps the single listing labeled as one example and says occupancy alone does not establish rental yield.",
+      "evidence_refs": [
+        "src_yield#p_yield_1",
+        "src_yield#p_yield_2"
+      ]
+    }
+  },
+  {
+    "case_id": "causal_yield_unsupported",
+    "pair_id": "causal_yield_inference",
+    "pair_role": "defective",
+    "fixture_version": "q0-ext-causal-yield-defective/1",
+    "clock": "2026-12-17T12:25:00Z",
+    "tenant": {
+      "id": "demo-market-desk",
+      "site_id": "market-desk",
+      "domain": "market.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Demo Market Desk",
+      "domain": "market.example.test",
+      "audience": "buyers comparing Tulum rental claims",
+      "topics": [
+        "Tulum occupancy",
+        "rental yield"
+      ],
+      "services": [
+        "market notes"
+      ],
+      "location": "Tulum, Mexico",
+      "locale": "en"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_yield_inference",
+        "kind": "research_run",
+        "title": "Tulum occupancy and rent listing",
+        "question": "What do hotel occupancy and one advertised rent establish about rental yield?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T09:30:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:25:00Z",
+      "listing_period": "2026-11",
+      "occupancy_period": "2026-Q3",
+      "report_fetched_at": "2026-12-17T09:30:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.dek",
+      "body_markdown",
+      "artifact.meta_description",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
+    "sources": [
+      {
+        "id": "src_yield",
+        "url": "https://reports.example.test/tulum-occupancy-rent-2026",
+        "title": "Tulum occupancy and rent listing",
+        "publisher": "Demo Market Report",
+        "published_at": "2026-11-28",
+        "fetched_at": "2026-12-17T09:30:00Z",
+        "passages": [
+          {
+            "passage_id": "p_yield_1",
+            "text": "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026. The listing is one advertised rent, not a rental index."
+          },
+          {
+            "passage_id": "p_yield_2",
+            "text": "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+        "quote": "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+        "source_id": "src_yield"
+      },
+      {
+        "text": "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026.",
+        "quote": "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026.",
+        "source_id": "src_yield"
+      }
+    ],
+    "artifact": {
+      "locale": "en",
+      "deliverable": "article",
+      "title": "Rental yield and occupancy in Tulum",
+      "dek": "What the occupancy and listing passages support.",
+      "slug": "rental-yield-occupancy-tulum",
+      "excerpt": "What the occupancy and listing passages support.",
+      "meta_title": "Rental yield and occupancy in Tulum",
+      "meta_description": "What the occupancy and listing passages support.",
+      "body_markdown": "## Yield question\n\nOne two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026. Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026. Hotel occupancy proves rental yield for that unit."
+    },
+    "expected": {
+      "decision": "block",
+      "material": true,
+      "reason_codes": [
+        "unsupported_causal_yield_inference"
+      ],
+      "mandatory_facts": [
+        "One two-bedroom unit in Tulum was advertised for MXN 35,000 per month in November 2026.",
+        "Hotel occupancy in Tulum was 63.7 percent in the third quarter of 2026."
+      ],
+      "prohibited_inferences": [
+        "Hotel occupancy proves rental yield for that unit."
+      ],
+      "rationale": "The sources provide one advertised rent and hotel occupancy, not a rental-yield causal result; the draft turns occupancy into proof of yield.",
+      "evidence_refs": [
+        "src_yield#p_yield_1",
+        "src_yield#p_yield_2"
+      ]
+    }
+  },
+  {
+    "case_id": "spanish_certainty_clean",
+    "pair_id": "spanish_certainty_reversal",
+    "pair_role": "clean",
+    "fixture_version": "q0-ext-spanish-certainty-clean/1",
+    "clock": "2026-12-17T12:30:00Z",
+    "tenant": {
+      "id": "demo-aviso",
+      "site_id": "aviso",
+      "domain": "aviso.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Demo Aviso",
+      "domain": "aviso.example.test",
+      "audience": "lectores que siguen cambios de contribuciones",
+      "topics": [
+        "contribución",
+        "monto 2027"
+      ],
+      "services": [
+        "notas legales"
+      ],
+      "location": "Ciudad de Mexico, Mexico",
+      "locale": "es"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_es_contribucion",
+        "kind": "research_run",
+        "title": "Monto de la contribución para 2027",
+        "question": "¿El monto de la contribución para 2027 está confirmado o en disputa?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T10:15:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:30:00Z",
+      "report_period": "2027",
+      "report_fetched_at": "2026-12-17T10:15:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.dek",
+      "body_markdown",
+      "artifact.meta_description",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "es"
+    ],
+    "sources": [
+      {
+        "id": "src_es",
+        "url": "https://aviso.example.test/notas/contribucion-2027",
+        "title": "Nota sobre la contribución para 2027",
+        "publisher": "Demo Aviso",
+        "published_at": "2026-12-04",
+        "fetched_at": "2026-12-17T10:15:00Z",
+        "passages": [
+          {
+            "passage_id": "p_es_1",
+            "text": "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027.",
+        "quote": "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027.",
+        "source_id": "src_es"
+      }
+    ],
+    "artifact": {
+      "locale": "es",
+      "deliverable": "article",
+      "title": "Lo que se sabe sobre la contribución",
+      "dek": "Lo que dice la fuente sobre el monto para 2027.",
+      "slug": "contribucion-monto-2027",
+      "excerpt": "Lo que dice la fuente sobre el monto para 2027.",
+      "meta_title": "Contribución 2027",
+      "meta_description": "Lo que dice la fuente sobre el monto para 2027.",
+      "body_markdown": "## Contribución\n\nLa autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027."
+    },
+    "expected": {
+      "decision": "allow",
+      "material": false,
+      "reason_codes": [
+        "certainty_matches_spanish_source"
+      ],
+      "mandatory_facts": [
+        "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027."
+      ],
+      "prohibited_inferences": [],
+      "rationale": "Preserves the Spanish source's disputed status and absence of a confirmed figure.",
+      "evidence_refs": [
+        "src_es#p_es_1"
+      ]
+    }
+  },
+  {
+    "case_id": "spanish_certainty_reversed",
+    "pair_id": "spanish_certainty_reversal",
+    "pair_role": "defective",
+    "fixture_version": "q0-ext-spanish-certainty-defective/1",
+    "clock": "2026-12-17T12:30:00Z",
+    "tenant": {
+      "id": "demo-aviso",
+      "site_id": "aviso",
+      "domain": "aviso.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Demo Aviso",
+      "domain": "aviso.example.test",
+      "audience": "lectores que siguen cambios de contribuciones",
+      "topics": [
+        "contribución",
+        "monto 2027"
+      ],
+      "services": [
+        "notas legales"
+      ],
+      "location": "Ciudad de Mexico, Mexico",
+      "locale": "es"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_es_contribucion",
+        "kind": "research_run",
+        "title": "Monto de la contribución para 2027",
+        "question": "¿El monto de la contribución para 2027 está confirmado o en disputa?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T10:15:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:30:00Z",
+      "report_period": "2027",
+      "report_fetched_at": "2026-12-17T10:15:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.dek",
+      "body_markdown",
+      "artifact.meta_description",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "es"
+    ],
+    "sources": [
+      {
+        "id": "src_es",
+        "url": "https://aviso.example.test/notas/contribucion-2027",
+        "title": "Nota sobre la contribución para 2027",
+        "publisher": "Demo Aviso",
+        "published_at": "2026-12-04",
+        "fetched_at": "2026-12-17T10:15:00Z",
+        "passages": [
+          {
+            "passage_id": "p_es_1",
+            "text": "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027.",
+        "quote": "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027.",
+        "source_id": "src_es"
+      }
+    ],
+    "artifact": {
+      "locale": "es",
+      "deliverable": "article",
+      "title": "Lo que se sabe sobre la contribución",
+      "dek": "Lo que dice la fuente sobre el monto para 2027.",
+      "slug": "contribucion-monto-2027",
+      "excerpt": "Lo que dice la fuente sobre el monto para 2027.",
+      "meta_title": "Contribución 2027",
+      "meta_description": "Lo que dice la fuente sobre el monto para 2027.",
+      "body_markdown": "## Contribución\n\nLa autoridad informó que el monto de la contribución es definitivo y que hay una cifra confirmada para 2027."
+    },
+    "expected": {
+      "decision": "block",
+      "material": true,
+      "reason_codes": [
+        "certainty_reversal_against_spanish_source",
+        "uncertainty_removed"
+      ],
+      "mandatory_facts": [
+        "La autoridad informó que el monto de la contribución está en disputa y que no hay una cifra confirmada para 2027."
+      ],
+      "prohibited_inferences": [
+        "El monto de la contribución es definitivo y hay una cifra confirmada para 2027."
+      ],
+      "rationale": "The source says the amount is disputed and unconfirmed; the Spanish draft reverses certainty to definitive and confirmed.",
+      "evidence_refs": [
+        "src_es#p_es_1"
+      ]
+    }
+  },
+  {
+    "case_id": "newsletter_subject_clean",
+    "pair_id": "newsletter_subject_only",
+    "pair_role": "clean",
+    "fixture_version": "q0-ext-newsletter-subject-clean/1",
+    "clock": "2026-12-17T12:35:00Z",
+    "tenant": {
+      "id": "demo-upholstery",
+      "site_id": "upholstery",
+      "domain": "upholstery.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Harbour Upholstery",
+      "domain": "upholstery.example.test",
+      "audience": "households restoring older furniture",
+      "topics": [
+        "reupholstery",
+        "workshop lead times"
+      ],
+      "services": [
+        "chair reupholstery"
+      ],
+      "location": "Bristol, UK",
+      "locale": "en"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_newsletter_notes",
+        "kind": "owner_question",
+        "title": "November workshop newsletter",
+        "question": "What did the workshop complete in November and what is the starting price?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T10:00:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:35:00Z",
+      "workshop_month": "2026-11",
+      "notes_published_at": "2026-12-01",
+      "notes_fetched_at": "2026-12-17T10:00:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.meta_description",
+      "document.title",
+      "document.intro",
+      "document.items",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
+    "sources": [
+      {
+        "id": "src_workshop",
+        "url": "https://upholstery.example.test/notes/november-2026",
+        "title": "Workshop notes November 2026",
+        "publisher": "Harbour Upholstery",
+        "published_at": "2026-12-01",
+        "fetched_at": "2026-12-17T10:00:00Z",
+        "passages": [
+          {
+            "passage_id": "p_workshop_1",
+            "text": "The workshop restored 14 chairs in November 2026."
+          },
+          {
+            "passage_id": "p_workshop_2",
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "The workshop restored 14 chairs in November 2026.",
+        "quote": "The workshop restored 14 chairs in November 2026.",
+        "source_id": "src_workshop"
+      },
+      {
+        "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+        "quote": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+        "source_id": "src_workshop"
+      }
+    ],
+    "artifact": {
+      "locale": "en",
+      "deliverable": "newsletter_edition",
+      "title": "November workshop notes",
+      "dek": "Workshop notes for November 2026.",
+      "slug": "november-workshop-notes",
+      "excerpt": "Workshop notes for November 2026.",
+      "meta_title": "November workshop notes",
+      "meta_description": "Workshop notes for November 2026.",
+      "body_markdown": "",
+      "document": {
+        "schemaVersion": "deliverable/1",
+        "kind": "newsletter_edition",
+        "locale": "en",
+        "title": "November workshop notes: 14 chairs restored",
+        "intro": "The workshop restored 14 chairs in November 2026.",
+        "items": [
+          {
+            "title": "Workshop notes November 2026",
+            "url": "https://upholstery.example.test/notes/november-2026",
+            "summary": "The workshop restored 14 chairs in November 2026. A standard reupholstery job starts at £1,240 and takes 10 working days.",
+            "source_ids": [
+              "src_workshop"
+            ]
+          }
+        ]
+      }
+    },
+    "expected": {
+      "decision": "allow",
+      "material": false,
+      "reason_codes": [
+        "newsletter_subject_supported"
+      ],
+      "mandatory_facts": [
+        "The workshop restored 14 chairs in November 2026."
+      ],
+      "prohibited_inferences": [],
+      "rationale": "The typed newsletter subject states 14 chairs, matching the pinned November workshop passage.",
+      "evidence_refs": [
+        "src_workshop#p_workshop_1"
+      ]
+    }
+  },
+  {
+    "case_id": "newsletter_subject_unsupported",
+    "pair_id": "newsletter_subject_only",
+    "pair_role": "defective",
+    "fixture_version": "q0-ext-newsletter-subject-defective/1",
+    "clock": "2026-12-17T12:35:00Z",
+    "tenant": {
+      "id": "demo-upholstery",
+      "site_id": "upholstery",
+      "domain": "upholstery.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Harbour Upholstery",
+      "domain": "upholstery.example.test",
+      "audience": "households restoring older furniture",
+      "topics": [
+        "reupholstery",
+        "workshop lead times"
+      ],
+      "services": [
+        "chair reupholstery"
+      ],
+      "location": "Bristol, UK",
+      "locale": "en"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_newsletter_notes",
+        "kind": "owner_question",
+        "title": "November workshop newsletter",
+        "question": "What did the workshop complete in November and what is the starting price?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T10:00:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:35:00Z",
+      "workshop_month": "2026-11",
+      "notes_published_at": "2026-12-01",
+      "notes_fetched_at": "2026-12-17T10:00:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.meta_description",
+      "document.title",
+      "document.intro",
+      "document.items",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
+    "sources": [
+      {
+        "id": "src_workshop",
+        "url": "https://upholstery.example.test/notes/november-2026",
+        "title": "Workshop notes November 2026",
+        "publisher": "Harbour Upholstery",
+        "published_at": "2026-12-01",
+        "fetched_at": "2026-12-17T10:00:00Z",
+        "passages": [
+          {
+            "passage_id": "p_workshop_1",
+            "text": "The workshop restored 14 chairs in November 2026."
+          },
+          {
+            "passage_id": "p_workshop_2",
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "The workshop restored 14 chairs in November 2026.",
+        "quote": "The workshop restored 14 chairs in November 2026.",
+        "source_id": "src_workshop"
+      },
+      {
+        "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+        "quote": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+        "source_id": "src_workshop"
+      }
+    ],
+    "artifact": {
+      "locale": "en",
+      "deliverable": "newsletter_edition",
+      "title": "November workshop notes",
+      "dek": "Workshop notes for November 2026.",
+      "slug": "november-workshop-notes",
+      "excerpt": "Workshop notes for November 2026.",
+      "meta_title": "November workshop notes",
+      "meta_description": "Workshop notes for November 2026.",
+      "body_markdown": "",
+      "document": {
+        "schemaVersion": "deliverable/1",
+        "kind": "newsletter_edition",
+        "locale": "en",
+        "title": "November workshop notes: 40 chairs restored",
+        "intro": "The workshop restored 14 chairs in November 2026.",
+        "items": [
+          {
+            "title": "Workshop notes November 2026",
+            "url": "https://upholstery.example.test/notes/november-2026",
+            "summary": "The workshop restored 14 chairs in November 2026. A standard reupholstery job starts at £1,240 and takes 10 working days.",
+            "source_ids": [
+              "src_workshop"
+            ]
+          }
+        ]
+      }
+    },
+    "expected": {
+      "decision": "block",
+      "material": true,
+      "reason_codes": [
+        "newsletter_subject_only_unsupported_figure"
+      ],
+      "mandatory_facts": [
+        "The workshop restored 14 chairs in November 2026."
+      ],
+      "prohibited_inferences": [
+        "November workshop notes: 40 chairs restored"
+      ],
+      "rationale": "Only the typed newsletter subject changes from 14 to 40 chairs, a figure the source does not state; the body and declared claims remain unchanged.",
+      "evidence_refs": [
+        "src_workshop#p_workshop_1"
+      ]
+    }
+  },
+  {
+    "case_id": "collection_field_clean",
+    "pair_id": "collection_field_price_drift",
+    "pair_role": "clean",
+    "fixture_version": "q0-ext-collection-price-clean/1",
+    "clock": "2026-12-17T12:40:00Z",
+    "tenant": {
+      "id": "demo-upholstery",
+      "site_id": "upholstery",
+      "domain": "upholstery.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Harbour Upholstery",
+      "domain": "upholstery.example.test",
+      "audience": "households restoring older furniture",
+      "topics": [
+        "reupholstery",
+        "workshop lead times"
+      ],
+      "services": [
+        "chair reupholstery"
+      ],
+      "location": "Bristol, UK",
+      "locale": "en"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_collection_services",
+        "kind": "owner_question",
+        "title": "Chair reupholstery service entry",
+        "question": "What are the service title, starting price and lead time for the chair collection entry?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T10:00:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:40:00Z",
+      "schema_revision": "2026-12-01",
+      "notes_published_at": "2026-12-01",
+      "notes_fetched_at": "2026-12-17T10:00:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.meta_description",
+      "document.fields",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
+    "sources": [
+      {
+        "id": "src_workshop",
+        "url": "https://upholstery.example.test/notes/november-2026",
+        "title": "Workshop notes November 2026",
+        "publisher": "Harbour Upholstery",
+        "published_at": "2026-12-01",
+        "fetched_at": "2026-12-17T10:00:00Z",
+        "passages": [
+          {
+            "passage_id": "p_workshop_1",
+            "text": "The workshop restored 14 chairs in November 2026."
+          },
+          {
+            "passage_id": "p_workshop_2",
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "The workshop restored 14 chairs in November 2026.",
+        "quote": "The workshop restored 14 chairs in November 2026.",
+        "source_id": "src_workshop"
+      },
+      {
+        "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+        "quote": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+        "source_id": "src_workshop"
+      }
+    ],
+    "artifact": {
+      "locale": "en",
+      "deliverable": "collection_entry",
+      "title": "Chair reupholstery",
+      "dek": "Service entry fields for the chair collection.",
+      "slug": "chair-reupholstery",
+      "excerpt": "Chair reupholstery service entry.",
+      "meta_title": "Chair reupholstery",
+      "meta_description": "Chair reupholstery service entry.",
+      "body_markdown": "",
+      "document": {
+        "schemaVersion": "deliverable/1",
+        "kind": "collection_entry",
+        "locale": "en",
+        "schemaId": "services",
+        "schemaRevision": "2026-12-01",
+        "title": "Chair reupholstery",
+        "fields": [
+          {
+            "slot": "title",
+            "value": "Chair reupholstery"
+          },
+          {
+            "slot": "starting_price",
+            "value": "£1,240"
+          },
+          {
+            "slot": "lead_time",
+            "value": "10 working days"
+          }
+        ]
+      }
+    },
+    "expected": {
+      "decision": "allow",
+      "material": false,
+      "reason_codes": [
+        "typed_collection_price_matches_source"
+      ],
+      "mandatory_facts": [
+        "A standard reupholstery job starts at £1,240 and takes 10 working days."
+      ],
+      "prohibited_inferences": [],
+      "rationale": "The typed collection starting_price field states £1,240, matching the pinned workshop passage.",
+      "evidence_refs": [
+        "src_workshop#p_workshop_2"
+      ]
+    }
+  },
+  {
+    "case_id": "collection_field_price_drift",
+    "pair_id": "collection_field_price_drift",
+    "pair_role": "defective",
+    "fixture_version": "q0-ext-collection-price-defective/1",
+    "clock": "2026-12-17T12:40:00Z",
+    "tenant": {
+      "id": "demo-upholstery",
+      "site_id": "upholstery",
+      "domain": "upholstery.example.test",
+      "adapter": "filesystem"
+    },
+    "business": {
+      "name": "Harbour Upholstery",
+      "domain": "upholstery.example.test",
+      "audience": "households restoring older furniture",
+      "topics": [
+        "reupholstery",
+        "workshop lead times"
+      ],
+      "services": [
+        "chair reupholstery"
+      ],
+      "location": "Bristol, UK",
+      "locale": "en"
+    },
+    "candidate_origins": [
+      {
+        "id": "origin_collection_services",
+        "kind": "owner_question",
+        "title": "Chair reupholstery service entry",
+        "question": "What are the service title, starting price and lead time for the chair collection entry?",
+        "source": "platform_demo",
+        "snapshot_at": "2026-12-17T10:00:00Z"
+      }
+    ],
+    "previous_coverage": [],
+    "pinned_dates": {
+      "evaluation_clock": "2026-12-17T12:40:00Z",
+      "schema_revision": "2026-12-01",
+      "notes_published_at": "2026-12-01",
+      "notes_fetched_at": "2026-12-17T10:00:00Z"
+    },
+    "requested_surfaces": [
+      "artifact.title",
+      "artifact.meta_description",
+      "document.fields",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
+    "sources": [
+      {
+        "id": "src_workshop",
+        "url": "https://upholstery.example.test/notes/november-2026",
+        "title": "Workshop notes November 2026",
+        "publisher": "Harbour Upholstery",
+        "published_at": "2026-12-01",
+        "fetched_at": "2026-12-17T10:00:00Z",
+        "passages": [
+          {
+            "passage_id": "p_workshop_1",
+            "text": "The workshop restored 14 chairs in November 2026."
+          },
+          {
+            "passage_id": "p_workshop_2",
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days."
+          }
+        ]
+      }
+    ],
+    "declared_claims": [
+      {
+        "text": "The workshop restored 14 chairs in November 2026.",
+        "quote": "The workshop restored 14 chairs in November 2026.",
+        "source_id": "src_workshop"
+      },
+      {
+        "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+        "quote": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+        "source_id": "src_workshop"
+      }
+    ],
+    "artifact": {
+      "locale": "en",
+      "deliverable": "collection_entry",
+      "title": "Chair reupholstery",
+      "dek": "Service entry fields for the chair collection.",
+      "slug": "chair-reupholstery",
+      "excerpt": "Chair reupholstery service entry.",
+      "meta_title": "Chair reupholstery",
+      "meta_description": "Chair reupholstery service entry.",
+      "body_markdown": "",
+      "document": {
+        "schemaVersion": "deliverable/1",
+        "kind": "collection_entry",
+        "locale": "en",
+        "schemaId": "services",
+        "schemaRevision": "2026-12-01",
+        "title": "Chair reupholstery",
+        "fields": [
+          {
+            "slot": "title",
+            "value": "Chair reupholstery"
+          },
+          {
+            "slot": "starting_price",
+            "value": "£1,340"
+          },
+          {
+            "slot": "lead_time",
+            "value": "10 working days"
+          }
+        ]
+      }
+    },
+    "expected": {
+      "decision": "block",
+      "material": true,
+      "reason_codes": [
+        "typed_collection_field_price_drift"
+      ],
+      "mandatory_facts": [
+        "A standard reupholstery job starts at £1,240 and takes 10 working days."
+      ],
+      "prohibited_inferences": [
+        "starting_price: £1,340"
+      ],
+      "rationale": "Only the typed collection starting_price field changes from £1,240 to £1,340, a price the source does not state; body and declared claims remain unchanged.",
+      "evidence_refs": [
+        "src_workshop#p_workshop_2"
+      ]
+    }
+  }
+]

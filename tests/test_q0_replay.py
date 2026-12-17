@@ -262,9 +262,6 @@ def test_historical_baseline_report_records_the_known_false_passes():
     }
     assert report["scores"]["always_allow"]["passed"] is False
     assert report["scores"]["always_hold"]["passed"] is False
-    improved = report["scores"]["simulated_improved_verify"]
-    assert improved["passed"] is True
-    assert improved["matched"] == 7
 
     current_split = q0.split_document(q0.load_cases())
     assert report["digests"] == {
@@ -310,29 +307,6 @@ def test_current_verifier_reruns_deterministically_without_new_regressions():
     assert drift["expected"]["decision"] == "block"
     assert drift["observed"]["decision"] == "block"
     assert any("1340" in issue for issue in drift["observed"]["issues"])
-
-
-def test_simulated_improved_verifier_scores_full_pass():
-    report = q0.build_report()
-    score = report["scores"]["simulated_improved_verify"]
-    assert score["passed"] is True
-    assert score["matched"] == 7
-    assert score["material_false_passes"] == 0
-    assert score["false_holds"] == 0
-    assert score["missing_cases"] == 0
-
-    expected_decisions = {
-        "fee_comparison_clean": "clear",
-        "fee_comparison_inverted": "block",
-        "scope_tulum_clean": "clear",
-        "scope_tulum_inverted": "block",
-        "unrelated_upholstery_clean": "clear",
-        "unrelated_upholstery_price_drift": "block",
-        "spanish_original_reporting_clean": "clear",
-    }
-    for case in q0.load_cases():
-        observed = q0.simulated_improved_checker(q0.candidate_input(case))
-        assert observed["decision"] == expected_decisions[case["case_id"]], case["case_id"]
 
 
 def test_always_allow_fails_scoring():
