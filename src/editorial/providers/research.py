@@ -115,15 +115,24 @@ class DeepSeekDiscovery:
 
     @property
     def _headers(self) -> dict[str, str]:
+        gateway = llm.gateway_config()
+        if gateway is not None:
+            return llm.gateway_headers(gateway[1])
         if not self.api_key:
             raise ResearchError(
                 "DEEPSEEK_API_KEY is not set, so the editorial service cannot research a topic"
             )
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
+    def _tools_url(self, endpoint: str) -> str:
+        gateway = llm.gateway_config()
+        if gateway is not None:
+            return f"{gateway[0]}/deepseek/v1/tools/{endpoint}"
+        return f"{self.base_url}/v1/tools/{endpoint}"
+
     def _search(self, query: str, *, brief: Brief) -> list[dict[str, Any]]:
         data = _post_json(
-            f"{self.base_url}/v1/tools/search",
+            self._tools_url("search"),
             {
                 "query": query,
                 "count": self.per_query,
@@ -140,7 +149,7 @@ class DeepSeekDiscovery:
 
     def _fetch(self, url: str) -> tuple[str, str]:
         data = _post_json(
-            f"{self.base_url}/v1/tools/fetch",
+            self._tools_url("fetch"),
             {"url": url},
             headers=self._headers,
             timeout=self.timeout,
@@ -204,6 +213,37 @@ class DeepSeekDiscovery:
             f"Angle: {brief.topic.angle}"
         )
 
+    def _gateway_deep_search(
+        self, payload: dict[str, Any], gateway: tuple[str, str]
+    ) -> dict[str, Any]:
+        base_url, token = gateway
+        body = {key: value for key, value in payload.items() if key != "stream"}
+        last: Exception | None = None
+        for attempt in range(3):
+            result = llm.gateway_chat_completion(
+                base_url=base_url,
+                token=token,
+                model=llm.gateway_model("deepseek", self.model),
+                body=body,
+                timeout=self.research_timeout,
+            )
+            if result.status_code in {429, 500, 502, 503, 504}:
+                last = ResearchError(f"gateway returned {result.status_code}")
+                time.sleep(1 + attempt)
+                continue
+            if result.status_code != 200:
+                raise ResearchError(
+                    f"gateway returned {result.status_code}: {result.text[:200]}"
+                )
+            try:
+                data = result.json()
+            except ValueError as exc:
+                raise ResearchError("gateway returned invalid JSON") from exc
+            if not isinstance(data, dict):
+                raise ResearchError("gateway returned no JSON object")
+            return data
+        raise ResearchError(f"chat/completions could not be reached: {last}")
+
     def _deep_search(self, brief: Brief) -> tuple[list[dict[str, Any]], list[str]]:
         """Pages the model searched for, opened and cited, in the order it used them."""
         payload = {
@@ -214,12 +254,16 @@ class DeepSeekDiscovery:
             "stream": False,
         }
         try:
-            data = _post_json(
-                f"{self.base_url}/chat/completions",
-                payload,
-                headers=self._headers,
-                timeout=self.research_timeout,
-            )
+            gateway = llm.gateway_config()
+            if gateway is not None:
+                data = self._gateway_deep_search(payload, gateway)
+            else:
+                data = _post_json(
+                    f"{self.base_url}/chat/completions",
+                    payload,
+                    headers=self._headers,
+                    timeout=self.research_timeout,
+                )
         except ResearchError as exc:
             return [], [str(exc)]
         choices = data.get("choices") or [{}]
@@ -565,7 +609,7 @@ def build_discovery(settings: Any) -> DeepSeekDiscovery | None:
     discovery, and a brief that names only a topic fails loudly in ``gather``.
     """
     api_key = str(getattr(settings, "deepseek_api_key", "") or "").strip()
-    if not api_key:
+    if not api_key and llm.gateway_config() is None:
         return None
     return DeepSeekDiscovery(
         api_key=api_key,

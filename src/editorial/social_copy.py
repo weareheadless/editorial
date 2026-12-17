@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from .providers import llm
 from .providers.writer import WriterError
 from .social import _shape_issues
 
@@ -309,7 +310,8 @@ class OpenAIWriter:
         method: dict | None = None,
         caption_job: str = "",
     ) -> SocialCopy:
-        if not self.api_key:
+        gateway = llm.gateway_config()
+        if gateway is None and not self.api_key:
             raise SocialCopyError("EDITORIAL_LLM_API_KEY is not set")
         messages: list[dict] = [
             {"role": "system", "content": SYSTEM},
@@ -342,17 +344,28 @@ class OpenAIWriter:
         # completion, not a verdict on the subject, so it is retried.
         for _ in range(3):
             try:
-                response = httpx.post(
-                    f"{self.base_url}/chat/completions",
-                    json=payload,
-                    timeout=self.timeout,
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "User-Agent": "EditorialSocial/1.0",
-                    },
-                )
-                response.raise_for_status()
-                content = response.json()["choices"][0]["message"]["content"]
+                if gateway is not None:
+                    result = llm.gateway_chat_completion(
+                        base_url=gateway[0],
+                        token=gateway[1],
+                        model=_gateway_model_for(self.base_url, self.model),
+                        body=payload,
+                        timeout=self.timeout,
+                    )
+                    result.raise_for_status()
+                    content = result.json()["choices"][0]["message"]["content"]
+                else:
+                    response = httpx.post(
+                        f"{self.base_url}/chat/completions",
+                        json=payload,
+                        timeout=self.timeout,
+                        headers={
+                            "Authorization": f"Bearer {self.api_key}",
+                            "User-Agent": "EditorialSocial/1.0",
+                        },
+                    )
+                    response.raise_for_status()
+                    content = response.json()["choices"][0]["message"]["content"]
                 copy = parse_copy(content)
                 # A kicker is not required to name a place. This used to refuse a
                 # post whose subject had a place in it unless the kicker repeated it,
@@ -410,8 +423,25 @@ class FakeWriter:
         )
 
 
+def _gateway_model_for(base_url: str, model: str) -> str:
+    if model.startswith(("custom-opencode-go/", "custom-commandcode/", "openrouter/")):
+        return model
+    host = ""
+    try:
+        host = (base_url.split("://", 1)[-1].split("/", 1)[0]).lower()
+    except (AttributeError, IndexError):
+        host = ""
+    name = {
+        "opencode.ai": "opencode",
+        "commandcode.ai": "commandcode",
+        "openrouter.ai": "openrouter",
+        "deepseek.com": "deepseek",
+    }.get(host, "openrouter")
+    return llm.gateway_model(name, model)
+
+
 def build_social_copy(settings) -> OpenAIWriter | FakeWriter:
-    if settings.llm_api_key:
+    if settings.llm_api_key or llm.gateway_config() is not None:
         return OpenAIWriter(
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key,

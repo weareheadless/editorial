@@ -25,6 +25,8 @@ def _no_host_llm_credentials(tmp_path_factory, monkeypatch):
         "LLM_KEYS_FILE", str(tmp_path_factory.mktemp("llm") / "missing.env")
     )
     monkeypatch.delenv("LLM_CHAIN", raising=False)
+    monkeypatch.delenv("AI_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("AI_GATEWAY_TOKEN", raising=False)
     for name in ("OPENCODE", "COMMANDCODE", "OPENROUTER"):
         monkeypatch.delenv(f"LLM_{name}_BASE_URL", raising=False)
         monkeypatch.delenv(f"LLM_{name}_MODEL", raising=False)

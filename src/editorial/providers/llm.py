@@ -20,6 +20,7 @@ default is `opencode,commandcode,openrouter`, the order the platform's own
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import uuid
@@ -50,6 +51,194 @@ class Provider:
     # Never in a repr: a dataclass is printed in debugging and in tracebacks.
     api_key: str = field(repr=False)
     model: str
+    # True when base_url/api_key point at the AI Gateway rather than the provider.
+    gateway: bool = False
+
+
+# AI Gateway model names carry the provider prefix. BYOK keys live in the gateway,
+# so the caller holds only the one gateway token.
+GATEWAY_MODEL_PREFIX = {
+    "opencode": "custom-opencode-go",
+    "commandcode": "custom-commandcode",
+    "openrouter": "openrouter",
+    "deepseek": "deepseek",
+}
+GATEWAY_REQUEST_TIMEOUT_MS = 1800000
+
+
+def gateway_config() -> tuple[str, str] | None:
+    """The gateway base URL and token, or None when the direct path is in use.
+
+    Presence of both switches transport; with either missing the old per-provider
+    key path is unchanged so a rollout (or rollback) is just the env.
+    """
+    url = os.getenv("AI_GATEWAY_URL", "").strip().rstrip("/")
+    token = os.getenv("AI_GATEWAY_TOKEN", "").strip()
+    if url and token:
+        return url, token
+    return None
+
+
+def gateway_model(name: str, model: str) -> str:
+    prefix = GATEWAY_MODEL_PREFIX.get(name, name)
+    return f"{prefix}/{model}"
+
+
+def gateway_headers(token: str, *, session: bool = False) -> dict[str, str]:
+    headers = {
+        "cf-aig-authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+        "cf-aig-collect-log": "false",
+        "cf-aig-request-timeout": str(GATEWAY_REQUEST_TIMEOUT_MS),
+    }
+    if session:
+        headers["x-opencode-session"] = f"editorial-{uuid.uuid4().hex}"
+    return headers
+
+
+class _GatewayResult:
+    """The small part of an httpx.Response the chat loop consumes."""
+
+    def __init__(self, status_code: int, text: str = "", data: dict | None = None):
+        self.status_code = status_code
+        self.text = text
+        self._data = data
+
+    def json(self):
+        if self._data is None:
+            raise ValueError("no JSON body")
+        return self._data
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            request = httpx.Request("POST", "https://gateway.invalid")
+            raise httpx.HTTPStatusError(
+                f"{self.status_code} {self.text[:300]}",
+                request=request,
+                response=httpx.Response(self.status_code, request=request, text=self.text),
+            )
+
+
+class _MidStreamError(Exception):
+    """The stream failed after a 200: retried like a 5xx, not treated as a reply."""
+
+
+def _assemble_sse(chunks: Iterable[bytes | str], deadline: float) -> dict[str, Any]:
+    """Collect an OpenAI-style SSE stream into one completion body.
+
+    Chunks may split lines or events anywhere; the buffer is incrementally cut at
+    blank-line event boundaries. An error event, malformed event, or a stream
+    that closes without a finish_reason/[DONE] raises _MidStreamError so the
+    caller's retry path treats it exactly like a transient 5xx.
+    """
+    content: list[str] = []
+    finish_reason: str | None = None
+    usage: dict[str, Any] | None = None
+    extra: dict[str, list[Any]] = {}
+    done = False
+    buffer = ""
+
+    def consume_event(event: str):
+        nonlocal finish_reason, usage, done
+        data_lines = []
+        for line in event.split("\n"):
+            if line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if not data_lines:
+            return
+        payload = "\n".join(part for part in data_lines if part)
+        if payload == "[DONE]":
+            done = True
+            return
+        try:
+            obj = json.loads(payload)
+        except ValueError as exc:
+            raise _MidStreamError(f"unreadable stream event: {exc}") from exc
+        if not isinstance(obj, dict):
+            return
+        if obj.get("error"):
+            raise _MidStreamError(str(obj.get("error")))
+        if isinstance(obj.get("usage"), dict):
+            usage = obj["usage"]
+        choices = obj.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return
+        first = choices[0]
+        if not isinstance(first, dict):
+            return
+        if first.get("finish_reason") is not None:
+            finish_reason = first["finish_reason"]
+        delta = first.get("delta")
+        if isinstance(delta, dict):
+            if isinstance(delta.get("content"), str):
+                content.append(delta["content"])
+            for key in ("server_tool_calls", "annotations", "tool_calls"):
+                value = delta.get(key)
+                if isinstance(value, list):
+                    extra.setdefault(key, []).extend(value)
+        message = first.get("message")
+        if isinstance(message, dict):
+            if isinstance(message.get("content"), str):
+                content.append(message["content"])
+            for key in ("server_tool_calls", "annotations", "tool_calls"):
+                value = message.get(key)
+                if isinstance(value, list):
+                    extra.setdefault(key, []).extend(value)
+
+    for raw in chunks:
+        if time.monotonic() > deadline:
+            raise httpx.ReadTimeout("gateway stream exceeded the read deadline")
+        piece = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+        buffer += piece.replace("\r\n", "\n").replace("\r", "\n")
+        while "\n\n" in buffer:
+            event, buffer = buffer.split("\n\n", 1)
+            consume_event(event)
+            if done:
+                break
+        if done:
+            break
+    if not done and buffer.strip():
+        consume_event(buffer)
+    if not done and finish_reason is None:
+        raise _MidStreamError("stream ended before completion")
+    message: dict[str, Any] = {"role": "assistant", "content": "".join(content)}
+    for key, values in extra.items():
+        message[key] = values
+    data: dict[str, Any] = {
+        "choices": [{"message": message, "finish_reason": finish_reason}],
+    }
+    if usage is not None:
+        data["usage"] = usage
+    return data
+
+
+def gateway_chat_completion(
+    *,
+    base_url: str,
+    token: str,
+    model: str,
+    body: dict[str, Any],
+    timeout: float,
+    session: bool = False,
+) -> _GatewayResult:
+    """One streaming chat call through the AI Gateway, assembled to one body."""
+    deadline = time.monotonic() + timeout
+    payload = dict(body)
+    payload["model"] = model
+    payload["stream"] = True
+    headers = gateway_headers(token, session=session)
+    url = f"{base_url.rstrip('/')}/compat/chat/completions"
+    try:
+        with httpx.stream("POST", url, json=payload, timeout=timeout, headers=headers) as response:
+            if response.status_code != 200:
+                raw = response.read()
+                text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+                return _GatewayResult(response.status_code, text[:4000])
+            data = _assemble_sse(response.iter_bytes(), deadline)
+            return _GatewayResult(200, "", data)
+    except _MidStreamError as exc:
+        return _GatewayResult(502, f"stream error: {exc}")
 
 
 # Where each key is used, and which model that gateway answers to. The key is
@@ -247,15 +436,36 @@ def chain(*, keys_file: str | None = None, order: Iterable[str] | None = None) -
 
     A provider with no key in the file is skipped rather than carried as a
     certainty of failure: the file is shared, and one account missing from one
-    host is a normal state, not a misconfiguration to fail on.
+    host is a normal state, not a misconfiguration to fail on. When the AI
+    Gateway env is present the gateway token is the only credential, so every
+    provider in the order is available without a key in the host file.
     """
     path = keys_file or os.getenv("LLM_KEYS_FILE", DEFAULT_KEYS_FILE)
     keys = _read_env(path)
+    gateway = gateway_config()
     wanted = [item.strip().lower() for item in (order or os.getenv("LLM_CHAIN", "").split(",")) if item.strip()]
     if not wanted:
         wanted = list(DEFAULT_ORDER)
     providers: list[Provider] = []
     for name in wanted:
+        if gateway is not None:
+            if name not in PROVIDERS:
+                continue
+            _base, default_model = PROVIDERS[name]
+            model = _model_override(name) or default_model
+            if not model:
+                continue
+            base, token = gateway
+            providers.append(
+                Provider(
+                    name=name,
+                    base_url=base,
+                    api_key=token,
+                    model=model,
+                    gateway=True,
+                )
+            )
+            continue
         key = keys.get(name.upper(), "").strip()
         if not key:
             continue
@@ -411,46 +621,77 @@ def chat(
             body = dict(payload or {})
             if has_max_tokens and max_tokens is not None:
                 body["max_tokens"] = max_tokens
-            body["model"] = provider.model
+            if provider.gateway:
+                body["model"] = gateway_model(provider.name, provider.model)
+            else:
+                body["model"] = provider.model
             body["messages"] = messages
-            headers = {
-                "Authorization": f"Bearer {provider.api_key}",
-                "Content-Type": "application/json",
-                "User-Agent": USER_AGENT,
-            }
-            if provider.name == "opencode":
-                # The opencode-go gateway requires a session id; it carries no
-                # credential, only a per-request trace identity.
-                headers["x-opencode-session"] = f"editorial-{uuid.uuid4().hex}"
-
-            try:
-                response = httpx.post(
-                    f"{provider.base_url}/chat/completions",
-                    json=body,
-                    timeout=timeout,
-                    headers=headers,
-                )
-            except httpx.HTTPError as exc:
-                # A dropped connection is the provider's failure too: the next
-                # attempt or the next account may well answer, and a weekly run
-                # should not lose the week to it.
-                kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
-                detail = f"{type(exc).__name__}: {exc}"
-                skipped.append(
-                    _skipped(
-                        provider,
-                        kind=kind,
-                        elapsed_ms=_elapsed_ms(started),
-                        detail=detail,
-                        secrets=secrets,
-                        attempt=attempt,
+            if provider.gateway:
+                try:
+                    response = gateway_chat_completion(
+                        base_url=provider.base_url,
+                        token=provider.api_key,
+                        model=body["model"],
+                        body=body,
+                        timeout=timeout,
+                        session=provider.name == "opencode",
                     )
-                )
-                reasons.append(f"{provider.name}: {detail}")
-                if attempt < UNUSABLE_RETRIES_PER_PROVIDER:
-                    _pause(_retry_wait(attempt), sleep)
-                    continue
-                break
+                except httpx.HTTPError as exc:
+                    kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
+                    detail = f"{type(exc).__name__}: {exc}"
+                    skipped.append(
+                        _skipped(
+                            provider,
+                            kind=kind,
+                            elapsed_ms=_elapsed_ms(started),
+                            detail=detail,
+                            secrets=secrets,
+                            attempt=attempt,
+                        )
+                    )
+                    reasons.append(f"{provider.name}: {detail}")
+                    if attempt < UNUSABLE_RETRIES_PER_PROVIDER:
+                        _pause(_retry_wait(attempt), sleep)
+                        continue
+                    break
+            else:
+                headers = {
+                    "Authorization": f"Bearer {provider.api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": USER_AGENT,
+                }
+                if provider.name == "opencode":
+                    # The opencode-go gateway requires a session id; it carries no
+                    # credential, only a per-request trace identity.
+                    headers["x-opencode-session"] = f"editorial-{uuid.uuid4().hex}"
+                try:
+                    response = httpx.post(
+                        f"{provider.base_url}/chat/completions",
+                        json=body,
+                        timeout=timeout,
+                        headers=headers,
+                    )
+                except httpx.HTTPError as exc:
+                    # A dropped connection is the provider's failure too: the next
+                    # attempt or the next account may well answer, and a weekly run
+                    # should not lose the week to it.
+                    kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
+                    detail = f"{type(exc).__name__}: {exc}"
+                    skipped.append(
+                        _skipped(
+                            provider,
+                            kind=kind,
+                            elapsed_ms=_elapsed_ms(started),
+                            detail=detail,
+                            secrets=secrets,
+                            attempt=attempt,
+                        )
+                    )
+                    reasons.append(f"{provider.name}: {detail}")
+                    if attempt < UNUSABLE_RETRIES_PER_PROVIDER:
+                        _pause(_retry_wait(attempt), sleep)
+                        continue
+                    break
 
             if response.status_code == 200:
                 try:
