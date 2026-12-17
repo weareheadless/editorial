@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 
 def utcnow() -> datetime:
@@ -533,6 +533,40 @@ class Brief(BaseModel):
         return self
 
 
+EXCERPT_DIGEST_VERSION = "excerpt/1"
+
+
+def compute_excerpt_digest(
+    passage_ids: list[str], passages: list[str], text: str
+) -> str:
+    """Versioned digest of one source's exact retained excerpt.
+
+    ``Source.sha256`` stays the upstream document's identity.  A manifest can
+    select different passage subsets from the same document in two executions,
+    so the retained text needs its own key: the canonical ordered passage
+    id/text pairs plus the exact stored text (including its framing).  The
+    version is part of both the payload and the returned prefix so a future
+    framing change cannot silently collide with rows stored by this version.
+    """
+    pairs: list[dict[str, str]] = []
+    for index in range(max(len(passages), len(passage_ids))):
+        pairs.append(
+            {
+                "passageId": passage_ids[index] if index < len(passage_ids) else "",
+                "text": passages[index] if index < len(passages) else "",
+            }
+        )
+    payload = {
+        "schemaVersion": EXCERPT_DIGEST_VERSION,
+        "storedText": text,
+        "passages": pairs,
+    }
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return f"{EXCERPT_DIGEST_VERSION}:sha256:" + hashlib.sha256(
+        canonical.encode("utf-8")
+    ).hexdigest()
+
+
 class Source(BaseModel):
     id: str
     url: str = ""
@@ -541,6 +575,7 @@ class Source(BaseModel):
     publisher: str = ""
     published_at: str = ""
     fetched_at: str = ""
+    # The upstream document's identity.  Manifest excerpts do not replace it.
     sha256: str = ""
     text: str = Field(default="", exclude=True)
     passages: list[str] = Field(default_factory=list)
@@ -549,6 +584,17 @@ class Source(BaseModel):
     # passages of one page apart; an empty entry is a passage with no id (every
     # source read through the URL or bundle paths has none).
     passage_ids: list[str] = Field(default_factory=list)
+    # Optional digest of the exact ordered passage ids/texts and stored text
+    # framing, set on manifest-derived sources and used as their source_texts
+    # key.  Empty means the older/direct path keyed by ``sha256``.
+    excerpt_digest: str = ""
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_excerpt_digest(self, handler: Any) -> Any:
+        data = handler(self)
+        if isinstance(data, dict) and not self.excerpt_digest:
+            data.pop("excerpt_digest", None)
+        return data
 
 
 class Claim(BaseModel):
