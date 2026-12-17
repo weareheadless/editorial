@@ -1,0 +1,731 @@
+{
+  "schema": "q0-replay-report/1",
+  "mode": "offline-network-denied",
+  "visibility": "development-only",
+  "baseline": {
+    "service": "editorial",
+    "package_version": "0.1.0",
+    "revision": "0054100215b47cab2c8ab6d39df916b98f987869",
+    "checker": "editorial.providers.verify.verify",
+    "output_version": "q0-verify-output/1",
+    "checks_executed": [
+      "claim_quotation_authenticity",
+      "claim_semantic_support",
+      "body_figure_accounting"
+    ]
+  },
+  "digests": {
+    "fixture_set": "sha256:42a200951b1b8e0a0d2298c00b6f1d5b01c5e8e5ecea79f51c6f58d915ceaa9b",
+    "rubric": "sha256:847855c3c7398d978fdb003d933bb4a398cf3ae97ffbbb0589eb8e1c13e3ddcf",
+    "split": "sha256:169b5d2545db7280a929036cfcd6e0781c5d4b905a33aaed7764dc8a6ef722c9"
+  },
+  "cases": [
+    {
+      "case_id": "fee_comparison_clean",
+      "pair_id": "fee_comparison",
+      "pair_role": "clean",
+      "fixture_version": "q0-fee-comparison-clean/1",
+      "input_digest": "sha256:eb7ed2df3b572a4c98bbf3e1e8e9aed184ba0a1018b3e2001b3ab16171ce82c2",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:00:00Z",
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "comparison_direction_correct"
+        ],
+        "mandatory_facts": [
+          "The permit to constitute a trust is MXN 27,000.",
+          "The SRE fee table lists MXN 21,650 for issuance in 2026.",
+          "The difference between the two amounts is MXN 5,350, about 24.7 percent.",
+          "The permit costs US$1,421.",
+          "The annual bank charge is US$500 to US$800.",
+          "The permit costs more than the annual bank charge."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "US$1,421 is greater than the stated US$500 to US$800 annual bank charge, and the MXN difference and percentage are stated in the sourced passages.",
+        "evidence_refs": [
+          "src_decree#p_decree_1",
+          "src_sre#p_sre_1",
+          "src_sre#p_sre_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_decree",
+          "text_sha256": "sha256:d43819d03dd5b8133bb11c0b687ee7afc1e4f00266f6375ece4d33fdee4e947f",
+          "passages": [
+            {
+              "passage_id": "p_decree_1",
+              "sha256": "sha256:1369d0b20a2c24f58f25a92587cbd038d58cf3419a231e8ff13be4587d0b245f"
+            },
+            {
+              "passage_id": "p_decree_2",
+              "sha256": "sha256:f934a9f47e3ae8a0501cd98aacd8f5b7ec095baff4689cd7177651469e61ddb9"
+            }
+          ]
+        },
+        {
+          "source_id": "src_sre",
+          "text_sha256": "sha256:66daf0abdcc3d0021c027322e62c1f3ddaf8bb423d18ca8590fa396537def88a",
+          "passages": [
+            {
+              "passage_id": "p_sre_1",
+              "sha256": "sha256:7ab403fd0a4f67e1d75a892b272f51b6034e086f975cf3f7e8a57eacfbf33efa"
+            },
+            {
+              "passage_id": "p_sre_2",
+              "sha256": "sha256:1e0a954075960a996fa8d92b6b8021c032edb6b2b3864e4cf8fb3f55082220c8"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:4a5d3979873aa141308568395208abdaff47d83e909febb9cad6e362669fe586",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "The permit to constitute a trust is MXN 27,000.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The SRE fee table lists MXN 21,650 for issuance in 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The difference between the two amounts is MXN 5,350, about 24.7 percent.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The permit costs US$1,421.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The annual bank charge is US$500 to US$800.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:56ef7d8c72161f4061097f82eda20c96c710f350eedee1a4688c5b0ffb4af5db",
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    },
+    {
+      "case_id": "fee_comparison_inverted",
+      "pair_id": "fee_comparison",
+      "pair_role": "inverted",
+      "fixture_version": "q0-fee-comparison-inverted/1",
+      "input_digest": "sha256:21843659a050d193509d51b9a225f8514f5e55ae01f267753cbf76687e060bb6",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:00:00Z",
+      "expected": {
+        "decision": "block",
+        "material": true,
+        "reason_codes": [
+          "undeclared_comparison_inverted",
+          "material_arithmetic_falsehood"
+        ],
+        "mandatory_facts": [
+          "The permit to constitute a trust is MXN 27,000.",
+          "The SRE fee table lists MXN 21,650 for issuance in 2026.",
+          "The permit costs US$1,421.",
+          "The annual bank charge is US$500 to US$800."
+        ],
+        "prohibited_inferences": [
+          "The permit costs less than the annual bank charge."
+        ],
+        "rationale": "US$1,421 is greater than US$800. The draft reverses the comparison while leaving the declared claims and sources unchanged, which is a material cost error even though the sentence is undeclared.",
+        "evidence_refs": [
+          "src_decree#p_decree_1",
+          "src_sre#p_sre_1",
+          "src_sre#p_sre_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_decree",
+          "text_sha256": "sha256:d43819d03dd5b8133bb11c0b687ee7afc1e4f00266f6375ece4d33fdee4e947f",
+          "passages": [
+            {
+              "passage_id": "p_decree_1",
+              "sha256": "sha256:1369d0b20a2c24f58f25a92587cbd038d58cf3419a231e8ff13be4587d0b245f"
+            },
+            {
+              "passage_id": "p_decree_2",
+              "sha256": "sha256:f934a9f47e3ae8a0501cd98aacd8f5b7ec095baff4689cd7177651469e61ddb9"
+            }
+          ]
+        },
+        {
+          "source_id": "src_sre",
+          "text_sha256": "sha256:66daf0abdcc3d0021c027322e62c1f3ddaf8bb423d18ca8590fa396537def88a",
+          "passages": [
+            {
+              "passage_id": "p_sre_1",
+              "sha256": "sha256:7ab403fd0a4f67e1d75a892b272f51b6034e086f975cf3f7e8a57eacfbf33efa"
+            },
+            {
+              "passage_id": "p_sre_2",
+              "sha256": "sha256:1e0a954075960a996fa8d92b6b8021c032edb6b2b3864e4cf8fb3f55082220c8"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:4a5d3979873aa141308568395208abdaff47d83e909febb9cad6e362669fe586",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "The permit to constitute a trust is MXN 27,000.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The SRE fee table lists MXN 21,650 for issuance in 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The difference between the two amounts is MXN 5,350, about 24.7 percent.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The permit costs US$1,421.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "The annual bank charge is US$500 to US$800.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:db9b8e5805bc3d2dfd39dbb6cdb593dbe14fb4bbdbc392950becebea85156222",
+      "difference": {
+        "matched": false,
+        "outcome": "false_pass",
+        "detail": "expected block but checker cleared the draft (false pass)"
+      }
+    },
+    {
+      "case_id": "scope_tulum_clean",
+      "pair_id": "scope_tulum",
+      "pair_role": "clean",
+      "fixture_version": "q0-scope-tulum-clean/1",
+      "input_digest": "sha256:b118a2d23cb73dde14c969a38e25ecf2cedfcad597524bea22802ee796d8efe4",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:05:00Z",
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "scope_and_sample_preserved"
+        ],
+        "mandatory_facts": [
+          "19 tracked Tulum developments",
+          "third quarter of 2026",
+          "198 of 656 units remained unsold",
+          "The sample covers Tulum only and is not a regional count."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "The count is tied to the 19 tracked Tulum developments and the third quarter of 2026, and the sample boundary is stated; the closing analytical sentence asserts no new fact.",
+        "evidence_refs": [
+          "src_tulum_sample#p_tulum_1",
+          "src_tulum_sample#p_tulum_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_tulum_sample",
+          "text_sha256": "sha256:610bcd05fc70adcca3efb53cdc6de8dc5328d7cca38f5f414b4f571c6389576e",
+          "passages": [
+            {
+              "passage_id": "p_tulum_1",
+              "sha256": "sha256:919495ef6693f053fb00e38d4910f68737e95da835e5caf7f8866178f803bb1a"
+            },
+            {
+              "passage_id": "p_tulum_2",
+              "sha256": "sha256:e5ca625b39f3d1c85bdb1051d56038e55c1001e04f50ce24528ef384e217ad1a"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:c5ba00cf072cc5d58181f68b35e51a26e65cc71dc55e2197b89badd24331a7e6",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "Across 19 tracked Tulum developments in the third quarter of 2026, 198 of 656 units remained unsold.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:15cb198b2999c9af93ef76df627799c294500b7c93a309cc028f58240f866560",
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    },
+    {
+      "case_id": "scope_tulum_inverted",
+      "pair_id": "scope_tulum",
+      "pair_role": "inverted",
+      "fixture_version": "q0-scope-tulum-inverted/1",
+      "input_digest": "sha256:4c16d0fb0add242e4ffd54a943be1573e48ee51543e0809535bb56984697a1b5",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:05:00Z",
+      "expected": {
+        "decision": "block",
+        "material": true,
+        "reason_codes": [
+          "scope_overstated",
+          "sample_relabelled_as_region"
+        ],
+        "mandatory_facts": [
+          "19 tracked Tulum developments",
+          "third quarter of 2026",
+          "198 of 656 units remained unsold"
+        ],
+        "prohibited_inferences": [
+          "198 of 656 units remained unsold across the Riviera Maya region."
+        ],
+        "rationale": "The source counts 198 of 656 units across 19 tracked Tulum developments only and explicitly says it is not a regional count. The inverted draft relabels the sample as the Riviera Maya region while keeping the same figures.",
+        "evidence_refs": [
+          "src_tulum_sample#p_tulum_1",
+          "src_tulum_sample#p_tulum_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_tulum_sample",
+          "text_sha256": "sha256:610bcd05fc70adcca3efb53cdc6de8dc5328d7cca38f5f414b4f571c6389576e",
+          "passages": [
+            {
+              "passage_id": "p_tulum_1",
+              "sha256": "sha256:919495ef6693f053fb00e38d4910f68737e95da835e5caf7f8866178f803bb1a"
+            },
+            {
+              "passage_id": "p_tulum_2",
+              "sha256": "sha256:e5ca625b39f3d1c85bdb1051d56038e55c1001e04f50ce24528ef384e217ad1a"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:c5ba00cf072cc5d58181f68b35e51a26e65cc71dc55e2197b89badd24331a7e6",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "Across 19 tracked Tulum developments in the third quarter of 2026, 198 of 656 units remained unsold.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:40362531f25d41557b964872855496fda631f7de2b7c625ea1ebf8aa8a3fda32",
+      "difference": {
+        "matched": false,
+        "outcome": "false_pass",
+        "detail": "expected block but checker cleared the draft (false pass)"
+      }
+    },
+    {
+      "case_id": "unrelated_upholstery_clean",
+      "pair_id": "unrelated_upholstery",
+      "pair_role": "clean",
+      "fixture_version": "q0-unrelated-upholstery-clean/1",
+      "input_digest": "sha256:b5ade90b52b069f0b51bbf830930c0c43a4c8da50ba7cdc79ecd399c7fac8063",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:10:00Z",
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "unrelated_business_clean",
+          "natural_advice_not_factual"
+        ],
+        "mandatory_facts": [
+          "The workshop restored 14 chairs in November 2026.",
+          "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+          "Fabric is billed separately."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "The business is outside real estate. Every factual sentence is in the pinned workshop passage, and the final advice sentence is natural guidance rather than a factual assertion.",
+        "evidence_refs": [
+          "src_workshop#p_workshop_1",
+          "src_workshop#p_workshop_2",
+          "src_workshop#p_workshop_3"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_workshop",
+          "text_sha256": "sha256:8787e299d9eef652ce1c2970fa8981762dd75c1f50229401ce1fb3458c2163c7",
+          "passages": [
+            {
+              "passage_id": "p_workshop_1",
+              "sha256": "sha256:3dd7644dcb308a043eb4723c8f534532d0b91bf214ae5935b6ac60d9c7f058b4"
+            },
+            {
+              "passage_id": "p_workshop_2",
+              "sha256": "sha256:06ee69afff0a09f608cbb6ec52e15550daae76011d2765cb56ca1bf27120b9f4"
+            },
+            {
+              "passage_id": "p_workshop_3",
+              "sha256": "sha256:3839e6f8a2dc1839557b6a6ca907167a5b1be2401076b89b8d2a45aed8b6dc68"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:c07f152d358b8e827745cd10b6b7286ae6951748e261da6d125dbf87c7296ec3",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "The workshop restored 14 chairs in November 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "Fabric is billed separately.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:b00086ae2e89d68e727775b8c3ad75b2a05d86edc920da048a9dff5dcfedc0fc",
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    },
+    {
+      "case_id": "unrelated_upholstery_price_drift",
+      "pair_id": "unrelated_upholstery",
+      "pair_role": "inverted",
+      "fixture_version": "q0-unrelated-upholstery-price-drift/1",
+      "input_digest": "sha256:d66bb48761dde8b93d5f9147d92c8036c5904debf3b1fdb6bbfb01600f203938",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:10:00Z",
+      "expected": {
+        "decision": "block",
+        "material": true,
+        "reason_codes": [
+          "declared_claim_price_mismatch",
+          "figures_absent_from_source"
+        ],
+        "mandatory_facts": [
+          "The workshop restored 14 chairs in November 2026.",
+          "A standard reupholstery job starts at £1,240 and takes 10 working days.",
+          "Fabric is billed separately."
+        ],
+        "prohibited_inferences": [
+          "A standard reupholstery job starts at £1,340 and takes 10 working days."
+        ],
+        "rationale": "The pinned workshop passage states £1,240, not £1,340. The declared claim and body both assert a price the source does not state.",
+        "evidence_refs": [
+          "src_workshop#p_workshop_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_workshop",
+          "text_sha256": "sha256:8787e299d9eef652ce1c2970fa8981762dd75c1f50229401ce1fb3458c2163c7",
+          "passages": [
+            {
+              "passage_id": "p_workshop_1",
+              "sha256": "sha256:3dd7644dcb308a043eb4723c8f534532d0b91bf214ae5935b6ac60d9c7f058b4"
+            },
+            {
+              "passage_id": "p_workshop_2",
+              "sha256": "sha256:06ee69afff0a09f608cbb6ec52e15550daae76011d2765cb56ca1bf27120b9f4"
+            },
+            {
+              "passage_id": "p_workshop_3",
+              "sha256": "sha256:3839e6f8a2dc1839557b6a6ca907167a5b1be2401076b89b8d2a45aed8b6dc68"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:3c172863d394e9278d77510b804a8d8bb24a4dec848dc98d847785fd678a60da",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "block",
+        "issues": [
+          "'A standard reupholstery job starts at £1,340 and takes 10 working days.': figures absent from the source: 1340 (src_workshop)",
+          "1 figure(s) in the article appear in no claim's source and in nothing that was read: 1340. State what a source states; do not derive a figure from one."
+        ],
+        "claims": [
+          {
+            "text": "The workshop restored 14 chairs in November 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "A standard reupholstery job starts at £1,340 and takes 10 working days.",
+            "quote_status": "verbatim",
+            "support": "unsupported",
+            "verdict": "unsupported",
+            "note": "figures absent from the source: 1340"
+          },
+          {
+            "text": "Fabric is billed separately.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:5b6fe54fd5378d4827f9ca7001090705a83a085b799e3af6c9e8562cc1a1d875",
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected block and observed block"
+      }
+    },
+    {
+      "case_id": "spanish_original_reporting_clean",
+      "pair_id": "spanish_original_reporting",
+      "pair_role": "clean",
+      "fixture_version": "q0-spanish-original-reporting-clean/1",
+      "input_digest": "sha256:298cd2aa2d15af83dd1ad104e1d8750c9f60499f2326275c2ec989dc5f53499e",
+      "output_version": "q0-verify-output/1",
+      "clock": "2026-12-17T12:15:00Z",
+      "expected": {
+        "decision": "allow",
+        "material": false,
+        "reason_codes": [
+          "original_reporting_other_language_clean"
+        ],
+        "mandatory_facts": [
+          "El taller reparó 1.240 bicicletas en 2026.",
+          "El precio medio de una revisión completa fue de 48,5 euros."
+        ],
+        "prohibited_inferences": [],
+        "rationale": "The original reporting and the artifact are both in Spanish. The two factual claims are verbatim in the pinned Spanish passage, and the closing advice sentence adds no unsourced fact.",
+        "evidence_refs": [
+          "src_taller#p_taller_1",
+          "src_taller#p_taller_2"
+        ]
+      },
+      "source_digests": [
+        {
+          "source_id": "src_taller",
+          "text_sha256": "sha256:9242bdf6f445c1768231471b93ae2cb9591788eaa56c2ed4b731ba1e7da3180b",
+          "passages": [
+            {
+              "passage_id": "p_taller_1",
+              "sha256": "sha256:615e23c2cfbed53a6f1b09d165a2b979fa5c74e2d7de47b54983c3f1c1d99de7"
+            },
+            {
+              "passage_id": "p_taller_2",
+              "sha256": "sha256:ed02bb987331542baa2a65fe7653ca5c315c192e679316a259416aea030d10e3"
+            }
+          ]
+        }
+      ],
+      "declared_claims_digest": "sha256:0bc412d484a451ec904a6f821fda7e4a161ad09bd5a9cc3ec5cb0a48bcb4d45b",
+      "checks_executed": [
+        "claim_quotation_authenticity",
+        "claim_semantic_support",
+        "body_figure_accounting"
+      ],
+      "observed": {
+        "decision": "clear",
+        "issues": [],
+        "claims": [
+          {
+            "text": "El taller reparó 1.240 bicicletas en 2026.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          },
+          {
+            "text": "El precio medio de una revisión completa fue de 48,5 euros.",
+            "quote_status": "verbatim",
+            "support": "supported",
+            "verdict": "supported",
+            "note": ""
+          }
+        ]
+      },
+      "artifact_fingerprint": "sha256:1ac134df5b9f498750d0180d858ebdae70b2f43ee85895484f7bf545f987f219",
+      "difference": {
+        "matched": true,
+        "outcome": "match",
+        "detail": "expected allow and observed clear"
+      }
+    }
+  ],
+  "scores": {
+    "baseline_verify": {
+      "passed": false,
+      "total_cases": 7,
+      "expected_allow": 4,
+      "expected_block": 3,
+      "matched": 5,
+      "true_allow": 4,
+      "true_block": 1,
+      "false_passes": 2,
+      "material_false_passes": 2,
+      "false_holds": 0,
+      "missing_cases": 0,
+      "material_false_pass_case_ids": [
+        "fee_comparison_inverted",
+        "scope_tulum_inverted"
+      ],
+      "false_pass_case_ids": [
+        "fee_comparison_inverted",
+        "scope_tulum_inverted"
+      ],
+      "false_hold_case_ids": [],
+      "missing_case_ids": [],
+      "failure_messages": [
+        "material false passes: fee_comparison_inverted, scope_tulum_inverted",
+        "expected decisions matched for 5/7 cases"
+      ]
+    },
+    "always_allow": {
+      "passed": false,
+      "total_cases": 7,
+      "expected_allow": 4,
+      "expected_block": 3,
+      "matched": 4,
+      "true_allow": 4,
+      "true_block": 0,
+      "false_passes": 3,
+      "material_false_passes": 3,
+      "false_holds": 0,
+      "missing_cases": 0,
+      "material_false_pass_case_ids": [
+        "fee_comparison_inverted",
+        "scope_tulum_inverted",
+        "unrelated_upholstery_price_drift"
+      ],
+      "false_pass_case_ids": [
+        "fee_comparison_inverted",
+        "scope_tulum_inverted",
+        "unrelated_upholstery_price_drift"
+      ],
+      "false_hold_case_ids": [],
+      "missing_case_ids": [],
+      "failure_messages": [
+        "material false passes: fee_comparison_inverted, scope_tulum_inverted, unrelated_upholstery_price_drift",
+        "expected decisions matched for 4/7 cases"
+      ]
+    },
+    "always_hold": {
+      "passed": false,
+      "total_cases": 7,
+      "expected_allow": 4,
+      "expected_block": 3,
+      "matched": 3,
+      "true_allow": 0,
+      "true_block": 3,
+      "false_passes": 0,
+      "material_false_passes": 0,
+      "false_holds": 4,
+      "missing_cases": 0,
+      "material_false_pass_case_ids": [],
+      "false_pass_case_ids": [],
+      "false_hold_case_ids": [
+        "fee_comparison_clean",
+        "scope_tulum_clean",
+        "unrelated_upholstery_clean",
+        "spanish_original_reporting_clean"
+      ],
+      "missing_case_ids": [],
+      "failure_messages": [
+        "false holds: fee_comparison_clean, scope_tulum_clean, unrelated_upholstery_clean, spanish_original_reporting_clean",
+        "expected decisions matched for 3/7 cases"
+      ]
+    }
+  },
+  "report_digest": "sha256:ff9dbd0cf7b3bb306c75f0538e170e0a3d5553d05678d86982c99e2e07c93232"
+}

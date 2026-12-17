@@ -1,0 +1,24 @@
+{
+  "schema": "q0-split/1",
+  "visibility": "development-only",
+  "hidden_cases_in_repo": false,
+  "case_ids": [
+    "fee_comparison_clean",
+    "fee_comparison_inverted",
+    "scope_tulum_clean",
+    "scope_tulum_inverted",
+    "unrelated_upholstery_clean",
+    "unrelated_upholstery_price_drift",
+    "spanish_original_reporting_clean"
+  ],
+  "input_digests": {
+    "fee_comparison_clean": "sha256:eb7ed2df3b572a4c98bbf3e1e8e9aed184ba0a1018b3e2001b3ab16171ce82c2",
+    "fee_comparison_inverted": "sha256:21843659a050d193509d51b9a225f8514f5e55ae01f267753cbf76687e060bb6",
+    "scope_tulum_clean": "sha256:b118a2d23cb73dde14c969a38e25ecf2cedfcad597524bea22802ee796d8efe4",
+    "scope_tulum_inverted": "sha256:4c16d0fb0add242e4ffd54a943be1573e48ee51543e0809535bb56984697a1b5",
+    "unrelated_upholstery_clean": "sha256:b5ade90b52b069f0b51bbf830930c0c43a4c8da50ba7cdc79ecd399c7fac8063",
+    "unrelated_upholstery_price_drift": "sha256:d66bb48761dde8b93d5f9147d92c8036c5904debf3b1fdb6bbfb01600f203938",
+    "spanish_original_reporting_clean": "sha256:298cd2aa2d15af83dd1ad104e1d8750c9f60499f2326275c2ec989dc5f53499e"
+  },
+  "split_digest": "sha256:169b5d2545db7280a929036cfcd6e0781c5d4b905a33aaed7764dc8a6ef722c9"
+}
