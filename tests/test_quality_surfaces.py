@@ -566,7 +566,8 @@ def test_digest_is_stable_across_serialization_and_claims_or_evidence_changes():
 
 
 def test_inventory_is_identity_only_not_a_semantic_verification_verdict():
-    inventory = surfaces.inventory_artifact(_article(body_markdown="False sentence."))
+    artifact = _article(body_markdown="False sentence.")
+    inventory = surfaces.inventory_artifact(artifact)
     assert set(inventory) == {
         "schemaVersion",
         "locale",
@@ -578,8 +579,92 @@ def test_inventory_is_identity_only_not_a_semantic_verification_verdict():
     assert inventory["schemaVersion"] == "surfaces/1"
     assert "verified" not in inventory
     assert "supported" not in inventory
-    assert surfaces.inventory_surfaces(_article(body_markdown="False sentence.")) == (
-        inventory
-    )
+    assert surfaces.inventory_artifact(artifact) == inventory
     with pytest.raises(surfaces.SurfacesError):
         surfaces.inventory_artifact({"not": "an artifact"})  # type: ignore[arg-type]
+
+
+def test_valid_real_article_newsletter_and_collection_have_complete_coverage():
+    article = _article()
+    deliverables.apply(article)
+    cases = {case["case_id"]: case for case in ext.load_cases()}
+    newsletter = ext.build_artifact(
+        ext.candidate_input(cases["newsletter_subject_clean"])
+    )
+    collection = ext.build_artifact(
+        ext.candidate_input(cases["collection_field_clean"])
+    )
+
+    for artifact in (article, newsletter, collection):
+        inventory = surfaces.inventory_artifact(artifact)
+        assert inventory["coverage"] == {
+            "valid": True,
+            "complete": True,
+            "unsupported": [],
+            "invalid": [],
+        }, artifact.deliverable
+        assert inventory["surfaces"]
+
+
+def test_unknown_nested_field_cannot_silently_vanish():
+    document = {
+        "schemaVersion": "deliverable/1",
+        "kind": "newsletter_edition",
+        "locale": "en",
+        "title": "Weekly",
+        "intro": "Intro.",
+        "items": [
+            {
+                "title": "Item title",
+                "url": "https://example.test/item",
+                "summary": "Item summary.",
+                "source_ids": ["p1"],
+                "nested/unknown~key": "must not be dropped silently",
+            }
+        ],
+    }
+    deliverables.validate("newsletter_edition", document)
+    artifact = Artifact(
+        locale="en",
+        deliverable="newsletter_edition",
+        title="Weekly",
+        document=document,
+    )
+    inventory = surfaces.inventory_artifact(artifact)
+    assert inventory["coverage"]["valid"] is True
+    assert inventory["coverage"]["complete"] is False
+    assert any(
+        item["path"] == "/document/items/0/nested~1unknown~0key"
+        and item["reason"] == "unknown_document_field"
+        for item in inventory["coverage"]["unsupported"]
+    )
+    assert "/document/items/0/nested~1unknown~0key" not in _by_path(inventory)
+
+    open_slot_doc = {
+        "schemaVersion": "deliverable/1",
+        "kind": "site_copy",
+        "locale": "en",
+        "title": "Site copy",
+        "fields": [
+            {
+                "slot": "hero",
+                "value": "Visible heading.",
+                "unknown/extra": "must not vanish",
+            }
+        ],
+    }
+    deliverables.validate("site_copy", open_slot_doc)
+    open_slot_inv = surfaces.inventory_artifact(
+        Artifact(
+            locale="en",
+            deliverable="site_copy",
+            title="Site copy",
+            document=open_slot_doc,
+        )
+    )
+    assert open_slot_inv["coverage"]["complete"] is False
+    assert any(
+        item["path"] == "/document/fields/0/unknown~1extra"
+        and item["reason"] == "unknown_slot_field"
+        for item in open_slot_inv["coverage"]["unsupported"]
+    )
