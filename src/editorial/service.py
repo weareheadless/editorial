@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shutil
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -26,9 +28,15 @@ from .config import Settings, Token
 from .deliverables import KINDS
 from .models import Brief, Post, PostState
 from .orchestrator import Orchestrator
-from .store import Store
+from .store import Store, TenantActivePosts
 
-ALL_SCOPES = frozenset({"read", "write", "publish", "approve"})
+ALL_SCOPES = frozenset({"read", "write", "publish", "approve", "admin:tenants"})
+
+# States in which a post is still being worked on. A tenant with one of these
+# cannot be deleted: the worker would write into rows that no longer exist.
+ACTIVE_TENANT_STATES = frozenset(
+    {"planning", "researching", "drafting", "verifying", "translating", "correcting"}
+)
 
 
 class PermissionDenied(RuntimeError):
@@ -41,6 +49,17 @@ class Conflict(RuntimeError):
 
 class NotFound(RuntimeError):
     """No such post, or not one this caller may see."""
+
+
+class TenantHasActivePosts(RuntimeError):
+    """A tenant cannot be deleted while one of its posts is in flight."""
+
+    def __init__(self, tenant: str, count: int):
+        self.tenant = tenant
+        self.count = count
+        super().__init__(
+            f"tenant {tenant!r} has {count} post(s) in an active state"
+        )
 
 
 @dataclass(frozen=True)
@@ -372,6 +391,72 @@ class EditorialService:
         self._require(caller, "write")
         self._actionable(post_id, caller)
         return self.orchestrator.retry(post_id, reason)
+
+    # -- tenant deletion ------------------------------------------------
+    def delete_tenant(self, tenant: str, caller: Caller, *, dry_run: bool = True) -> dict[str, int]:
+        """Count (and with apply, delete) everything a tenant owns.
+
+        Only a token-map entry carrying `admin:tenants` may call this. The
+        workspace gateway proves a tenant during a request; it is never an
+        administrative delete credential, even if its assertion asks for it.
+        """
+        if caller.requires_assertion:
+            raise PermissionDenied("the workspace gateway never deletes tenants")
+        self._require(caller, "admin:tenants")
+        if not tenant or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", tenant):
+            raise NotFound(f"tenant not found: {tenant}")
+        active = self.store.tenant_active_posts(tenant, ACTIVE_TENANT_STATES)
+        if active:
+            raise TenantHasActivePosts(tenant, active)
+        post_ids = self.store.tenant_post_ids(tenant)
+        artifact_files = self._artifact_file_count(tenant, post_ids)
+        if dry_run:
+            counts = self.store.tenant_counts(tenant)
+            counts["artifact_files"] = artifact_files
+            return counts
+        try:
+            counts = self.store.delete_tenant(tenant, ACTIVE_TENANT_STATES)
+        except TenantActivePosts as exc:
+            raise TenantHasActivePosts(tenant, exc.count) from exc
+        # Artifacts are removed only after the row transaction committed.
+        self._remove_tenant_artifacts(tenant, post_ids)
+        counts["artifact_files"] = artifact_files
+        return counts
+
+    def _tenant_artifact_dir(self, tenant: str, post_id: str = "") -> Path | None:
+        root = Path(self.settings.artifact_dir).resolve()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", tenant or ""):
+            return None
+        folder = (root / tenant).resolve()
+        if folder == root or root not in folder.parents:
+            return None
+        if post_id:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", post_id or ""):
+                return None
+            folder = (folder / post_id).resolve()
+            if root not in folder.parents:
+                return None
+        return folder
+
+    def _artifact_file_count(self, tenant: str, post_ids: list[str]) -> int:
+        total = 0
+        for post_id in post_ids:
+            folder = self._tenant_artifact_dir(tenant, post_id)
+            if folder is not None and folder.is_dir():
+                total += sum(1 for item in folder.rglob("*") if item.is_file())
+        return total
+
+    def _remove_tenant_artifacts(self, tenant: str, post_ids: list[str]) -> None:
+        tenant_dir = self._tenant_artifact_dir(tenant)
+        for post_id in post_ids:
+            folder = self._tenant_artifact_dir(tenant, post_id)
+            if folder is not None and folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+        if tenant_dir is not None and tenant_dir.is_dir():
+            try:
+                tenant_dir.rmdir()
+            except OSError:
+                pass
 
     # -- envelope --------------------------------------------------------
     def envelope(self, post_id: str, caller: Caller) -> dict[str, Any]:

@@ -135,6 +135,14 @@ COLUMNS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+class TenantActivePosts(RuntimeError):
+    """A tenant still has posts in flight, so it cannot be deleted."""
+
+    def __init__(self, count: int):
+        self.count = count
+        super().__init__(f"tenant has {count} post(s) in an active state")
+
+
 class Store:
     def __init__(self, path: str | Path):
         self.path = str(path)
@@ -303,6 +311,74 @@ class Store:
                 }
             )
         return out
+
+    # -- tenant deletion --------------------------------------------------
+    def tenant_post_ids(self, tenant: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM posts WHERE tenant = ? ORDER BY id", (tenant,)
+            ).fetchall()
+        return [str(row["id"]) for row in rows]
+
+    def tenant_active_posts(self, tenant: str, states: frozenset[str]) -> int:
+        if not states:
+            return 0
+        marks = ",".join("?" for _ in states)
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT count(*) AS n FROM posts WHERE tenant = ? AND state IN ({marks})",
+                (tenant, *sorted(states)),
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def tenant_counts(self, tenant: str) -> dict[str, int]:
+        """Rows belonging to a tenant across every table that scopes to one.
+
+        `source_texts` is content-addressed shared evidence, not a tenant's
+        row, and `prompt_versions` is fleet-wide; neither is touched.
+        """
+        with self._lock:
+            ids = "SELECT id FROM posts WHERE tenant = ?"
+            counts: dict[str, int] = {}
+            row = self._conn.execute(
+                "SELECT count(*) AS n FROM posts WHERE tenant = ?", (tenant,)
+            ).fetchone()
+            counts["posts"] = int(row["n"]) if row else 0
+            for table in ("jobs", "artifacts", "events", "receipts"):
+                row = self._conn.execute(
+                    f"SELECT count(*) AS n FROM {table} WHERE post_id IN ({ids})",
+                    (tenant,),
+                ).fetchone()
+                counts[table] = int(row["n"]) if row else 0
+        return counts
+
+    def delete_tenant(
+        self, tenant: str, active_states: frozenset[str]
+    ) -> dict[str, int]:
+        """Delete every row a tenant owns, in one transaction.
+
+        The active check is repeated under the write lock so a post that moved
+        into an active state between a dry run and the apply is not deleted
+        out from under its worker.
+        """
+        with self._lock, self._conn:
+            active = self.tenant_active_posts(tenant, active_states)
+            if active:
+                raise TenantActivePosts(active)
+            ids = "SELECT id FROM posts WHERE tenant = ?"
+            counts: dict[str, int] = {}
+            row = self._conn.execute(
+                "SELECT count(*) AS n FROM posts WHERE tenant = ?", (tenant,)
+            ).fetchone()
+            counts["posts"] = int(row["n"]) if row else 0
+            for table in ("jobs", "artifacts", "events", "receipts"):
+                cursor = self._conn.execute(
+                    f"DELETE FROM {table} WHERE post_id IN ({ids})", (tenant,)
+                )
+                counts[table] = cursor.rowcount
+            cursor = self._conn.execute("DELETE FROM posts WHERE tenant = ?", (tenant,))
+            counts["posts"] = cursor.rowcount
+        return counts
 
     # -- prompt versions --------------------------------------------------
     def record_prompt(

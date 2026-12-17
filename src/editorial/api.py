@@ -27,6 +27,7 @@ from .service import (
     Conflict,
     NotFound,
     PermissionDenied,
+    TenantHasActivePosts,
     build as build_service,
     generation_envelope,
 )
@@ -139,6 +140,16 @@ def _error(exc: Exception) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=403)
     if isinstance(exc, Conflict):
         return JSONResponse({"error": str(exc)}, status_code=409)
+    if isinstance(exc, TenantHasActivePosts):
+        return JSONResponse(
+            {
+                "error": str(exc),
+                "tenant": exc.tenant,
+                "active_posts": exc.count,
+                "count": exc.count,
+            },
+            status_code=409,
+        )
     if isinstance(exc, state.TransitionError):
         return JSONResponse({"error": str(exc)}, status_code=409)
     if isinstance(exc, AdapterUnavailable):
@@ -314,6 +325,28 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
         return updated.model_dump(mode="json")
+
+    # -- tenant deprovisioning -------------------------------------------
+    @app.delete("/v1/tenants/{tenant}")
+    def delete_tenant(
+        tenant: str,
+        request: Request,
+        dryRun: str = Query(default=""),
+        apply: str = Query(default=""),
+        caller: Caller = Depends(_require("admin:tenants")),
+    ) -> dict[str, Any]:
+        if apply.strip().lower() in {"1", "true", "yes", "on"}:
+            dry_run = False
+        elif dryRun.strip():
+            dry_run = dryRun.strip().lower() not in {"0", "false", "no", "off"}
+        else:
+            dry_run = True
+        try:
+            return request.app.state.service.delete_tenant(
+                tenant, caller, dry_run=dry_run
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
 
     # -- generations: the same queue, an envelope with four results --------
     @app.post("/v1/generations", status_code=202)
