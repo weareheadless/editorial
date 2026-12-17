@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import sqlite3
 
-from editorial.models import Artifact, PostState, Source, compute_excerpt_digest
+from editorial.models import Artifact, Claim, PostState, Source, compute_excerpt_digest
 from editorial.orchestrator import Orchestrator
+from editorial.providers import verify as verifier
 from editorial.providers.evidence import EvidenceClient, sources_from_manifest
 from editorial.providers.writer import FakeWriter
 from editorial.store import Store
@@ -146,14 +147,18 @@ def test_two_excerpts_from_one_upstream_hash_reload_exactly_after_reopen(tmp_pat
     reopened = Store(db)
     try:
         rows = reopened._conn.execute(
-            "SELECT text_key, sha256, text FROM source_texts ORDER BY text_key"
+            "SELECT digest, sha256, text FROM source_excerpts ORDER BY digest"
         ).fetchall()
         assert len(rows) == 2
         assert {row["sha256"] for row in rows} == {UPSTREAM}
-        assert {row["text_key"] for row in rows} == {
+        assert {row["digest"] for row in rows} == {
             first.excerpt_digest,
             second.excerpt_digest,
         }
+        # The original source_texts table is not used for manifest excerpts.
+        assert reopened._conn.execute(
+            "SELECT COUNT(*) FROM source_texts"
+        ).fetchone()[0] == 0
 
         reloaded_first = _without_text(first)
         reloaded_second = _without_text(second)
@@ -187,24 +192,41 @@ def test_missing_or_corrupt_excerpt_does_not_fall_back_to_the_upstream_row(tmp_p
 
     reopened = Store(db)
     try:
-        # Missing excerpt row: no fallback to the upstream key.
+        # Missing excerpt row: no fallback to the upstream key, and a claim
+        # checked against it is explicitly unreadable/unsupported.
         missing = _without_text(selected)
-        reopened.rehydrate(Artifact(sources=[missing]))
+        missing_artifact = Artifact(
+            locale="en",
+            sources=[missing],
+            claims=[Claim(text=QUOTE_A, quote=QUOTE_A, source_id=selected.id)],
+        )
+        reopened.rehydrate(missing_artifact)
         assert missing.text == ""
         assert reopened.load_source_text(_without_text(selected)) == ""
+        issues = verifier.verify(missing_artifact)
+        assert issues
+        assert missing_artifact.claims[0].support == "unsupported"
+        assert "not kept" in missing_artifact.claims[0].note
 
         # Corrupt retained text: still keyed by the digest, but the text no
         # longer proves the digest. It is rejected rather than returned.
         reopened.put_sources([selected])
         reopened._conn.execute(
-            "UPDATE source_texts SET text = ? WHERE text_key = ?",
+            "UPDATE source_excerpts SET text = ? WHERE digest = ?",
             ("Corrupted retained text that does not match the digest.", selected.excerpt_digest),
         )
         reopened._conn.commit()
         corrupt = _without_text(selected)
-        reopened.rehydrate(Artifact(sources=[corrupt]))
+        corrupt_artifact = Artifact(
+            locale="en",
+            sources=[corrupt],
+            claims=[Claim(text=QUOTE_A, quote=QUOTE_A, source_id=selected.id)],
+        )
+        reopened.rehydrate(corrupt_artifact)
         assert corrupt.text == ""
         assert reopened.load_source_text(_without_text(selected)) == ""
+        assert verifier.verify(corrupt_artifact)
+        assert corrupt_artifact.claims[0].support == "unsupported"
 
         # The direct source is unchanged and still reads its own row.
         assert reopened.load_source_text(_without_text(direct)) == direct.text
@@ -212,10 +234,69 @@ def test_missing_or_corrupt_excerpt_does_not_fall_back_to_the_upstream_row(tmp_p
         reopened.close()
 
 
-def test_old_source_texts_rows_without_a_digest_remain_readable(tmp_path):
+def _source_texts_schema(conn) -> list[tuple]:
+    return [
+        (row["name"], row["type"], row["notnull"], row["pk"])
+        for row in conn.execute("PRAGMA table_info(source_texts)").fetchall()
+    ]
+
+
+def test_fresh_db_keeps_original_source_texts_schema_and_adds_source_excerpts(tmp_path):
+    db = tmp_path / "editorial.db"
+    store = Store(db)
+    try:
+        # The exact original table shape, unchanged.
+        assert _source_texts_schema(store._conn) == [
+            ("sha256", "TEXT", 0, 1),
+            ("url", "TEXT", 1, 0),
+            ("text", "TEXT", 1, 0),
+            ("at", "TEXT", 1, 0),
+        ]
+        excerpt_columns = [
+            (row["name"], row["type"], row["pk"])
+            for row in store._conn.execute(
+                "PRAGMA table_info(source_excerpts)"
+            ).fetchall()
+        ]
+        assert excerpt_columns == [
+            ("digest", "TEXT", 1),
+            ("sha256", "TEXT", 0),
+            ("url", "TEXT", 0),
+            ("text", "TEXT", 0),
+            ("at", "TEXT", 0),
+        ]
+
+        direct = Source(
+            id="src_direct",
+            url="https://example.org/direct",
+            sha256="sha256:" + "d" * 64,
+            text="Direct page text.",
+        )
+        selected = _source(_manifest(passages=[_passage("p1", QUOTE_A)]))
+        store.put_sources([direct, selected])
+        direct_rows = store._conn.execute(
+            "SELECT sha256, text FROM source_texts"
+        ).fetchall()
+        excerpt_rows = store._conn.execute(
+            "SELECT digest, sha256, text FROM source_excerpts"
+        ).fetchall()
+        assert [(row["sha256"], row["text"]) for row in direct_rows] == [
+            (direct.sha256, direct.text)
+        ]
+        assert [
+            (row["digest"], row["sha256"], row["text"]) for row in excerpt_rows
+        ] == [(selected.excerpt_digest, UPSTREAM, QUOTE_A)]
+        assert store.load_source_text(_without_text(direct)) == direct.text
+        assert store.load_source_text(_without_text(selected)) == QUOTE_A
+    finally:
+        store.close()
+
+
+def test_legacy_db_keeps_original_schema_and_old_writer_still_works(tmp_path):
     db = tmp_path / "editorial.db"
     legacy_text = "Legacy page text stored before manifest excerpts had a digest."
     conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
     conn.executescript(
         """
         CREATE TABLE source_texts (
@@ -231,18 +312,91 @@ def test_old_source_texts_rows_without_a_digest_remain_readable(tmp_path):
         ("sha256:legacy", "https://example.org/legacy", legacy_text, "2026-12-01T00:00:00+00:00"),
     )
     conn.commit()
+    legacy_schema = _source_texts_schema(conn)
     conn.close()
 
     store = Store(db)
     try:
+        # Opening the new store did not rename, copy or alter source_texts.
+        assert _source_texts_schema(store._conn) == legacy_schema
         legacy = Source.model_validate(
             {"id": "src_legacy", "url": "https://example.org/legacy", "sha256": "sha256:legacy"}
         )
-        assert legacy.excerpt_digest == ""
         store.rehydrate(Artifact(sources=[legacy]))
         assert legacy.text == legacy_text
+
+        selected = _source(_manifest(passages=[_passage("p1", QUOTE_A)]))
+        store.put_sources([selected])
+        assert store.load_source_text(_without_text(selected)) == QUOTE_A
+        # Only the new table got the excerpt; the original table is untouched.
+        assert store._conn.execute(
+            "SELECT COUNT(*) FROM source_texts"
+        ).fetchone()[0] == 1
+        assert store._conn.execute(
+            "SELECT COUNT(*) FROM source_excerpts WHERE digest = ?",
+            (selected.excerpt_digest,),
+        ).fetchone()[0] == 1
     finally:
         store.close()
+
+    # An older writer using the original statement, on its own connection,
+    # still works after the new excerpt was saved. It overwrites nothing and
+    # writes only source_texts.
+    old_db = sqlite3.connect(db)
+    old_db.execute(
+        "INSERT INTO source_texts (sha256, url, text, at) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(sha256) DO NOTHING",
+        (
+            "sha256:legacy",
+            "https://example.org/legacy",
+            "An old writer must not overwrite the existing row.",
+            "2026-12-17T00:00:00+00:00",
+        ),
+    )
+    old_db.execute(
+        "INSERT INTO source_texts (sha256, url, text, at) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(sha256) DO NOTHING",
+        (
+            UPSTREAM,
+            "https://example.org/tulum-prices",
+            "Old writer text under the upstream document hash.",
+            "2026-12-17T00:00:00+00:00",
+        ),
+    )
+    old_db.commit()
+    old_db.close()
+
+    reopened = Store(db)
+    try:
+        assert _source_texts_schema(reopened._conn) == legacy_schema
+        assert reopened._conn.execute(
+            "SELECT COUNT(*) FROM source_texts"
+        ).fetchone()[0] == 2
+        assert reopened._conn.execute(
+            "SELECT COUNT(*) FROM source_excerpts"
+        ).fetchone()[0] == 1
+
+        legacy = Source(
+            id="src_legacy",
+            url="https://example.org/legacy",
+            sha256="sha256:legacy",
+        )
+        assert reopened.load_source_text(legacy) == legacy_text
+        old_direct = Source(
+            id="src_direct",
+            url="https://example.org/tulum-prices",
+            sha256=UPSTREAM,
+        )
+        assert (
+            reopened.load_source_text(old_direct)
+            == "Old writer text under the upstream document hash."
+        )
+        # The manifest excerpt still reads its own exact text, not the old
+        # writer's row under the same upstream hash.
+        selected = _source(_manifest(passages=[_passage("p1", QUOTE_A)]))
+        assert reopened.load_source_text(_without_text(selected)) == QUOTE_A
+    finally:
+        reopened.close()
 
 
 def test_direct_sources_and_serialization_are_unchanged():

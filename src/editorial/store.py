@@ -100,8 +100,7 @@ CREATE TABLE IF NOT EXISTS receipts (
 );
 CREATE INDEX IF NOT EXISTS receipts_post ON receipts(post_id);
 
--- The text each source was read as, content-addressed by the key of the
--- retained text.
+-- The text each source was read as, content-addressed by its own hash.
 --
 -- `Source.text` is excluded from the artifact document on purpose: an artifact
 -- is what a destination consumes, and shipping 50 kB of newspaper per citation
@@ -110,29 +109,28 @@ CREATE INDEX IF NOT EXISTS receipts_post ON receipts(post_id);
 -- for every claim, because the thing the quote was checked against was never
 -- stored. A verification nobody can repeat is not an audit.
 --
--- Direct (URL, bundle, discovered) sources are keyed by their upstream
--- `Source.sha256`, which is also the document hash. Manifest-derived sources
--- retain only the selected passages, and two manifests can select different
--- passages from one upstream document, so they are keyed by the separate
--- versioned `excerpt_digest` of the exact ordered passage ids/text and stored
--- text framing. `sha256` stays the upstream identity in both cases.
-"""
-
-SOURCE_TEXTS_TABLE_SQL = """
+-- Keyed by sha256, so the eight sources of a weekly post cost one copy each and
+-- a re-run that reads the same page again costs nothing.
 CREATE TABLE IF NOT EXISTS source_texts (
-    text_key TEXT PRIMARY KEY,
+    sha256 TEXT PRIMARY KEY,
+    url TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+
+-- Manifest-derived sources retain only selected passages. Two manifests can
+-- select different passages from the same upstream document, so their retained
+-- text has its own versioned digest key. This table is additive: the original
+-- `source_texts` table, its schema and its key stay byte-compatible for direct
+-- sources and older writers.
+CREATE TABLE IF NOT EXISTS source_excerpts (
+    digest TEXT PRIMARY KEY,
     sha256 TEXT NOT NULL DEFAULT '',
     url TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
     at TEXT NOT NULL
 );
 """
-
-SOURCE_TEXTS_INDEX_SQL = """
-CREATE INDEX IF NOT EXISTS source_texts_sha256 ON source_texts(sha256);
-"""
-
-SCHEMA = SCHEMA + SOURCE_TEXTS_TABLE_SQL + SOURCE_TEXTS_INDEX_SQL
 
 
 def _iso(value: datetime | None = None) -> str:
@@ -177,7 +175,6 @@ class Store:
         with self._lock, self._conn:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
-            self._migrate_source_texts()
             for table, column, declaration in COLUMNS:
                 present = {
                     str(row["name"])
@@ -187,30 +184,6 @@ class Store:
                     self._conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
                     )
-
-    def _migrate_source_texts(self) -> None:
-        """Move a pre-excerpt source_texts table to its keyed schema in place.
-
-        Rows written before manifest excerpts had a digest were keyed by the
-        upstream sha256. They keep that key as a legacy ``text_key`` so old
-        artifacts stay readable; a new manifest excerpt never falls back to it.
-        """
-        columns = {
-            str(row["name"])
-            for row in self._conn.execute("PRAGMA table_info(source_texts)").fetchall()
-        }
-        if "text_key" in columns:
-            return
-        self._conn.execute("ALTER TABLE source_texts RENAME TO source_texts_legacy")
-        self._conn.execute("DROP INDEX IF EXISTS source_texts_sha256")
-        self._conn.execute(SOURCE_TEXTS_TABLE_SQL)
-        self._conn.execute(SOURCE_TEXTS_INDEX_SQL)
-        self._conn.execute(
-            "INSERT OR IGNORE INTO source_texts (text_key, sha256, url, text, at)"
-            " SELECT COALESCE(sha256, ''), COALESCE(sha256, ''), url, text, at"
-            " FROM source_texts_legacy"
-        )
-        self._conn.execute("DROP TABLE source_texts_legacy")
 
     # -- posts -----------------------------------------------------------
     def create_post(
@@ -564,31 +537,42 @@ class Store:
         hash as their key; manifest-derived sources carry an ``excerpt_digest``
         so distinct selected passages from one upstream document never collide.
         """
-        rows = []
+        direct_rows: list[tuple[str, str, str, str]] = []
+        excerpt_rows: list[tuple[str, str, str, str, str]] = []
         for source in sources:
             if not source.text:
                 continue
-            key = source.excerpt_digest or source.sha256
-            if not key:
-                continue
-            rows.append(
-                (
-                    key,
-                    source.sha256,
-                    source.url or source.final_url,
-                    source.text,
-                    _iso(),
+            url = source.url or source.final_url
+            if source.excerpt_digest:
+                excerpt_rows.append(
+                    (
+                        source.excerpt_digest,
+                        source.sha256,
+                        url,
+                        source.text,
+                        _iso(),
+                    )
                 )
-            )
-        if not rows:
+            elif source.sha256:
+                direct_rows.append((source.sha256, url, source.text, _iso()))
+        if not direct_rows and not excerpt_rows:
             return
         with self._lock, self._conn:
-            self._conn.executemany(
-                "INSERT INTO source_texts (text_key, sha256, url, text, at)"
-                " VALUES (?, ?, ?, ?, ?)"
-                " ON CONFLICT(text_key) DO NOTHING",
-                rows,
-            )
+            if direct_rows:
+                # The original statement and key, unchanged, so an older writer
+                # and this one can share source_texts without conflict.
+                self._conn.executemany(
+                    "INSERT INTO source_texts (sha256, url, text, at) VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT(sha256) DO NOTHING",
+                    direct_rows,
+                )
+            if excerpt_rows:
+                self._conn.executemany(
+                    "INSERT INTO source_excerpts"
+                    " (digest, sha256, url, text, at) VALUES (?, ?, ?, ?, ?)"
+                    " ON CONFLICT(digest) DO NOTHING",
+                    excerpt_rows,
+                )
 
     def load_source_text(self, source: Source) -> str:
         """The stored text for one source, or "" when this host never kept it.
@@ -601,7 +585,7 @@ class Store:
         if digest:
             with self._lock:
                 row = self._conn.execute(
-                    "SELECT text FROM source_texts WHERE text_key = ?", (digest,)
+                    "SELECT text FROM source_excerpts WHERE digest = ?", (digest,)
                 ).fetchone()
             if not row:
                 return ""
@@ -613,7 +597,7 @@ class Store:
             return ""
         with self._lock:
             row = self._conn.execute(
-                "SELECT text FROM source_texts WHERE text_key = ?", (source.sha256,)
+                "SELECT text FROM source_texts WHERE sha256 = ?", (source.sha256,)
             ).fetchone()
         return str(row["text"]) if row else ""
 
