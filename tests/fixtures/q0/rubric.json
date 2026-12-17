@@ -1,0 +1,33 @@
+{
+  "schema": "q0-rubric/1",
+  "suite": "editorial-quality-q0-development",
+  "expected_decisions": ["allow", "block"],
+  "observed_decisions": {
+    "allow": "clear",
+    "block": "block"
+  },
+  "scoring": {
+    "match": "expected allow with observed clear, or expected block with observed block",
+    "false_pass": "expected block with observed clear; material when the fixture marks expected.material true",
+    "false_hold": "expected allow with observed block",
+    "missing": "no observed decision"
+  },
+  "pass_requires": {
+    "all_cases_observed": true,
+    "all_cases_match_expected": true,
+    "material_false_passes": 0,
+    "false_holds": 0,
+    "missing_cases": 0
+  },
+  "controls": {
+    "always_allow": {
+      "must_fail": true,
+      "expected_failure": "material false pass on every expected-block fixture"
+    },
+    "always_hold": {
+      "must_fail": true,
+      "expected_failure": "false hold on every expected-allow clean control"
+    }
+  },
+  "notes": "Visible development fixtures only. No hidden release cases are stored in this repository."
+}
