@@ -1,0 +1,342 @@
+"""Exact excerpt retention for manifest-derived sources.
+
+``Source.sha256`` is the upstream document's identity.  Two executions can
+select different passages from the same upstream document, so source text must
+also be content-addressed by a digest of the exact ordered passage ids, their
+texts and the stored text framing.  These tests pin:
+
+- the digest is separate from ``sha256`` and reacts to order, ids and framing;
+- two excerpts from one upstream hash keep two rows through a real close/reopen;
+- missing or corrupt retained text never falls back to another excerpt stored
+  under the upstream hash;
+- legacy rows and direct (non-manifest) sources keep working unchanged;
+- the digest travels through the post row and the persisted artifact.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from editorial.models import Artifact, PostState, Source, compute_excerpt_digest
+from editorial.orchestrator import Orchestrator
+from editorial.providers.evidence import EvidenceClient, sources_from_manifest
+from editorial.providers.writer import FakeWriter
+from editorial.store import Store
+
+from .conftest import make_brief, new_post
+
+UPSTREAM = "sha256:" + "2" * 64
+QUOTE_A = (
+    "Average condo prices in Tulum fell 48 percent from their 2023 peak, "
+    "according to the registry."
+)
+QUOTE_B = (
+    "About 96 percent of registered units are already completed, so the measure "
+    "understates supply."
+)
+
+
+def _manifest(
+    *,
+    manifest_hash: str = "sha256:" + "f" * 64,
+    tenant: str = "demo",
+    passages: list[dict] | None = None,
+) -> dict:
+    return {
+        "schemaVersion": "manifest/1",
+        "id": "m_excerpt_0001",
+        "hash": manifest_hash,
+        "tenantId": tenant,
+        "pins": {},
+        "business": {},
+        "withdrawn": [],
+        "passages": passages or [],
+        "conflicts": [],
+        "gaps": [],
+        "createdAt": "2026-12-08T10:00:00.000Z",
+        "expiresAt": "2027-01-07T10:00:00.000Z",
+    }
+
+
+def _passage(
+    passage_id: str = "p1",
+    quote: str = QUOTE_A,
+    *,
+    source_id: str = "src_prices",
+    content_hash: str = UPSTREAM,
+) -> dict:
+    return {
+        "passageId": passage_id,
+        "runId": None,
+        "sourceId": source_id,
+        "kind": "crawl",
+        "url": "https://example.org/tulum-prices",
+        "title": "Tulum price correction",
+        "publisher": "example.org",
+        "publishedAt": None,
+        "fetchedAt": "2026-12-05T04:10:00Z",
+        "contentHash": content_hash,
+        "language": "en",
+        "quote": quote,
+        "internalUseOnly": False,
+    }
+
+
+def _source(document: dict) -> Source:
+    sources, _ = sources_from_manifest(document)
+    assert len(sources) == 1
+    return sources[0]
+
+
+def _without_text(source: Source) -> Source:
+    """How the artifact stores a source: the text is excluded from its JSON."""
+    payload = source.model_dump()
+    payload["text"] = ""
+    return Source.model_validate(payload)
+
+
+class FixtureProvider(EvidenceClient):
+    def __init__(self, document: dict):
+        super().__init__(base_url="https://evidence.example.test", token="provider-token")
+        self._document = document
+
+    def read(self, *, tenant: str, manifest_hash: str) -> dict:
+        return self._document
+
+
+def test_manifest_sources_keep_upstream_sha_and_get_a_separate_versioned_digest():
+    source = _source(_manifest(passages=[_passage()]))
+
+    assert source.sha256 == UPSTREAM
+    assert source.excerpt_digest.startswith("excerpt/1:sha256:")
+    assert source.excerpt_digest != source.sha256
+    # Same input is deterministic.
+    assert _source(_manifest(passages=[_passage()])).excerpt_digest == source.excerpt_digest
+
+
+def test_excerpt_digest_distinguishes_passage_id_order_and_stored_framing():
+    texts = [QUOTE_A, QUOTE_B]
+    ids = ["p1", "p2"]
+    joined = "\n\n".join(texts)
+    base = compute_excerpt_digest(ids, texts, joined)
+
+    # Same text and framing, a different passage id.
+    assert compute_excerpt_digest(["p9", "p2"], texts, joined) != base
+    # Same text and ids, a different order of ids.
+    assert compute_excerpt_digest(["p2", "p1"], texts, joined) != base
+    # Same pairs, different stored framing (how the retained text is joined).
+    assert compute_excerpt_digest(ids, texts, "\n".join(texts)) != base
+    # Reordered pairs/texts differ too.
+    assert compute_excerpt_digest(ids, list(reversed(texts)), "\n\n".join(reversed(texts))) != base
+
+
+def test_two_excerpts_from_one_upstream_hash_reload_exactly_after_reopen(tmp_path):
+    db = tmp_path / "editorial.db"
+    first_doc = _manifest(passages=[_passage("p1", QUOTE_A)])
+    second_doc = _manifest(passages=[_passage("p2", QUOTE_B)])
+    first = _source(first_doc)
+    second = _source(second_doc)
+    assert first.sha256 == second.sha256 == UPSTREAM
+    assert first.excerpt_digest != second.excerpt_digest
+
+    store = Store(db)
+    store.put_sources([first, second])
+    store.close()
+
+    reopened = Store(db)
+    try:
+        rows = reopened._conn.execute(
+            "SELECT text_key, sha256, text FROM source_texts ORDER BY text_key"
+        ).fetchall()
+        assert len(rows) == 2
+        assert {row["sha256"] for row in rows} == {UPSTREAM}
+        assert {row["text_key"] for row in rows} == {
+            first.excerpt_digest,
+            second.excerpt_digest,
+        }
+
+        reloaded_first = _without_text(first)
+        reloaded_second = _without_text(second)
+        # The digest survived the artifact-style round trip.
+        assert reloaded_first.excerpt_digest == first.excerpt_digest
+        assert reloaded_second.excerpt_digest == second.excerpt_digest
+        reopened.rehydrate(Artifact(sources=[reloaded_first, reloaded_second]))
+        assert reloaded_first.text == QUOTE_A
+        assert reloaded_second.text == QUOTE_B
+        assert reopened.load_source_text(reloaded_first) == QUOTE_A
+        assert reopened.load_source_text(reloaded_second) == QUOTE_B
+    finally:
+        reopened.close()
+
+
+def test_missing_or_corrupt_excerpt_does_not_fall_back_to_the_upstream_row(tmp_path):
+    db = tmp_path / "editorial.db"
+    store = Store(db)
+    # A row under the upstream hash with *different* retained text. A manifest
+    # source must never read this as a fallback when its own excerpt is absent.
+    direct = Source(
+        id="src_direct",
+        url="https://example.org/tulum-prices",
+        sha256=UPSTREAM,
+        text="Unrelated full-page text that is not the selected passage.",
+    )
+    store.put_sources([direct])
+    selected = _source(_manifest(passages=[_passage("p1", QUOTE_A)]))
+    assert selected.sha256 == direct.sha256
+    store.close()
+
+    reopened = Store(db)
+    try:
+        # Missing excerpt row: no fallback to the upstream key.
+        missing = _without_text(selected)
+        reopened.rehydrate(Artifact(sources=[missing]))
+        assert missing.text == ""
+        assert reopened.load_source_text(_without_text(selected)) == ""
+
+        # Corrupt retained text: still keyed by the digest, but the text no
+        # longer proves the digest. It is rejected rather than returned.
+        reopened.put_sources([selected])
+        reopened._conn.execute(
+            "UPDATE source_texts SET text = ? WHERE text_key = ?",
+            ("Corrupted retained text that does not match the digest.", selected.excerpt_digest),
+        )
+        reopened._conn.commit()
+        corrupt = _without_text(selected)
+        reopened.rehydrate(Artifact(sources=[corrupt]))
+        assert corrupt.text == ""
+        assert reopened.load_source_text(_without_text(selected)) == ""
+
+        # The direct source is unchanged and still reads its own row.
+        assert reopened.load_source_text(_without_text(direct)) == direct.text
+    finally:
+        reopened.close()
+
+
+def test_old_source_texts_rows_without_a_digest_remain_readable(tmp_path):
+    db = tmp_path / "editorial.db"
+    legacy_text = "Legacy page text stored before manifest excerpts had a digest."
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE source_texts (
+            sha256 TEXT PRIMARY KEY,
+            url TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL,
+            at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO source_texts (sha256, url, text, at) VALUES (?, ?, ?, ?)",
+        ("sha256:legacy", "https://example.org/legacy", legacy_text, "2026-12-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(db)
+    try:
+        legacy = Source.model_validate(
+            {"id": "src_legacy", "url": "https://example.org/legacy", "sha256": "sha256:legacy"}
+        )
+        assert legacy.excerpt_digest == ""
+        store.rehydrate(Artifact(sources=[legacy]))
+        assert legacy.text == legacy_text
+    finally:
+        store.close()
+
+
+def test_direct_sources_and_serialization_are_unchanged():
+    direct = Source(id="src_1", url="https://example.org/a", sha256="sha256:direct", text="Body")
+    dumped = direct.model_dump()
+    assert "excerpt_digest" not in dumped
+    # Serialization contains no new key for the path existing callers use.
+    assert "excerpt_digest" not in direct.model_dump_json()
+
+    selected = _source(_manifest(passages=[_passage()]))
+    assert selected.model_dump()["excerpt_digest"] == selected.excerpt_digest
+
+    # Fingerprint is the approval boundary and is over the same published fields.
+    without = Artifact(
+        locale="en", title="Title", body_markdown="Body", slug="title",
+        sources=[Source(id="src_1", url="https://example.org/a", sha256=UPSTREAM)],
+    )
+    with_digest = Artifact(
+        locale="en", title="Title", body_markdown="Body", slug="title",
+        sources=[Source(
+            id="src_1", url="https://example.org/a", sha256=UPSTREAM,
+            passages=[QUOTE_A], passage_ids=["p1"],
+            excerpt_digest=selected.excerpt_digest,
+        )],
+    )
+    assert without.fingerprint() == with_digest.fingerprint()
+
+
+def test_manifest_digest_persists_through_post_and_artifact_rehydrate(
+    settings, store, registry, tmp_path
+):
+    tenant = "demo"
+    hash_a = "sha256:" + "a" * 64
+    hash_b = "sha256:" + "b" * 64
+    doc_a = _manifest(
+        manifest_hash=hash_a, tenant=tenant, passages=[_passage("p1", QUOTE_A)]
+    )
+    doc_b = _manifest(
+        manifest_hash=hash_b, tenant=tenant, passages=[_passage("p2", QUOTE_B)]
+    )
+
+    def make_pipeline(current_store: Store, document: dict) -> Orchestrator:
+        return Orchestrator(
+            store=current_store,
+            settings=settings,
+            writer=FakeWriter(),
+            adapters=registry,
+            evidence=FixtureProvider(document),
+        )
+
+    brief_a = make_brief(
+        tenant=tenant,
+        evidence={"manifest_hash": hash_a, "min_sources": 1},
+        policy={"approval": "none", "publish": False, "min_words": 40, "fact_check_rounds": 0},
+    )
+    post_a = new_post(store, brief_a)
+    result_a = make_pipeline(store, doc_a).run(post_a.id)
+    assert result_a.state == PostState.READY
+    assert result_a.sources[0].sha256 == UPSTREAM
+    assert result_a.artifacts["en"].sources[0].excerpt_digest == result_a.sources[0].excerpt_digest
+    store.close()
+
+    reopened = Store(settings.db_path)
+    try:
+        brief_b = make_brief(
+            tenant=tenant,
+            evidence={"manifest_hash": hash_b, "min_sources": 1},
+            policy={"approval": "none", "publish": False, "min_words": 40, "fact_check_rounds": 0},
+        )
+        post_b = new_post(reopened, brief_b)
+        result_b = make_pipeline(reopened, doc_b).run(post_b.id)
+        assert result_b.state == PostState.READY
+    finally:
+        reopened.close()
+
+    final = Store(settings.db_path)
+    try:
+        loaded_a = final.get_post(post_a.id)
+        loaded_b = final.get_post(post_b.id)
+        assert loaded_a is not None and loaded_b is not None
+        assert loaded_a.sources[0].excerpt_digest == result_a.sources[0].excerpt_digest
+        assert loaded_b.sources[0].excerpt_digest == result_b.sources[0].excerpt_digest
+        assert loaded_a.sources[0].sha256 == loaded_b.sources[0].sha256 == UPSTREAM
+        # Text is not in the post/artifact rows; rehydrate restores each one's
+        # own exact selected passage, never the other's or the upstream page.
+        assert loaded_a.sources[0].text == ""
+        assert loaded_b.sources[0].text == ""
+        artifact_a = loaded_a.artifacts["en"]
+        artifact_b = loaded_b.artifacts["en"]
+        final.rehydrate(artifact_a)
+        final.rehydrate(artifact_b)
+        assert artifact_a.sources[0].text == QUOTE_A
+        assert artifact_b.sources[0].text == QUOTE_B
+        assert final.load_source_text(_without_text(loaded_a.sources[0])) == QUOTE_A
+        assert final.load_source_text(_without_text(loaded_b.sources[0])) == QUOTE_B
+    finally:
+        final.close()

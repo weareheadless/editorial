@@ -494,6 +494,7 @@ class Orchestrator:
                         sha256=s.sha256,
                         passages=list(s.passages),
                         passage_ids=list(s.passage_ids),
+                        excerpt_digest=s.excerpt_digest,
                     )
                     for s in sources
                 ]

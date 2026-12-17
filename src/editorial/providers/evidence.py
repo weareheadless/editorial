@@ -36,7 +36,7 @@ from urllib.parse import quote
 
 import httpx
 
-from ..models import Source
+from ..models import Source, compute_excerpt_digest
 
 # A compose reads the platform, the crawl and the run ledger before it answers;
 # the provider's own platform deadline is 10 s, so this leaves room for the
@@ -328,6 +328,7 @@ def sources_from_manifest(document: dict[str, Any]) -> tuple[list[Source], dict[
             seen.add(quote)
             quotes.append(quote)
             passage_ids.append(str(row.get("passageId") or "").strip())
+        stored_text = "\n\n".join(quotes)
         sources.append(
             Source(
                 id=source_id,
@@ -338,9 +339,12 @@ def sources_from_manifest(document: dict[str, Any]) -> tuple[list[Source], dict[
                 published_at=str(first.get("publishedAt") or ""),
                 fetched_at=str(first.get("fetchedAt") or ""),
                 sha256=str(first.get("contentHash") or ""),
-                text="\n\n".join(quotes),
+                text=stored_text,
                 passages=quotes,
                 passage_ids=passage_ids,
+                excerpt_digest=compute_excerpt_digest(
+                    passage_ids, quotes, stored_text
+                ),
             )
         )
     summary = {
