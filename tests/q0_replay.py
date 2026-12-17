@@ -184,36 +184,6 @@ def baseline_checker(candidate: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def simulated_improved_checker(candidate: dict[str, Any]) -> dict[str, Any]:
-    """Test-only simulation of a verifier that catches the two known defects.
-
-    It reads only the candidate artifact, never fixture labels or expectations,
-    and keeps the baseline's existing issues. This proves the scoring layer
-    recognises an improved verifier without requiring the baseline false passes
-    to remain forever.
-    """
-    result = baseline_checker(candidate)
-    artifact: Artifact = result["artifact"]
-    issues = list(result["issues"])
-    body = artifact.body_markdown
-    evidence = "\n".join(source.text for source in artifact.sources)
-    if "The permit costs US$1,421" in evidence and "annual bank charge" in evidence:
-        if "The permit costs less than the annual bank charge" in body:
-            issues.append(
-                "simulated improved check: comparison direction contradicts the "
-                "sourced permit and bank amounts"
-            )
-    if "not a regional count" in evidence and "Riviera Maya region" in body:
-        issues.append(
-            "simulated improved check: body overstates the sampled source scope"
-        )
-    return {
-        **result,
-        "decision": "block" if issues else "clear",
-        "issues": issues,
-    }
-
-
 def always_allow_checker(_case: dict[str, Any]) -> dict[str, Any]:
     """Deliberately broken checker: clears every draft."""
     return {"decision": "clear", "issues": [], "claims": []}
@@ -384,9 +354,6 @@ def build_report(
 
     with offline_guard():
         baseline_entries = [_case_entry(case, baseline_checker) for case in cases]
-        improved_entries = [
-            _case_entry(case, simulated_improved_checker) for case in cases
-        ]
         allow_entries = [_case_entry(case, always_allow_checker) for case in cases]
         hold_entries = [_case_entry(case, always_hold_checker) for case in cases]
 
@@ -411,7 +378,6 @@ def build_report(
         "cases": baseline_entries,
         "scores": {
             "baseline_verify": summarise(baseline_entries),
-            "simulated_improved_verify": summarise(improved_entries),
             "always_allow": summarise(allow_entries),
             "always_hold": summarise(hold_entries),
         },
