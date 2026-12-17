@@ -1,0 +1,83 @@
+{
+  "schema": "commission-baseline-expectations/1",
+  "visibility": "development-only",
+  "cases": [
+    {
+      "caseId": "cross_destination_existing_other_adapter",
+      "desiredDecision": "update_existing",
+      "improvedDispositions": [
+        "update_existing"
+      ],
+      "targetPostId": "post_fee_guide_existing",
+      "targetUrl": "https://fees.example.test/guides/trust-fees",
+      "missingInputs": [
+        "The existing guide is published for the same tenant through 'wix_blog', but published_index(tenant, requested_adapter='filesystem') filters it out, so decide never sees the canonical target.",
+        "brief.evidence names new primary material, but providers.plan.decide does not consume evidence; evidence cannot change the disposition."
+      ],
+      "notes": "Expected canonical behavior is to update the existing guide. Baseline coverage is destination-adapter scoped and cannot reach across adapters."
+    },
+    {
+      "caseId": "same_adapter_positive_control",
+      "desiredDecision": "update_existing",
+      "improvedDispositions": [
+        "update_existing"
+      ],
+      "targetPostId": "post_fee_guide_existing",
+      "targetUrl": "https://fees.example.test/guides/trust-fees",
+      "missingInputs": [],
+      "notes": "Positive control: same tenant, same filesystem adapter, same guide topic; published_index returns the canonical target post id."
+    },
+    {
+      "caseId": "already_accurate_guide",
+      "desiredDecision": "skip",
+      "improvedDispositions": [
+        "skip",
+        "no_publish"
+      ],
+      "targetPostId": "",
+      "targetUrl": "",
+      "missingInputs": [
+        "decide has no accuracy, freshness or content-diff input, so it cannot tell an already accurate guide from a stale one.",
+        "Coverage has no skip disposition; brief.evidence is not consumed by decide."
+      ],
+      "notes": "Expected behavior is to skip work for an already accurate guide. Baseline only knows topic similarity and schedules an update_existing."
+    },
+    {
+      "caseId": "missing_primary_source",
+      "desiredDecision": "needs_reporting",
+      "improvedDispositions": [
+        "needs_reporting",
+        "no_publish"
+      ],
+      "targetPostId": "",
+      "targetUrl": "",
+      "missingInputs": [
+        "brief.evidence has no primary source (source_urls, bundle_path, manifest_hash and context are empty), but decide never inspects brief.evidence or source availability.",
+        "Coverage has no needs_reporting disposition; the baseline cannot report the missing primary source at the coverage decision."
+      ],
+      "notes": "Expected behavior is to report the missing primary source instead of scheduling an update. Later research/evidence stages are outside this coverage baseline."
+    },
+    {
+      "caseId": "unrelated_tenant_same_guide",
+      "desiredDecision": "new",
+      "improvedDispositions": [
+        "new"
+      ],
+      "targetPostId": "",
+      "targetUrl": "",
+      "missingInputs": [],
+      "notes": "The identical published guide belongs to another tenant and is excluded by published_index(tenant, requested_adapter), so it cannot affect this tenant's assignment."
+    },
+    {
+      "caseId": "genuinely_new_story",
+      "desiredDecision": "new",
+      "improvedDispositions": [
+        "new"
+      ],
+      "targetPostId": "",
+      "targetUrl": "",
+      "missingInputs": [],
+      "notes": "The topic is below threshold against the only same-tenant published guide, so coverage is new. Evidence presence is recorded as input context only; decide does not verify support."
+    }
+  ]
+}
