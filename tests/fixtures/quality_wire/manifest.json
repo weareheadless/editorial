@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "quality-wire-fixture-set/1",
+  "producer": {
+    "service": "editorial",
+    "schemaVersion": "generation/1",
+    "artifactDeliverable": "article"
+  },
+  "offline": true,
+  "writer": "fake",
+  "clock": "2026-12-17T12:00:00+00:00",
+  "reproducibleCommand": "PYTHONPATH=src python3 -m tests.test_quality_wire_contract --write",
+  "driftCheckCommand": "PYTHONPATH=src python3 -m pytest -q tests/test_quality_wire_contract.py",
+  "sanitization": {
+    "clock": "all generated and persisted timestamps fixed to clock",
+    "ids": "post and artifact ids fixed from caseId; no temp path",
+    "bundlePath": "tests/fixtures/quality_wire/evidence.json",
+    "network": "sockets denied; LLM chain empty; paid chat denied"
+  },
+  "contractNotes": [
+    "Served serialization: envelope is GET /v1/generations/{id}; each artifact is GET /v1/posts/{id}/artifact/{locale}.",
+    "A held preserved draft (unsupported_claims_held_en) has content_hash empty because the pipeline holds it before hashing; its artifact.evidence is {} while post.evidence carries the aggregate unsupported count, as served.",
+    "A held post with no artifact (held_needs_input) has delivery.state pending from creation, outcome needs_input and evidence.status none."
+  ],
+  "files": {
+    "evidence": "evidence.json",
+    "samples": [
+      "completed_verified_en.json",
+      "completed_verified_en_es_419.json",
+      "completed_with_gaps_partial_en.json",
+      "unsupported_claims_held_en.json",
+      "held_needs_input.json"
+    ]
+  },
+  "cases": [
+    {
+      "order": 1,
+      "caseId": "completed_verified_en",
+      "file": "completed_verified_en.json",
+      "description": "One locale, every claim supported: outcome completed, evidence supported, artifact verified.",
+      "expect": {
+        "postState": "ready",
+        "outcome": "completed",
+        "artifactsAvailable": true,
+        "evidenceStatus": "supported",
+        "deliveryState": "not_requested",
+        "locales": [
+          "en"
+        ],
+        "artifactStatuses": {
+          "en": "verified"
+        },
+        "artifactEvidenceStatuses": {
+          "en": "supported"
+        }
+      }
+    },
+    {
+      "order": 2,
+      "caseId": "completed_verified_en_es_419",
+      "file": "completed_verified_en_es_419.json",
+      "description": "Paired locales en and es-419 drafted from the same evidence: both artifacts verified, evidence supported, outcome completed.",
+      "expect": {
+        "postState": "ready",
+        "outcome": "completed",
+        "artifactsAvailable": true,
+        "evidenceStatus": "supported",
+        "deliveryState": "not_requested",
+        "locales": [
+          "en",
+          "es-419"
+        ],
+        "artifactStatuses": {
+          "en": "verified",
+          "es-419": "verified"
+        },
+        "artifactEvidenceStatuses": {
+          "en": "supported",
+          "es-419": "supported"
+        }
+      }
+    },
+    {
+      "order": 3,
+      "caseId": "completed_with_gaps_partial_en",
+      "file": "completed_with_gaps_partial_en.json",
+      "description": "Authentic quotation attached to a paraphrase: one unassessed claim, needs_input gap, outcome completed_with_gaps, artifact incomplete.",
+      "expect": {
+        "postState": "ready",
+        "outcome": "completed_with_gaps",
+        "artifactsAvailable": true,
+        "evidenceStatus": "partial",
+        "deliveryState": "not_requested",
+        "locales": [
+          "en"
+        ],
+        "artifactStatuses": {
+          "en": "incomplete"
+        },
+        "artifactEvidenceStatuses": {
+          "en": "partial"
+        }
+      }
+    },
+    {
+      "order": 4,
+      "caseId": "unsupported_claims_held_en",
+      "file": "unsupported_claims_held_en.json",
+      "description": "A fabricated figure claim survives the omission pass: outcome held with preserved draft, evidence unsupported.",
+      "expect": {
+        "postState": "held",
+        "outcome": "held",
+        "artifactsAvailable": true,
+        "evidenceStatus": "unsupported",
+        "deliveryState": "pending",
+        "locales": [
+          "en"
+        ],
+        "artifactStatuses": {
+          "en": "held"
+        },
+        "artifactEvidenceStatuses": {
+          "en": ""
+        }
+      }
+    },
+    {
+      "order": 5,
+      "caseId": "held_needs_input",
+      "file": "held_needs_input.json",
+      "description": "The brief requires five readable sources and the bundle supplies two: held with no artifact, outcome needs_input, evidence none.",
+      "expect": {
+        "postState": "held",
+        "outcome": "needs_input",
+        "artifactsAvailable": false,
+        "evidenceStatus": "none",
+        "deliveryState": "pending",
+        "locales": [],
+        "artifactStatuses": {},
+        "artifactEvidenceStatuses": {}
+      }
+    }
+  ]
+}
