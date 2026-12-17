@@ -1,0 +1,212 @@
+{
+  "schema": "commission-baseline-report/1",
+  "mode": "offline-network-denied",
+  "visibility": "development-only",
+  "baseline": {
+    "service": "editorial",
+    "package_version": "0.1.0",
+    "revision": "1bd70ae12e1c773a855ccc7b2fa9254836e0d309",
+    "decider": "editorial.providers.plan.decide",
+    "index": "editorial.store.Store.published_index",
+    "orchestrator_call": "coverage = decide(brief, index=store.published_index(brief.tenant, brief.destination.adapter), locale=brief.locales[0])",
+    "clock": "2026-12-17T12:00:00Z"
+  },
+  "decision_inputs": {
+    "used": [
+      "brief.mode",
+      "brief.target.mode",
+      "brief.topic.question",
+      "brief.topic.angle",
+      "brief.topic.primary_keyword",
+      "brief.topic.cluster",
+      "brief.locales[0]",
+      "store.published_index(brief.tenant, brief.destination.adapter)"
+    ],
+    "not_consumed": [
+      "brief.evidence.source_urls, bundle_path, manifest_hash, min_sources, context",
+      "brief.format, deliverable, business and requirements",
+      "stored artifact body, content hash, accuracy or freshness",
+      "published posts for other destination adapters, because published_index filters by requested adapter",
+      "published posts for other tenants, because published_index filters by tenant"
+    ],
+    "evidence_consumed_by_decide": false
+  },
+  "digests": {
+    "cases": "sha256:5e809e615fa86619fb6f12570f087d752ed402645de7c94c02f3aaa01dba7fd2",
+    "expectations": "sha256:118d28fdef8aa263d906922d046ed68e044c399da50fb9fb5c905d5324c593f1"
+  },
+  "cases": [
+    {
+      "case_id": "cross_destination_existing_other_adapter",
+      "fixture_version": "commission-baseline-cross-destination/1",
+      "input_digest": "sha256:f5503d6c16797ee7a4852920ec57af423f39db77197457d12005177dec070085",
+      "decide": {
+        "indexSource": "Store.published_index(brief.tenant, brief.destination.adapter)",
+        "locale": "en",
+        "threshold": 0.55
+      },
+      "index_rows": [],
+      "observed": {
+        "disposition": "new",
+        "existing_post_id": "",
+        "existing_url": "",
+        "similarity": 0.0,
+        "rationale": "No existing post is close enough (best 0.00 < 0.55); this is a new URL."
+      },
+      "target_post_id": "",
+      "missing_inputs": [
+        "The existing guide is published for the same tenant through 'wix_blog', but published_index(tenant, requested_adapter='filesystem') filters it out, so decide never sees the canonical target.",
+        "brief.evidence names new primary material, but providers.plan.decide does not consume evidence; evidence cannot change the disposition."
+      ],
+      "evidence_consumed_by_decide": false
+    },
+    {
+      "case_id": "same_adapter_positive_control",
+      "fixture_version": "commission-baseline-same-adapter-control/1",
+      "input_digest": "sha256:a573dda145b92a27f7bb805e9f4aa6c52e3ca6e11aea10436867b29b8bf94503",
+      "decide": {
+        "indexSource": "Store.published_index(brief.tenant, brief.destination.adapter)",
+        "locale": "en",
+        "threshold": 0.55
+      },
+      "index_rows": [
+        {
+          "post_id": "post_fee_guide_existing",
+          "locale": "en",
+          "title": "Trust fees: what buyers pay",
+          "slug": "trust-fees",
+          "primary_keyword": "trust permit fees",
+          "url": "https://fees.example.test/guides/trust-fees"
+        }
+      ],
+      "observed": {
+        "disposition": "update_existing",
+        "existing_post_id": "post_fee_guide_existing",
+        "existing_url": "https://fees.example.test/guides/trust-fees",
+        "similarity": 0.92,
+        "rationale": "Closest existing post scores 0.92: 'Trust fees: what buyers pay'. Updating it keeps one URL per question."
+      },
+      "target_post_id": "post_fee_guide_existing",
+      "missing_inputs": [],
+      "evidence_consumed_by_decide": false
+    },
+    {
+      "case_id": "already_accurate_guide",
+      "fixture_version": "commission-baseline-already-accurate/1",
+      "input_digest": "sha256:0b83279f589708356e5fdb35daf99dcc9274ced4a0ad77b07d07a426241fa45e",
+      "decide": {
+        "indexSource": "Store.published_index(brief.tenant, brief.destination.adapter)",
+        "locale": "en",
+        "threshold": 0.55
+      },
+      "index_rows": [
+        {
+          "post_id": "post_fee_guide_existing",
+          "locale": "en",
+          "title": "Trust fees: what buyers pay",
+          "slug": "trust-fees",
+          "primary_keyword": "trust permit fees",
+          "url": "https://fees.example.test/guides/trust-fees"
+        }
+      ],
+      "observed": {
+        "disposition": "update_existing",
+        "existing_post_id": "post_fee_guide_existing",
+        "existing_url": "https://fees.example.test/guides/trust-fees",
+        "similarity": 0.92,
+        "rationale": "Closest existing post scores 0.92: 'Trust fees: what buyers pay'. Updating it keeps one URL per question."
+      },
+      "target_post_id": "post_fee_guide_existing",
+      "missing_inputs": [
+        "decide has no accuracy, freshness or content-diff input, so it cannot tell an already accurate guide from a stale one.",
+        "Coverage has no skip disposition; brief.evidence is not consumed by decide."
+      ],
+      "evidence_consumed_by_decide": false
+    },
+    {
+      "case_id": "missing_primary_source",
+      "fixture_version": "commission-baseline-missing-primary-source/1",
+      "input_digest": "sha256:8cbcbb3ffa90f6f6b83821776d9f4fc95315d33a68f423338585b3cd4813ea06",
+      "decide": {
+        "indexSource": "Store.published_index(brief.tenant, brief.destination.adapter)",
+        "locale": "en",
+        "threshold": 0.55
+      },
+      "index_rows": [
+        {
+          "post_id": "post_fee_guide_existing",
+          "locale": "en",
+          "title": "Trust fees: what buyers pay",
+          "slug": "trust-fees",
+          "primary_keyword": "trust permit fees",
+          "url": "https://fees.example.test/guides/trust-fees"
+        }
+      ],
+      "observed": {
+        "disposition": "update_existing",
+        "existing_post_id": "post_fee_guide_existing",
+        "existing_url": "https://fees.example.test/guides/trust-fees",
+        "similarity": 0.92,
+        "rationale": "Closest existing post scores 0.92: 'Trust fees: what buyers pay'. Updating it keeps one URL per question."
+      },
+      "target_post_id": "post_fee_guide_existing",
+      "missing_inputs": [
+        "brief.evidence has no primary source (source_urls, bundle_path, manifest_hash and context are empty), but decide never inspects brief.evidence or source availability.",
+        "Coverage has no needs_reporting disposition; the baseline cannot report the missing primary source at the coverage decision."
+      ],
+      "evidence_consumed_by_decide": false
+    },
+    {
+      "case_id": "unrelated_tenant_same_guide",
+      "fixture_version": "commission-baseline-unrelated-tenant/1",
+      "input_digest": "sha256:05e107407b4cd79ffe02e70e8dfc0d282232a1800557b00ad8d153652b847fee",
+      "decide": {
+        "indexSource": "Store.published_index(brief.tenant, brief.destination.adapter)",
+        "locale": "en",
+        "threshold": 0.55
+      },
+      "index_rows": [],
+      "observed": {
+        "disposition": "new",
+        "existing_post_id": "",
+        "existing_url": "",
+        "similarity": 0.0,
+        "rationale": "No existing post is close enough (best 0.00 < 0.55); this is a new URL."
+      },
+      "target_post_id": "",
+      "missing_inputs": [],
+      "evidence_consumed_by_decide": false
+    },
+    {
+      "case_id": "genuinely_new_story",
+      "fixture_version": "commission-baseline-new-story/1",
+      "input_digest": "sha256:8d51e8c2d34d8b26fe232e85775f8fb32695b42ec09c0770eb8b8535a5e888b8",
+      "decide": {
+        "indexSource": "Store.published_index(brief.tenant, brief.destination.adapter)",
+        "locale": "en",
+        "threshold": 0.55
+      },
+      "index_rows": [
+        {
+          "post_id": "post_fee_guide_existing",
+          "locale": "en",
+          "title": "Trust fees: what buyers pay",
+          "slug": "trust-fees",
+          "primary_keyword": "trust permit fees",
+          "url": "https://fees.example.test/guides/trust-fees"
+        }
+      ],
+      "observed": {
+        "disposition": "new",
+        "existing_post_id": "",
+        "existing_url": "",
+        "similarity": 0.244,
+        "rationale": "No existing post is close enough (best 0.24 < 0.55); this is a new URL."
+      },
+      "target_post_id": "",
+      "missing_inputs": [],
+      "evidence_consumed_by_decide": false
+    }
+  ],
+  "report_digest": "sha256:25ffe5d222c6a5cd3c2364ed40be76416e17b763c43a3958280faf91a85682d4"
+}
