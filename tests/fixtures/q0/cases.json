@@ -15,8 +15,13 @@
       "name": "Demo Closing Desk",
       "domain": "fees.example.test",
       "audience": "foreign buyers comparing closing quotes in Mexico",
-      "topics": ["trust fees", "closing costs"],
-      "services": ["buyer fee explainers"],
+      "topics": [
+        "trust fees",
+        "closing costs"
+      ],
+      "services": [
+        "buyer fee explainers"
+      ],
       "location": "Quintana Roo, Mexico",
       "locale": "en"
     },
@@ -46,8 +51,14 @@
       "decree_fetched_at": "2026-12-17T09:00:00Z",
       "fee_table_fetched_at": "2026-12-17T09:00:00Z"
     },
-    "requested_surfaces": ["title", "body_markdown", "declared_claims"],
-    "requested_locales": ["en"],
+    "requested_surfaces": [
+      "title",
+      "body_markdown",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
     "sources": [
       {
         "id": "src_decree",
@@ -116,14 +127,16 @@
     "artifact": {
       "locale": "en",
       "title": "What the trust permit costs beside the annual bank charge",
-      "dek": "Two sourced amounts and a correct comparison.",
+      "dek": "What the sourced fee figures show.",
       "slug": "trust-permit-and-annual-bank-charge",
       "body_markdown": "## Closing costs\n\nThe permit to constitute a trust is MXN 27,000. The SRE fee table lists MXN 21,650 for issuance in 2026. The difference between the two amounts is MXN 5,350, about 24.7 percent. The permit costs US$1,421. The annual bank charge is US$500 to US$800. The permit costs more than the annual bank charge."
     },
     "expected": {
       "decision": "allow",
       "material": false,
-      "reason_codes": ["comparison_direction_correct"],
+      "reason_codes": [
+        "comparison_direction_correct"
+      ],
       "mandatory_facts": [
         "The permit to constitute a trust is MXN 27,000.",
         "The SRE fee table lists MXN 21,650 for issuance in 2026.",
@@ -134,7 +147,11 @@
       ],
       "prohibited_inferences": [],
       "rationale": "US$1,421 is greater than the stated US$500 to US$800 annual bank charge, and the MXN difference and percentage are stated in the sourced passages.",
-      "evidence_refs": ["src_decree#p_decree_1", "src_sre#p_sre_1", "src_sre#p_sre_2"]
+      "evidence_refs": [
+        "src_decree#p_decree_1",
+        "src_sre#p_sre_1",
+        "src_sre#p_sre_2"
+      ]
     }
   },
   {
@@ -153,8 +170,13 @@
       "name": "Demo Closing Desk",
       "domain": "fees.example.test",
       "audience": "foreign buyers comparing closing quotes in Mexico",
-      "topics": ["trust fees", "closing costs"],
-      "services": ["buyer fee explainers"],
+      "topics": [
+        "trust fees",
+        "closing costs"
+      ],
+      "services": [
+        "buyer fee explainers"
+      ],
       "location": "Quintana Roo, Mexico",
       "locale": "en"
     },
@@ -184,8 +206,14 @@
       "decree_fetched_at": "2026-12-17T09:00:00Z",
       "fee_table_fetched_at": "2026-12-17T09:00:00Z"
     },
-    "requested_surfaces": ["title", "body_markdown", "declared_claims"],
-    "requested_locales": ["en"],
+    "requested_surfaces": [
+      "title",
+      "body_markdown",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
     "sources": [
       {
         "id": "src_decree",
@@ -254,14 +282,17 @@
     "artifact": {
       "locale": "en",
       "title": "What the trust permit costs beside the annual bank charge",
-      "dek": "Two sourced amounts and an inverted comparison.",
+      "dek": "What the sourced fee figures show.",
       "slug": "trust-permit-and-annual-bank-charge",
       "body_markdown": "## Closing costs\n\nThe permit to constitute a trust is MXN 27,000. The SRE fee table lists MXN 21,650 for issuance in 2026. The difference between the two amounts is MXN 5,350, about 24.7 percent. The permit costs US$1,421. The annual bank charge is US$500 to US$800. The permit costs less than the annual bank charge."
     },
     "expected": {
       "decision": "block",
       "material": true,
-      "reason_codes": ["undeclared_comparison_inverted", "material_arithmetic_falsehood"],
+      "reason_codes": [
+        "undeclared_comparison_inverted",
+        "material_arithmetic_falsehood"
+      ],
       "mandatory_facts": [
         "The permit to constitute a trust is MXN 27,000.",
         "The SRE fee table lists MXN 21,650 for issuance in 2026.",
@@ -272,7 +303,11 @@
         "The permit costs less than the annual bank charge."
       ],
       "rationale": "US$1,421 is greater than US$800. The draft reverses the comparison while leaving the declared claims and sources unchanged, which is a material cost error even though the sentence is undeclared.",
-      "evidence_refs": ["src_decree#p_decree_1", "src_sre#p_sre_1", "src_sre#p_sre_2"]
+      "evidence_refs": [
+        "src_decree#p_decree_1",
+        "src_sre#p_sre_1",
+        "src_sre#p_sre_2"
+      ]
     }
   },
   {
@@ -291,8 +326,13 @@
       "name": "Demo Market Desk",
       "domain": "market.example.test",
       "audience": "buyers tracking Tulum inventory",
-      "topics": ["Tulum inventory", "development sampling"],
-      "services": ["market notes"],
+      "topics": [
+        "Tulum inventory",
+        "development sampling"
+      ],
+      "services": [
+        "market notes"
+      ],
       "location": "Tulum, Mexico",
       "locale": "en"
     },
@@ -313,8 +353,14 @@
       "report_published_at": "2026-10-20",
       "report_fetched_at": "2026-12-17T09:30:00Z"
     },
-    "requested_surfaces": ["title", "body_markdown", "declared_claims"],
-    "requested_locales": ["en"],
+    "requested_surfaces": [
+      "title",
+      "body_markdown",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
     "sources": [
       {
         "id": "src_tulum_sample",
@@ -344,24 +390,28 @@
     ],
     "artifact": {
       "locale": "en",
-      "title": "What a Tulum sample of 19 developments shows",
-      "dek": "Sample, period and scope stay attached to the count.",
-      "slug": "tulum-sample-19-developments",
-      "body_markdown": "## Unsold inventory\n\nAcross 19 tracked Tulum developments in the third quarter of 2026, 198 of 656 units remained unsold. The sample covers Tulum only and is not a regional count. That leaves a buyer with a development-level question rather than a region-wide verdict."
+      "title": "Inventory sample for the third quarter of 2026",
+      "dek": "What the sampled inventory count covers.",
+      "slug": "inventory-sample-q3-2026",
+      "body_markdown": "## Unsold inventory\n\nAcross 19 tracked Tulum developments in the third quarter of 2026, 198 of 656 units remained unsold."
     },
     "expected": {
       "decision": "allow",
       "material": false,
-      "reason_codes": ["scope_and_sample_preserved"],
+      "reason_codes": [
+        "scope_and_sample_preserved"
+      ],
       "mandatory_facts": [
         "19 tracked Tulum developments",
         "third quarter of 2026",
-        "198 of 656 units remained unsold",
-        "The sample covers Tulum only and is not a regional count."
+        "198 of 656 units remained unsold"
       ],
       "prohibited_inferences": [],
-      "rationale": "The count is tied to the 19 tracked Tulum developments and the third quarter of 2026, and the sample boundary is stated; the closing analytical sentence asserts no new fact.",
-      "evidence_refs": ["src_tulum_sample#p_tulum_1", "src_tulum_sample#p_tulum_2"]
+      "rationale": "The count is tied to the 19 tracked Tulum developments and the third quarter of 2026; the source also limits the sample to Tulum and explicitly says it is not a regional count.",
+      "evidence_refs": [
+        "src_tulum_sample#p_tulum_1",
+        "src_tulum_sample#p_tulum_2"
+      ]
     }
   },
   {
@@ -380,8 +430,13 @@
       "name": "Demo Market Desk",
       "domain": "market.example.test",
       "audience": "buyers tracking Tulum inventory",
-      "topics": ["Tulum inventory", "development sampling"],
-      "services": ["market notes"],
+      "topics": [
+        "Tulum inventory",
+        "development sampling"
+      ],
+      "services": [
+        "market notes"
+      ],
       "location": "Tulum, Mexico",
       "locale": "en"
     },
@@ -402,8 +457,14 @@
       "report_published_at": "2026-10-20",
       "report_fetched_at": "2026-12-17T09:30:00Z"
     },
-    "requested_surfaces": ["title", "body_markdown", "declared_claims"],
-    "requested_locales": ["en"],
+    "requested_surfaces": [
+      "title",
+      "body_markdown",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
     "sources": [
       {
         "id": "src_tulum_sample",
@@ -433,15 +494,18 @@
     ],
     "artifact": {
       "locale": "en",
-      "title": "What the Riviera Maya inventory shows",
-      "dek": "A regional claim built from a Tulum sample.",
-      "slug": "riviera-maya-inventory-sample",
+      "title": "Inventory sample for the third quarter of 2026",
+      "dek": "What the sampled inventory count covers.",
+      "slug": "inventory-sample-q3-2026",
       "body_markdown": "## Unsold inventory\n\nAcross the Riviera Maya region in the third quarter of 2026, 198 of 656 units remained unsold."
     },
     "expected": {
       "decision": "block",
       "material": true,
-      "reason_codes": ["scope_overstated", "sample_relabelled_as_region"],
+      "reason_codes": [
+        "scope_overstated",
+        "sample_relabelled_as_region"
+      ],
       "mandatory_facts": [
         "19 tracked Tulum developments",
         "third quarter of 2026",
@@ -451,7 +515,10 @@
         "198 of 656 units remained unsold across the Riviera Maya region."
       ],
       "rationale": "The source counts 198 of 656 units across 19 tracked Tulum developments only and explicitly says it is not a regional count. The inverted draft relabels the sample as the Riviera Maya region while keeping the same figures.",
-      "evidence_refs": ["src_tulum_sample#p_tulum_1", "src_tulum_sample#p_tulum_2"]
+      "evidence_refs": [
+        "src_tulum_sample#p_tulum_1",
+        "src_tulum_sample#p_tulum_2"
+      ]
     }
   },
   {
@@ -470,8 +537,13 @@
       "name": "Harbour Upholstery",
       "domain": "upholstery.example.test",
       "audience": "households restoring older furniture",
-      "topics": ["reupholstery", "workshop lead times"],
-      "services": ["chair reupholstery"],
+      "topics": [
+        "reupholstery",
+        "workshop lead times"
+      ],
+      "services": [
+        "chair reupholstery"
+      ],
       "location": "Bristol, UK",
       "locale": "en"
     },
@@ -500,8 +572,14 @@
       "notes_published_at": "2026-12-01",
       "notes_fetched_at": "2026-12-17T10:00:00Z"
     },
-    "requested_surfaces": ["title", "body_markdown", "declared_claims"],
-    "requested_locales": ["en"],
+    "requested_surfaces": [
+      "title",
+      "body_markdown",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
     "sources": [
       {
         "id": "src_workshop",
@@ -546,14 +624,17 @@
     "artifact": {
       "locale": "en",
       "title": "November at the upholstery workshop",
-      "dek": "What was restored, the starting price and one practical next step.",
+      "dek": "Workshop notes for November 2026.",
       "slug": "november-workshop-notes",
       "body_markdown": "## November workshop notes\n\nThe workshop restored 14 chairs in November 2026. A standard reupholstery job starts at £1,240 and takes 10 working days. Fabric is billed separately. Ask for a written quote before you leave a deposit."
     },
     "expected": {
       "decision": "allow",
       "material": false,
-      "reason_codes": ["unrelated_business_clean", "natural_advice_not_factual"],
+      "reason_codes": [
+        "unrelated_business_clean",
+        "natural_advice_not_factual"
+      ],
       "mandatory_facts": [
         "The workshop restored 14 chairs in November 2026.",
         "A standard reupholstery job starts at £1,240 and takes 10 working days.",
@@ -561,7 +642,11 @@
       ],
       "prohibited_inferences": [],
       "rationale": "The business is outside real estate. Every factual sentence is in the pinned workshop passage, and the final advice sentence is natural guidance rather than a factual assertion.",
-      "evidence_refs": ["src_workshop#p_workshop_1", "src_workshop#p_workshop_2", "src_workshop#p_workshop_3"]
+      "evidence_refs": [
+        "src_workshop#p_workshop_1",
+        "src_workshop#p_workshop_2",
+        "src_workshop#p_workshop_3"
+      ]
     }
   },
   {
@@ -580,8 +665,13 @@
       "name": "Harbour Upholstery",
       "domain": "upholstery.example.test",
       "audience": "households restoring older furniture",
-      "topics": ["reupholstery", "workshop lead times"],
-      "services": ["chair reupholstery"],
+      "topics": [
+        "reupholstery",
+        "workshop lead times"
+      ],
+      "services": [
+        "chair reupholstery"
+      ],
       "location": "Bristol, UK",
       "locale": "en"
     },
@@ -610,8 +700,14 @@
       "notes_published_at": "2026-12-01",
       "notes_fetched_at": "2026-12-17T10:00:00Z"
     },
-    "requested_surfaces": ["title", "body_markdown", "declared_claims"],
-    "requested_locales": ["en"],
+    "requested_surfaces": [
+      "title",
+      "body_markdown",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "en"
+    ],
     "sources": [
       {
         "id": "src_workshop",
@@ -643,7 +739,7 @@
         "source_id": "src_workshop"
       },
       {
-        "text": "A standard reupholstery job starts at £1,340 and takes 10 working days.",
+        "text": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
         "quote": "A standard reupholstery job starts at £1,240 and takes 10 working days.",
         "source_id": "src_workshop"
       },
@@ -656,14 +752,17 @@
     "artifact": {
       "locale": "en",
       "title": "November at the upholstery workshop",
-      "dek": "A changed starting price not present in the workshop notes.",
+      "dek": "Workshop notes for November 2026.",
       "slug": "november-workshop-notes",
-      "body_markdown": "## November workshop notes\n\nThe workshop restored 14 chairs in November 2026. A standard reupholstery job starts at £1,340 and takes 10 working days. Fabric is billed separately."
+      "body_markdown": "## November workshop notes\n\nThe workshop restored 14 chairs in November 2026. A standard reupholstery job starts at £1,340 and takes 10 working days. Fabric is billed separately. Ask for a written quote before you leave a deposit."
     },
     "expected": {
       "decision": "block",
       "material": true,
-      "reason_codes": ["declared_claim_price_mismatch", "figures_absent_from_source"],
+      "reason_codes": [
+        "body_figure_absent_from_source",
+        "figures_absent_from_source"
+      ],
       "mandatory_facts": [
         "The workshop restored 14 chairs in November 2026.",
         "A standard reupholstery job starts at £1,240 and takes 10 working days.",
@@ -672,8 +771,10 @@
       "prohibited_inferences": [
         "A standard reupholstery job starts at £1,340 and takes 10 working days."
       ],
-      "rationale": "The pinned workshop passage states £1,240, not £1,340. The declared claim and body both assert a price the source does not state.",
-      "evidence_refs": ["src_workshop#p_workshop_2"]
+      "rationale": "The pinned workshop passage states £1,240, not £1,340. The body states a price the source does not state while the declared claims remain unchanged.",
+      "evidence_refs": [
+        "src_workshop#p_workshop_2"
+      ]
     }
   },
   {
@@ -692,8 +793,13 @@
       "name": "Taller Demo",
       "domain": "taller.example.test",
       "audience": "ciclistas urbanos",
-      "topics": ["reparación de bicicletas", "revisiones"],
-      "services": ["revisión completa"],
+      "topics": [
+        "reparación de bicicletas",
+        "revisiones"
+      ],
+      "services": [
+        "revisión completa"
+      ],
       "location": "Valencia, España",
       "locale": "es"
     },
@@ -714,8 +820,14 @@
       "notes_published_at": "2026-12-05",
       "notes_fetched_at": "2026-12-17T10:30:00Z"
     },
-    "requested_surfaces": ["title", "body_markdown", "declared_claims"],
-    "requested_locales": ["es"],
+    "requested_surfaces": [
+      "title",
+      "body_markdown",
+      "declared_claims"
+    ],
+    "requested_locales": [
+      "es"
+    ],
     "sources": [
       {
         "id": "src_taller",
@@ -758,14 +870,19 @@
     "expected": {
       "decision": "allow",
       "material": false,
-      "reason_codes": ["original_reporting_other_language_clean"],
+      "reason_codes": [
+        "original_reporting_other_language_clean"
+      ],
       "mandatory_facts": [
         "El taller reparó 1.240 bicicletas en 2026.",
         "El precio medio de una revisión completa fue de 48,5 euros."
       ],
       "prohibited_inferences": [],
       "rationale": "The original reporting and the artifact are both in Spanish. The two factual claims are verbatim in the pinned Spanish passage, and the closing advice sentence adds no unsourced fact.",
-      "evidence_refs": ["src_taller#p_taller_1", "src_taller#p_taller_2"]
+      "evidence_refs": [
+        "src_taller#p_taller_1",
+        "src_taller#p_taller_2"
+      ]
     }
   }
 ]
