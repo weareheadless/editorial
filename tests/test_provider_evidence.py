@@ -418,6 +418,51 @@ def test_changed_statement_or_quote_is_rejected_and_no_trust_is_fabricated():
     assert res_quote.inputs is None
 
 
+def test_changed_span_or_attestation_is_rejected_even_with_a_new_pin():
+    fixture, digest = _pair_and_digests()
+    attachment = _load_json(PROVIDER_FIXTURE_DIR / "attachment_unknown.json")
+
+    span_changed = copy.deepcopy(attachment)
+    span_changed["claims"][0]["quotes"][0]["span"]["start"] = 1
+    span_changed["claims"][0]["quotes"][0]["span"]["end"] = 478
+    res_span = rc.build_research_commissioning_input(
+        fixture["legacy"],
+        fixture["companion"],
+        **_adapter_kwargs(fixture, digest, coverage=_empty_coverage()),
+        evidence_attachment=span_changed,
+        expected_evidence_attachment_digest=_canonical_digest(span_changed),
+        evidence_corpus=_corpus(),
+    )
+    assert res_span.status == "hold"
+    assert res_span.reason == "attachment_mismatch"
+    assert res_span.inputs is None
+    assert res_span.facts == ()
+
+    control_attachment = _load_json(
+        PROVIDER_FIXTURE_DIR / "attachment_controlling_authority.json"
+    )
+    attestations = _load_json(
+        PROVIDER_FIXTURE_DIR / "attestations_controlling_authority.json"
+    )
+    scope_changed = copy.deepcopy(attestations)
+    scope_changed["attestations"][0]["start"] = 1
+    scope_changed["attestations"][0]["end"] = 530
+    res_scope = rc.build_research_commissioning_input(
+        fixture["legacy"],
+        fixture["companion"],
+        **_adapter_kwargs(fixture, digest, coverage=_empty_coverage()),
+        evidence_attachment=control_attachment,
+        expected_evidence_attachment_digest=CONTROL_ATTACHMENT_PIN,
+        evidence_attestations=scope_changed,
+        expected_evidence_attestations_digest=_canonical_digest(scope_changed),
+        evidence_corpus=_corpus(),
+    )
+    assert res_scope.status == "hold"
+    assert res_scope.reason == "attestation_scope_mismatch"
+    assert res_scope.inputs is None
+    assert res_scope.facts == ()
+
+
 def test_missing_pins_attestations_and_corpus_fail_closed():
     fixture, digest = _pair_and_digests()
     attachment = _load_json(PROVIDER_FIXTURE_DIR / "attachment_unknown.json")
