@@ -19,7 +19,8 @@ approval. The wrapper:
 - validates the returned model equals the configured model exactly, single
   choice, ``finish_reason == "stop"``,
   message content, usage and exact integer-unit actual cost before returning
-  the response to the writer; and
+  the response to the writer; a non-stop ``finish_reason`` is recorded on the
+  ambiguous run-record event; and
 - marks dispatch failures or invalid responses ambiguous so no retry can occur.
 """
 
@@ -46,9 +47,18 @@ _PAYLOAD_KEYS = frozenset({"temperature", "max_tokens", "response_format"})
 class BoundedTransportError(RuntimeError):
     """A fail-closed refusal with a stable machine-readable code."""
 
-    def __init__(self, code: str, detail: str = "") -> None:
+    def __init__(
+        self,
+        code: str,
+        detail: str = "",
+        *,
+        finish_reason: Any = None,
+        has_finish_reason: bool = False,
+    ) -> None:
         self.code = code
         self.detail = detail
+        if has_finish_reason:
+            self.finish_reason = finish_reason
         super().__init__(f"{code}: {detail}" if detail else code)
 
 
@@ -447,9 +457,20 @@ class BoundedSingleUseTransport:
         finally:
             os.close(fd)
 
-    def _ambiguous(self, code: str) -> None:
+    def _ambiguous(
+        self,
+        code: str,
+        *,
+        finish_reason: Any = None,
+        has_finish_reason: bool = False,
+    ) -> None:
         event = dict(self._record_base(self.request or {}))
         event.update({"state": "ambiguous", "reason": code})
+        if has_finish_reason:
+            if isinstance(finish_reason, (str, int, float, bool)) or finish_reason is None:
+                event["finish_reason"] = finish_reason
+            else:
+                event["finish_reason"] = str(finish_reason)
         try:
             self._append_record(event)
         except BoundedTransportError:
@@ -475,10 +496,13 @@ class BoundedSingleUseTransport:
         choice = choices[0]
         if type(choice) is not dict:
             raise BoundedTransportError("invalid_response", "choice must be an object")
-        if choice.get("finish_reason") != "stop":
+        finish_reason = choice.get("finish_reason")
+        if finish_reason != "stop":
             raise BoundedTransportError(
                 "finish_reason_not_stop",
                 "response is truncated or did not finish with stop",
+                finish_reason=finish_reason,
+                has_finish_reason=True,
             )
         message = choice.get("message")
         if type(message) is not dict:
@@ -595,7 +619,12 @@ class BoundedSingleUseTransport:
         try:
             usage, actual_units = self._validate_response(raw_response)
         except BoundedTransportError as exc:
-            self._ambiguous(exc.code)
+            recorded = hasattr(exc, "finish_reason")
+            self._ambiguous(
+                exc.code,
+                finish_reason=getattr(exc, "finish_reason", None),
+                has_finish_reason=recorded,
+            )
             raise
         event = dict(self._record_base(snapshot))
         event.update(

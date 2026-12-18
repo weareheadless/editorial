@@ -222,12 +222,61 @@ def commission_target_conflict(
     return False
 
 
+def _required_fact_statements(provenance: Any) -> dict[str, str]:
+    statements: dict[str, str] = {}
+    if provenance is None:
+        return statements
+    records = getattr(provenance, "records", None)
+    if not isinstance(records, Mapping):
+        return statements
+    for entries in records.values():
+        if isinstance(entries, (str, bytes)):
+            continue
+        for record in entries or ():
+            fact = getattr(record, "fact", None)
+            key = getattr(fact, "key", None)
+            value = getattr(fact, "value", None)
+            if isinstance(key, str) and isinstance(value, str) and value.strip():
+                statements.setdefault(key, " ".join(value.split()))
+    return statements
+
+
+def _attribution_context(
+    request: CommissionRequest, provenance: Any = None
+) -> str:
+    required = [
+        fact
+        for fact in request.required_facts
+        if getattr(fact, "attribution_required", False) is True
+    ]
+    if not required:
+        return ""
+    statements = _required_fact_statements(provenance)
+    lines = [
+        "Attribution-required facts:",
+        "- State each fact below only with in-text attribution naming who reported it and whom they cited; never present it as your own assertion.",
+    ]
+    for fact in required:
+        attribution = " ".join(str(getattr(fact, "attribution", "") or "").split())
+        statement = statements.get(fact.key, "")
+        if statement:
+            lines.append(
+                f"- fact: {statement} | attribution: {attribution}"
+            )
+        else:
+            lines.append(
+                f"- fact_key: {fact.key} | attribution: {attribution}"
+            )
+    return "\n".join(lines)
+
+
 def commission_writer_brief(
     post: Post,
     request: CommissionRequest,
     target: dict[str, str] | None,
     analysis: BoundedResearchAnalysis | None = None,
     companion_digest: str = "",
+    provenance: ProvenanceRegistry | None = None,
 ) -> tuple[Brief | None, str | None]:
     """Copy the brief with bounded trusted target/question context.
 
@@ -248,6 +297,11 @@ def commission_writer_brief(
     context = "\n".join(lines)
     if len(context) > 1200:
         return None, "assignment_context_too_long"
+    attribution_block = _attribution_context(request, provenance)
+    if attribution_block:
+        context = f"{context}\n\n{attribution_block}"
+        if len(context) > 8000:
+            return None, "attribution_context_too_long"
     if analysis is not None:
         analysis_problem = bounded_analysis_problem(
             analysis,

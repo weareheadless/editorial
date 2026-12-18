@@ -1225,9 +1225,16 @@ class OpenAIWriter:
         and the orchestrator's per-locale deadline is floored above this call
         ceiling.
         """
+        max_tokens = WRITER_MAX_TOKENS
+        if self.model_transport is not None:
+            configured_max = getattr(
+                self.model_transport, "max_output_tokens", None
+            )
+            if type(configured_max) is int and configured_max > 0:
+                max_tokens = configured_max
         payload = {
             "temperature": 0.4,
-            "max_tokens": WRITER_MAX_TOKENS,
+            "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
         }
         if self.model_transport is not None:

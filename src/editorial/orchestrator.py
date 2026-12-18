@@ -673,7 +673,12 @@ class Orchestrator:
                 expected=raw.expected,
             )
         writer_brief, context_problem = commissioning.commission_writer_brief(
-            post, raw.request, target, raw.analysis, raw.companion_digest
+            post,
+            raw.request,
+            target,
+            raw.analysis,
+            raw.companion_digest,
+            provenance=raw.provenance,
         )
         if context_problem is not None:
             context_refs: tuple[str, ...] = ("brief",)

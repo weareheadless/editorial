@@ -422,56 +422,79 @@ fabricated trust.
 
 ### Provider finding support judgments
 
-`market-intelligence/1` findings may optionally carry `support`: one entry per
-finding `sourceRef` (unique, exact set equality, at most 20 entries) with
-`ref`, `sourceId`, `url`, `contentHash`, `quote`, `quoteDigest`, `start`,
-`end`, `origin` and `role` (`issuer`, `original_reporting` or `republication`).
-The provider computes the quote span in Unicode code points in the full
-retained read document and the support-aware `findingId` includes the support
-rows. `build_research_commissioning_input` verifies the strict object shape,
-`quoteDigest == sha256(quote)`, ordered offsets equal to the quote length, and
-`sourceId`/`url`/`contentHash` against the companion read source binding. The
-companion excerpt is only a bounded selection of the full document, so the
-adapter additionally checks that the excerpt slice equals `quote` only when
-the declared span lies wholly inside the retained excerpt; a quote outside
-that excerpt is accepted. Any shape, digest, identity or in-excerpt mismatch
-holds closed with `support_invalid` or `support_binding_mismatch` and no
-inputs.
+`market-intelligence/1` findings may optionally carry `support`: one or more
+entries per finding `sourceRef` (every `sourceRef` has at least one entry, every
+support `ref` is in `sourceRefs`, at most 20 entries per finding, and an exact
+duplicate `(ref, quote)` entry is rejected). Each entry has `ref`, `sourceId`,
+`url`, `contentHash`, `quote`, `quoteDigest`, `start`, `end`, `origin`
+(`issuer`, `original_reporting` or `republication` role is carried by `role`);
+multiple entries for one ref may carry different quotes and must share the
+same source binding, normalized origin and role. The provider computes each
+quote span in Unicode code points in the full retained read document and the
+support-aware `findingId` includes all support rows. `build_research_commissioning_input`
+verifies the strict object shape, `quoteDigest == sha256(quote)`, ordered
+offsets equal to the quote length, and `sourceId`/`url`/`contentHash` against
+the companion read source binding; the same identity and digest checks apply
+to every entry. The companion excerpt is only a bounded selection of the full
+document, so the adapter additionally checks that the excerpt slice equals
+`quote` only when the declared span lies wholly inside the retained excerpt; a
+quote outside that excerpt is accepted. Any shape, duplicate, digest,
+identity or in-excerpt mismatch holds closed with `support_invalid` or
+`support_binding_mismatch` and no inputs.
 
-For every supported finding the writer/reviewer passage contains the exact
-support quote: if the quote is already inside the retained excerpt the
-passage is unchanged, and if it lies outside the excerpt the exact quote is
-appended to the excerpt in the manifest passage (bounded to the existing
-2000-character passage limit, trimming the excerpt tail when needed). Overflow
-support quotes from unusually many findings sharing one citation become
-bounded support-only passages carrying the same provenance record.
+Several quotes from one ref remain one source and one origin root. For every
+supported finding all of its support quotes reach the writer/reviewer passage:
+quotes already inside the retained excerpt leave it unchanged, quotes outside
+the excerpt are appended to the excerpt in the manifest passage (bounded to
+the existing 2000-character passage limit, trimming the excerpt tail when
+needed), and overflow support quotes become bounded support-only passages
+carrying the same provenance record.
 
 When support is present, provider judgments replace the legacy source-quality
-path for that material: `issuer` and `original_reporting` support entries are
-`primary`, `republication` entries are `ineligible`. Each provenance root is
-`research_origin:<runId>:<origin>` where `<origin>` is case-folded and
-whitespace-collapsed, so labels differing only in case or spacing share one
-root. An `issuer` entry produces `Authority(scope=<normalized origin>,
-identity=<findingId>)` as controlling authority for that one finding only; it
-never applies to another finding. Absent support keeps the previous legacy
+path for that material: `issuer` entries are `primary` and produce
+`Authority(scope=<normalized issuer origin>, identity=<findingId>)` as
+controlling authority for that one finding only; `original_reporting` and
+`republication` entries are usable reporting support and `primary`. Each
+provenance root is `research_origin:<runId>:<origin>` where `<origin>` is
+case-folded and whitespace-collapsed, so labels differing only in case or
+spacing share one root. Absent support keeps the previous legacy
 `sourceQuality`/pinned-attestation mapping and behavior, and existing
 attestation tests remain unchanged.
 
-A finding failing the evidence gate (no primary support, incorrect pinned
-authority, or fewer than `MIN_INDEPENDENT_ROOTS` distinct roots when no
-controlling authority applies) is excluded from the story instead of blocking
-it. Exclusions are recorded as `{"finding_id": ..., "issue": ...}` and flow
-through the adapter material, document-set report, assessment, commissioning
-summary and provider result. Excluded findings contribute no required facts,
-passages, provenance records, required points or writer/analysis material;
-supported findings proceed to the genuine `build_reporting_packet` /
-`decide_commission` decision. With zero supported findings the adapter still
-builds evidence-bound inputs (empty passages/records) and the genuine policy
-returns terminal `needs_reporting` (`missing_required_facts` when coverage is
-complete; the harness's incomplete coverage snapshot holds at
+A finding is kept plainly stated when it has two or more independent provenance
+roots or a controlling authority, and proceeds through the genuine
+`build_reporting_packet` / `decide_commission` decision. An external fact whose
+only failure is fewer than two independent roots, with at least one usable
+`original_reporting` or `republication` support entry having a non-empty
+origin, is kept as `attribution_required` instead of excluded. Its attribution
+text carries the support publisher and origin label (for example
+`Other Register (origin: cinderport HARBOUR authority)`), and the required
+fact/point carries `attribution_required: true` and that attribution text
+through commissioning, required-point derivation, writer prompt and
+independent review input. The writer prompt instructs that such facts may
+only be stated with in-text attribution naming who reported them and whom
+they cited, never as the writer's own assertion. Independent review treats a
+`present` attribution-required point whose finished copy lacks in-text
+attribution as a `missing_attribution` failure; reviewer instructions also
+return omitted/contradicted for unattributed attribution-required claims.
+
+A finding with no usable support (no primary support, no usable support entry
+in a support-bearing story), incorrect pinned authority, or only the
+attribution-ineligible evidence remains excluded; stale reporting, fact scope
+mismatch and contradictory reporting remain policy failures even for
+attribution-required facts. Exclusions are recorded as
+`{"finding_id": ..., "issue": ...}` and flow through the adapter material,
+document-set report, assessment, commissioning summary and provider result.
+Excluded findings contribute no required facts, passages, provenance records,
+required points or writer/analysis material. With zero supported findings the
+adapter still builds evidence-bound inputs (empty passages/records) and the
+genuine policy returns terminal `needs_reporting` (`missing_required_facts`
+when coverage is complete; the harness's incomplete coverage snapshot holds at
 `unknown_coverage`) with the recorded exclusion reasons. Thresholds and
-`MIN_INDEPENDENT_ROOTS` are unchanged. The offline constructed fixture and
-coverage are in `tests/fixtures/research_api/support_paired.json` and
+`MIN_INDEPENDENT_ROOTS = 2` are unchanged; only an explicit
+`attribution_required` required fact may satisfy the evidence policy with one
+root. The offline constructed fixture and coverage are in
+`tests/fixtures/research_api/support_paired.json` and
 `tests/test_finding_support.py`.
 
 ### Explicitly pinned reconstructed public documents

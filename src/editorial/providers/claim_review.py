@@ -130,6 +130,39 @@ _REQUIRED_POINT_REVIEW_KEYS = frozenset(
     {"id", "verdict", "reason", "citations", "copy_spans"}
 )
 _REQUIRED_POINT_KEYS = frozenset({"id", "description"})
+_REQUIRED_POINT_ATTRIBUTION_KEYS = frozenset(
+    {"attribution_required", "attribution"}
+)
+_REQUIRED_POINT_ALL_KEYS = _REQUIRED_POINT_KEYS | _REQUIRED_POINT_ATTRIBUTION_KEYS
+_ATTRIBUTION_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_ATTRIBUTION_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "citing",
+        "cites",
+        "cite",
+        "for",
+        "from",
+        "in",
+        "of",
+        "on",
+        "or",
+        "origin",
+        "reported",
+        "report",
+        "reports",
+        "source",
+        "the",
+        "to",
+        "via",
+        "with",
+    }
+)
 
 # Generic directional relation phrases only; no story, number or amount rules.
 _RELATION_OPERATORS = {
@@ -288,17 +321,36 @@ def _freeze_sources(sources: Any) -> list[dict[str, Any]]:
     return frozen
 
 
-def _validate_required_points(required_points: Any) -> list[dict[str, str]]:
+def _validate_required_points(required_points: Any) -> list[dict[str, Any]]:
     if not isinstance(required_points, (list, tuple)):
         raise ClaimReviewError(
             "invalid_required_points", "required_points must be a list or tuple"
         )
-    result: list[dict[str, str]] = []
+    result: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in required_points:
-        _extraction._exact(
-            item, _REQUIRED_POINT_KEYS, "/required_points", "required point"
-        )
+        if type(item) is not dict:
+            raise ClaimReviewError(
+                "wrong_type", "required point must be an object", "/required_points"
+            )
+        keys = set(item)
+        if not _REQUIRED_POINT_KEYS <= keys:
+            raise ClaimReviewError(
+                "missing_key", "required point is missing required keys", "/required_points"
+            )
+        if keys - _REQUIRED_POINT_ALL_KEYS:
+            raise ClaimReviewError(
+                "extra_key", "required point has unexpected keys", "/required_points"
+            )
+        if (
+            keys & _REQUIRED_POINT_ATTRIBUTION_KEYS
+            and not _REQUIRED_POINT_ATTRIBUTION_KEYS <= keys
+        ):
+            raise ClaimReviewError(
+                "missing_key",
+                "attribution required point needs attribution_required and attribution",
+                "/required_points",
+            )
         point_id = _extraction._require_string(
             item["id"], "/required_points", "required point.id"
         )
@@ -318,7 +370,38 @@ def _validate_required_points(required_points: Any) -> list[dict[str, str]]:
                 "/required_points",
             )
         seen.add(point_id)
-        result.append({"id": point_id, "description": description})
+        point: dict[str, Any] = {"id": point_id, "description": description}
+        if "attribution_required" in keys:
+            attribution_required = item["attribution_required"]
+            if type(attribution_required) is not bool:
+                raise ClaimReviewError(
+                    "invalid_required_point",
+                    "required point attribution_required must be a boolean",
+                    "/required_points",
+                )
+            attribution = item["attribution"]
+            if type(attribution) is not str:
+                raise ClaimReviewError(
+                    "wrong_type",
+                    "required point attribution must be a string",
+                    "/required_points",
+                )
+            if attribution_required:
+                if not attribution.strip():
+                    raise ClaimReviewError(
+                        "invalid_required_point",
+                        "attribution-required point needs attribution text",
+                        "/required_points",
+                    )
+            elif attribution != "":
+                raise ClaimReviewError(
+                    "invalid_required_point",
+                    "non-attribution point attribution must be empty",
+                    "/required_points",
+                )
+            point["attribution_required"] = attribution_required
+            point["attribution"] = attribution
+        result.append(point)
     return result
 
 
@@ -361,7 +444,7 @@ def _build_review_request(
     extraction_result: dict[str, Any],
     pinned: dict[str, dict[str, str]],
     wire_sources: list[dict[str, Any]],
-    required_points: list[dict[str, str]],
+    required_points: list[dict[str, Any]],
 ) -> dict[str, Any]:
     surfaces: list[dict[str, Any]] = []
     for surface in extraction_result["surfaces"]:
@@ -1155,10 +1238,122 @@ def _parse_assertion_review(
     parsed[assertion_id] = entry
 
 
+def _word_tokens(value: str) -> list[str]:
+    return _ATTRIBUTION_WORD.findall(value.casefold())
+
+
+def _trim_attribution_stopwords(tokens: list[str]) -> list[str]:
+    start = 0
+    end = len(tokens)
+    while start < end and tokens[start] in _ATTRIBUTION_STOPWORDS:
+        start += 1
+    while end > start and tokens[end - 1] in _ATTRIBUTION_STOPWORDS:
+        end -= 1
+    return tokens[start:end]
+
+
+def _attribution_sequences(attribution: str) -> list[tuple[str, ...]]:
+    sequences: list[tuple[str, ...]] = []
+    seen: set[tuple[str, ...]] = set()
+
+    def push(segment: str) -> None:
+        tokens = _trim_attribution_stopwords(_word_tokens(segment))
+        if not tokens:
+            return
+        key = tuple(tokens)
+        if key not in seen:
+            seen.add(key)
+            sequences.append(key)
+
+    def push_with_parts(segment: str) -> None:
+        push(segment)
+        for part in re.split(r"\s*,\s*|\s+and\s+|\s*&\s*", segment, flags=re.IGNORECASE):
+            if part.strip() and part.strip() != segment.strip():
+                push(part)
+
+    for clause in re.split(r"[;\n]+", attribution):
+        clause = clause.strip()
+        if not clause:
+            continue
+        push_with_parts(clause)
+        for match in re.finditer(r"\(([^()]*)\)", clause):
+            inner = match.group(1)
+            outer = (clause[: match.start()] + " " + clause[match.end() :]).strip()
+            if outer:
+                push_with_parts(outer)
+            if inner:
+                stripped = re.sub(
+                    r"^(?:reported\s+by|citing|cites?|origin|according\s+to|source)\s*[:\-]?\s*",
+                    "",
+                    inner.strip(),
+                    flags=re.IGNORECASE,
+                )
+                push_with_parts(stripped)
+    return sequences
+
+
+def _contains_token_subsequence(
+    tokens: Sequence[str], needle: Sequence[str]
+) -> bool:
+    if not needle or len(needle) > len(tokens):
+        return False
+    width = len(needle)
+    for index in range(len(tokens) - width + 1):
+        if tuple(tokens[index : index + width]) == tuple(needle):
+            return True
+    return False
+
+
+def _remove_token_subsequence(
+    tokens: list[str], needle: Sequence[str]
+) -> list[str]:
+    if not needle or len(needle) > len(tokens):
+        return tokens
+    width = len(needle)
+    for index in range(len(tokens) - width + 1):
+        if tuple(tokens[index : index + width]) == tuple(needle):
+            return tokens[:index] + tokens[index + width :]
+    return tokens
+
+
+def _copy_paragraph_context(
+    copy_spans: Sequence[dict[str, Any]], surface_texts: dict[str, str]
+) -> str:
+    chunks: list[str] = []
+    for span in copy_spans:
+        text = surface_texts[span["path"]]
+        start = span["start"]
+        end = span["end"]
+        left = text.rfind("\n\n", 0, start)
+        left = 0 if left < 0 else left + 2
+        right = text.find("\n\n", end)
+        right = len(text) if right < 0 else right
+        chunks.append(text[left:right])
+    return "\n".join(chunks)
+
+
+def _attribution_present(
+    point: dict[str, Any],
+    copy_spans: Sequence[dict[str, Any]],
+    surface_texts: dict[str, str],
+) -> bool:
+    context = _copy_paragraph_context(copy_spans, surface_texts)
+    tokens = _word_tokens(context)
+    description_tokens = _word_tokens(point.get("description", ""))
+    if description_tokens:
+        tokens = _remove_token_subsequence(tokens, description_tokens)
+    for sequence in _attribution_sequences(point.get("attribution", "")):
+        if len(sequence) == 1 and len(sequence[0]) < 3:
+            continue
+        if _contains_token_subsequence(tokens, sequence):
+            return True
+    return False
+
+
 def _parse_required_point_review(
     raw: Any,
     *,
-    expected_ids: set[str],
+    points_by_id: dict[str, dict[str, Any]],
     parsed: dict[str, dict[str, Any]],
     passage_index: dict[str, dict[str, str]],
     surface_texts: dict[str, str],
@@ -1171,7 +1366,7 @@ def _parse_required_point_review(
             "missing_key", "required point review is missing required keys", path
         )
     point_id = _extraction._require_string(raw["id"], path, "required point review.id")
-    if point_id not in expected_ids:
+    if point_id not in points_by_id:
         raise ClaimReviewError(
             "unknown_required_point",
             "required point review names an unknown required point",
@@ -1211,6 +1406,14 @@ def _parse_required_point_review(
             "an omitted required point cannot cite a finished-copy span",
             path,
         )
+    point = points_by_id[point_id]
+    if verdict == "present" and point.get("attribution_required") is True:
+        if not _attribution_present(point, copy_spans, surface_texts):
+            raise ClaimReviewError(
+                "missing_attribution",
+                "attribution-required required point is stated without attribution",
+                path,
+            )
     parsed[point_id] = {
         "id": point_id,
         "verdict": verdict,
@@ -1275,12 +1478,12 @@ def _parse_response(
         raise ClaimReviewError(
             "wrong_type", "response.required_points must be a list", "/response"
         )
-    expected_point_ids = {item["id"] for item in request["required_points"]}
+    points_by_id = {item["id"]: item for item in request["required_points"]}
     parsed_points: dict[str, dict[str, Any]] = {}
     for item in raw_points:
         _parse_required_point_review(
             item,
-            expected_ids=expected_point_ids,
+            points_by_id=points_by_id,
             parsed=parsed_points,
             passage_index=passage_index,
             surface_texts=surface_texts,

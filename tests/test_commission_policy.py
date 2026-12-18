@@ -366,6 +366,125 @@ def test_two_mirrors_are_not_independent_provenance_roots():
     )
 
 
+def test_attribution_required_accepts_one_root_but_keeps_all_other_failures():
+    attributed = tuple(
+        RequiredFact(
+            fact.key,
+            OWNERSHIP_EXTERNAL,
+            scope=fact.scope,
+            attribution_required=True,
+            attribution="Cinderport Wire (citing the register)",
+        )
+        for fact in CURRENT_FACTS
+    )
+    one_root = make_request(
+        coverage=snapshot(()),
+        required=attributed,
+        observations=observations_for(source_ids=("src_decree",)),
+    )
+    assert_decision(
+        decide_commission(one_root), DISPOSITION_NEW, "new_topic_uncovered"
+    )
+
+    stale = make_request(
+        coverage=snapshot(()),
+        required=attributed,
+        observations=observations_for(
+            source_ids=("src_decree",), fresh_until=AS_OF
+        ),
+    )
+    assert_decision(
+        decide_commission(stale),
+        DISPOSITION_NEEDS_REPORTING,
+        "stale_reporting",
+    )
+
+    unscoped = make_request(
+        coverage=snapshot(()),
+        required=(
+            RequiredFact(
+                CURRENT_FACTS[0].key,
+                OWNERSHIP_EXTERNAL,
+                scope="",
+                attribution_required=True,
+                attribution="Cinderport Wire",
+            ),
+        ),
+        observations=observations_for((CURRENT_FACTS[0],), source_ids=("src_decree",)),
+    )
+    assert_decision(
+        decide_commission(unscoped),
+        DISPOSITION_NEEDS_REPORTING,
+        "fact_scope_mismatch",
+    )
+
+    conflicting = FactAssertion(
+        CURRENT_FACTS[0].key, "MXN 28,000", "mx-qroo", "from 2027-01-01"
+    )
+    contradictory = make_request(
+        coverage=snapshot(()),
+        required=attributed[:1],
+        observations=(
+            make_obs(CURRENT_FACTS[0], source_id="src_decree"),
+            make_obs(conflicting, source_id="src_sre"),
+        ),
+    )
+    assert_decision(
+        decide_commission(contradictory),
+        DISPOSITION_NEEDS_REPORTING,
+        "contradictory_reporting",
+    )
+
+    for bad in (
+        RequiredFact(
+            "trust_permit_fee",
+            OWNERSHIP_EXTERNAL,
+            scope="mx-qroo",
+            attribution_required=True,
+            attribution="   ",
+        ),
+        RequiredFact(
+            "trust_permit_fee",
+            OWNERSHIP_OWN,
+            scope="site",
+            attribution_required=True,
+            attribution="Cinderport Wire",
+        ),
+        RequiredFact(
+            "trust_permit_fee",
+            OWNERSHIP_EXTERNAL,
+            scope="mx-qroo",
+            controlling_authority=CONTROLLING,
+            attribution_required=True,
+            attribution="Cinderport Wire",
+        ),
+        RequiredFact(
+            "trust_permit_fee",
+            OWNERSHIP_EXTERNAL,
+            scope="mx-qroo",
+            attribution="Cinderport Wire",
+        ),
+        RequiredFact(
+            "trust_permit_fee",
+            OWNERSHIP_EXTERNAL,
+            scope="mx-qroo",
+            attribution_required="yes",
+            attribution="Cinderport Wire",
+        ),
+    ):
+        assert_decision(
+            decide_commission(
+                make_request(
+                    required=(bad,),
+                    observations=observations_for(source_ids=("src_decree", "src_sre")),
+                )
+            ),
+            DISPOSITION_NEEDS_REPORTING,
+            "invalid_attribution",
+            missing_refs=("fact:trust_permit_fee",),
+        )
+
+
 def test_other_external_facts_need_two_independent_provenance_roots():
     one_root = make_request(observations=observations_for(source_ids=("src_decree",)))
     assert_decision(

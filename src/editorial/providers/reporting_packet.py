@@ -1113,6 +1113,16 @@ def _canonical_packet_value(value: Any) -> Any:
     if isinstance(value, datetime):
         aware = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
         return aware.astimezone(timezone.utc).isoformat()
+    if isinstance(value, RequiredFact):
+        encoded = {
+            field.name: _canonical_packet_value(getattr(value, field.name))
+            for field in fields(value)
+        }
+        if not value.attribution_required:
+            encoded.pop("attribution_required", None)
+        if not value.attribution:
+            encoded.pop("attribution", None)
+        return encoded
     if is_dataclass(value) and not isinstance(value, type):
         return {
             field.name: _canonical_packet_value(getattr(value, field.name))

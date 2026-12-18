@@ -1836,10 +1836,10 @@ def _build_brief_from_assembly(
 
 def _required_points_from_findings(
     findings: Sequence[Any],
-) -> tuple[list[dict[str, str]] | None, list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
     from editorial.providers import claim_review
 
-    points: list[dict[str, str]] = []
+    points: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, finding in enumerate(findings):
         statement = _normalize_text(str(getattr(finding, "statement", "") or ""))
@@ -1852,7 +1852,13 @@ def _required_points_from_findings(
             point_id = f"finding_{index}_{suffix}"
             suffix += 1
         seen.add(point_id)
-        points.append({"id": point_id, "description": statement})
+        point: dict[str, Any] = {"id": point_id, "description": statement}
+        if getattr(finding, "attribution_required", False) is True:
+            point["attribution_required"] = True
+            point["attribution"] = str(
+                getattr(finding, "attribution", "") or ""
+            ).strip()
+        points.append(point)
     try:
         return claim_review._validate_required_points(points), []
     except Exception as exc:  # noqa: BLE001
@@ -2749,7 +2755,10 @@ def _provenance_gate_summary(inputs: Any) -> dict[str, Any]:
         roots = sorted(roots_by_key.get(required.key, set()))
         eligibilities = sorted(set(eligibilities_by_key.get(required.key, [])))
         if required.ownership == OWNERSHIP_EXTERNAL:
-            if required.controlling_authority is not None:
+            if required.attribution_required:
+                satisfied = len(roots) >= 1
+                basis = "attribution_required_one_root"
+            elif required.controlling_authority is not None:
                 satisfied = bool(roots)
                 basis = "controlling_authority"
             else:
@@ -2762,6 +2771,8 @@ def _provenance_gate_summary(inputs: Any) -> dict[str, Any]:
             {
                 "fact_key": required.key,
                 "ownership": required.ownership,
+                "attribution_required": required.attribution_required,
+                "attribution": required.attribution,
                 "controlling_authority": (
                     {
                         "scope": required.controlling_authority.scope,

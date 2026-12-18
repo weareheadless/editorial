@@ -242,3 +242,18 @@ def test_normal_writer_keeps_provider_chain_when_no_transport(monkeypatch):
     assert len(called) == 1
     assert artifact.title == "Synthetic fee notice parsed from transport"
     assert writer.last_model == "fixture:m"
+
+
+def test_injected_transport_max_output_tokens_drives_request_max_tokens():
+    class MaxOutputRecordingTransport(RecordingTransport):
+        max_output_tokens = 96000
+
+    transport = MaxOutputRecordingTransport()
+    writer, artifact = write(transport)
+    assert len(transport.calls) == 1
+    request = transport.calls[0]
+    assert request["payload"]["max_tokens"] == 96000
+    assert request["payload"]["temperature"] == 0.4
+    assert request["payload"]["response_format"] == {"type": "json_object"}
+    assert writer.last_request == request
+    assert TEXT in artifact.body_markdown

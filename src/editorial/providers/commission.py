@@ -79,6 +79,8 @@ class RequiredFact:
     ownership: str = OWNERSHIP_EXTERNAL
     scope: str = ""
     controlling_authority: Authority | None = None
+    attribution_required: bool = False
+    attribution: str = ""
 
 
 @dataclass(frozen=True)
@@ -251,9 +253,15 @@ def _canonical(value: Any) -> Any:
         for field in fields(value):
             item = getattr(value, field.name)
             # Preserve pre-existing digests when the optional document-set
-            # assessment binding is absent.
+            # assessment binding or attribution fields are absent/default.
             if field.name == "document_set_assessment" and item is None:
                 continue
+            if isinstance(value, RequiredFact) and field.name in {
+                "attribution_required",
+                "attribution",
+            }:
+                if item in (False, ""):
+                    continue
             encoded[field.name] = _canonical(item)
         return encoded
     if isinstance(value, (list, tuple)):
@@ -532,6 +540,19 @@ def decide_commission(request: CommissionRequest) -> CommissionDecision:
             return _fail(digest, "invalid_scope", (f"fact:{req.key}",))
         if not _valid_authority(req.controlling_authority):
             return _fail(digest, "invalid_authority", (f"fact:{req.key}",))
+        if type(req.attribution_required) is not bool:
+            return _fail(digest, "invalid_attribution", (f"fact:{req.key}",))
+        if not isinstance(req.attribution, str):
+            return _fail(digest, "invalid_attribution", (f"fact:{req.key}",))
+        if req.attribution_required:
+            if (
+                req.ownership != OWNERSHIP_EXTERNAL
+                or req.controlling_authority is not None
+                or _blank(req.attribution)
+            ):
+                return _fail(digest, "invalid_attribution", (f"fact:{req.key}",))
+        elif req.attribution != "":
+            return _fail(digest, "invalid_attribution", (f"fact:{req.key}",))
         old = required.get(req.key)
         if old is not None and old != req:
             return _fail(digest, "contradictory_requirements", (f"fact:{req.key}",))
@@ -656,7 +677,8 @@ def decide_commission(request: CommissionRequest) -> CommissionDecision:
             continue
         if req.ownership == OWNERSHIP_EXTERNAL and req.controlling_authority is None:
             roots = {o.provenance_root for o in observations}
-            if len(roots) < MIN_INDEPENDENT_ROOTS:
+            minimum_roots = 1 if req.attribution_required else MIN_INDEPENDENT_ROOTS
+            if len(roots) < minimum_roots:
                 issues.append((60, "insufficient_independent_provenance", (f"fact:{key}",)))
                 continue
         authoritative[key] = next(iter(facts))

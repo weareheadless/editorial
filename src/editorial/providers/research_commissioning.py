@@ -85,7 +85,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -273,7 +273,8 @@ _SUPPORT_KEYS = frozenset(
     }
 )
 _SUPPORT_ROLES = frozenset({"issuer", "original_reporting", "republication"})
-_SUPPORT_PRIMARY_ROLES = frozenset({"issuer", "original_reporting"})
+_SUPPORT_USABLE_ROLES = frozenset({"original_reporting", "republication"})
+_SUPPORT_PRIMARY_ROLES = frozenset({"issuer", "original_reporting", "republication"})
 _READ_SOURCE_REQUIRED_KEYS = frozenset(
     {"ref", "sourceId", "url", "contentHash", "excerptDigest"}
 )
@@ -801,6 +802,8 @@ class ResearchFinding:
     observed_at: str
     citations: tuple[CitationBinding, ...]
     support: tuple[FindingSupport, ...] = ()
+    attribution_required: bool = False
+    attribution: str = ""
 
 
 @dataclass(frozen=True)
@@ -1135,7 +1138,7 @@ def _validate_assignment(raw: Any) -> Mapping[str, Any]:
 def _validate_support_shape(raw: Any, ref: str) -> None:
     if not isinstance(raw, list) or len(raw) > 20:
         _fail("support_invalid", ref)
-    seen_refs: set[str] = set()
+    seen_ref_quotes: set[tuple[str, str]] = set()
     for index, row in enumerate(raw):
         row_ref = f"{ref}[{index}]"
         item = _strict_object(
@@ -1146,9 +1149,6 @@ def _validate_support_shape(raw: Any, ref: str) -> None:
         )
         if not _identifier(item["ref"]):
             _fail("support_invalid", f"{row_ref}.ref")
-        if item["ref"] in seen_refs:
-            _fail("support_invalid", f"{row_ref}.ref")
-        seen_refs.add(item["ref"])
         if not _identifier(item["sourceId"]):
             _fail("support_invalid", f"{row_ref}.sourceId")
         _text(item["url"], max_len=2000, reason="support_invalid", ref=f"{row_ref}.url")
@@ -1169,6 +1169,9 @@ def _validate_support_shape(raw: Any, ref: str) -> None:
             _fail("support_invalid", f"{row_ref}.span")
         if item["end"] - item["start"] != len(quote):
             _fail("support_invalid", f"{row_ref}.span")
+        if (item["ref"], item["quote"]) in seen_ref_quotes:
+            _fail("support_invalid", f"{row_ref}.quote")
+        seen_ref_quotes.add((item["ref"], item["quote"]))
         origin = _text(
             item["origin"], max_len=200, reason="support_invalid", ref=f"{row_ref}.origin"
         )
@@ -1193,9 +1196,10 @@ def _validate_finding_support_bindings(
         ref_name = f"report.findings[{index}].support"
         source_refs = set(finding["sourceRefs"])
         row_refs = {row["ref"] for row in raw_rows}
-        if len(raw_rows) != len(row_refs) or row_refs != source_refs:
+        if row_refs != source_refs:
             _fail("support_binding_mismatch", ref_name)
         parsed: list[FindingSupport] = []
+        ref_identity: dict[str, tuple[str, str]] = {}
         for row_index, row in enumerate(raw_rows):
             cit_ref = f"{ref_name}[{row_index}]"
             citation = by_ref.get(row["ref"])
@@ -1225,6 +1229,14 @@ def _validate_finding_support_bindings(
                 and citation.excerpt[rel_start:rel_end] != row["quote"]
             ):
                 _fail("support_binding_mismatch", f"{cit_ref}.span")
+            identity = (
+                " ".join(row["origin"].casefold().split()),
+                row["role"],
+            )
+            previous_identity = ref_identity.get(row["ref"])
+            if previous_identity is not None and previous_identity != identity:
+                _fail("support_binding_mismatch", f"{cit_ref}.origin")
+            ref_identity[row["ref"]] = identity
             parsed.append(
                 FindingSupport(
                     ref=row["ref"],
@@ -1249,6 +1261,43 @@ def _normalized_origin(origin: str) -> str:
 
 def _support_origin_root(run_id: str, origin: str) -> str:
     return f"research_origin:{run_id}:{_normalized_origin(origin)}"
+
+
+def _support_attribution_text(
+    rows: Sequence[FindingSupport],
+    legacy_sources: Mapping[str, Mapping[str, Any]],
+) -> str:
+    groups: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for row in rows:
+        origin = " ".join(str(row.origin).split())
+        if not origin:
+            continue
+        root = _normalized_origin(origin)
+        entry = groups.get(root)
+        if entry is None:
+            entry = {"origin": origin, "publishers": []}
+            groups[root] = entry
+            order.append(root)
+        source = legacy_sources.get(row.source_id) or {}
+        publisher = " ".join(str(source.get("publisher") or "").split())
+        if publisher and publisher not in entry["publishers"]:
+            entry["publishers"].append(publisher)
+    parts: list[str] = []
+    for root in order:
+        entry = groups[root]
+        origin = entry["origin"]
+        origin_norm = _normalized_origin(origin)
+        remaining = [
+            publisher
+            for publisher in entry["publishers"]
+            if _normalized_origin(publisher) not in origin_norm
+        ]
+        if not remaining:
+            parts.append(origin)
+        else:
+            parts.append(f"{' and '.join(remaining)} (origin: {origin})")
+    return "; ".join(parts)
 
 
 _PASSAGE_QUOTE_SEPARATOR = "\n\n"
@@ -1969,7 +2018,9 @@ def _build_packet_inputs(
     # (eligibility, root, authority) per finding/citation before any exclusion.
     record_plans: dict[tuple[str, str], tuple[str, str, Authority | None]] = {}
     for finding in material.findings:
-        support_by_ref = {row.ref: row for row in finding.support}
+        support_by_ref: dict[str, FindingSupport] = {}
+        for row in finding.support:
+            support_by_ref.setdefault(row.ref, row)
         finding_auth = finding_authority.get(finding.finding_id)
         pinned = pinned_authority.get(finding.finding_id)
         for citation in finding.citations:
@@ -2055,13 +2106,39 @@ def _build_packet_inputs(
             ]
             required_authority = finding_authority.get(finding.finding_id)
             issue: str | None = None
+            attribution_required = False
+            attribution = ""
             if not primary:
                 issue = "missing_reporting"
             elif required_authority is not None:
                 if any(authority != required_authority for _e, _r, authority in primary):
                     issue = "incorrect_authority"
-            elif len({root for _e, root, _a in primary}) < MIN_INDEPENDENT_ROOTS:
-                issue = "insufficient_independent_provenance"
+            else:
+                roots = {root for _e, root, _a in primary}
+                if len(roots) < MIN_INDEPENDENT_ROOTS:
+                    primary_refs = {
+                        citation.ref
+                        for citation in finding.citations
+                        if record_plans[(finding.finding_id, citation.ref)][0]
+                        == ELIGIBILITY_PRIMARY
+                    }
+                    usable_rows = [
+                        row
+                        for row in finding.support
+                        if row.ref in primary_refs
+                        and row.role in _SUPPORT_USABLE_ROLES
+                        and " ".join(str(row.origin).split())
+                    ]
+                    if len(roots) >= 1 and usable_rows:
+                        attribution = _support_attribution_text(
+                            usable_rows, legacy_sources
+                        )
+                        if attribution:
+                            attribution_required = True
+                        else:
+                            issue = "insufficient_independent_provenance"
+                    else:
+                        issue = "insufficient_independent_provenance"
             if issue is not None:
                 excluded_findings.append(
                     ExcludedFinding(finding_id=finding.finding_id, issue=issue)
@@ -2069,6 +2146,12 @@ def _build_packet_inputs(
                 excluded_texts.extend((finding.statement, finding.what_changed))
                 excluded_texts.extend(finding.affected_segments)
             else:
+                if attribution_required:
+                    finding = replace(
+                        finding,
+                        attribution_required=True,
+                        attribution=attribution,
+                    )
                 supported_findings.append(finding)
         active_material = _filtered_support_material(
             material,
@@ -2273,6 +2356,8 @@ def _build_packet_inputs(
             ownership=OWNERSHIP_EXTERNAL,
             scope="",
             controlling_authority=finding_authority.get(finding.finding_id),
+            attribution_required=finding.attribution_required,
+            attribution=finding.attribution,
         )
         for finding in active_material.findings
     )

@@ -1803,3 +1803,102 @@ def test_incomplete_extraction_blocks_before_review_transport():
     assert len(ext_calls) == 1
     assert rev_calls == []
     _assert_incomplete(result, "token_limit")
+
+
+def test_attribution_required_point_fails_review_without_in_text_attribution():
+    sources = _council_sources()
+    points = [
+        {
+            "id": "caveat",
+            "description": "The pool may reopen in June, pending inspection.",
+            "attribution_required": True,
+            "attribution": "Council Gazette (citing the Parks Office)",
+        }
+    ]
+    result, _ext_calls, rev_calls = _run(
+        _article(),
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        required_points=points,
+    )
+    assert rev_calls[0]["required_points"] == points
+    _assert_incomplete(result, "missing_attribution")
+
+
+def test_attribution_required_point_passes_when_copy_attributes_the_claim():
+    sources = _council_sources()
+    points = [
+        {
+            "id": "caveat",
+            "description": "The pool may reopen in June, pending inspection.",
+            "attribution_required": True,
+            "attribution": "Council Gazette (citing the Parks Office)",
+        }
+    ]
+    artifact = _article(
+        body_markdown=(
+            "According to the Council Gazette, citing the Parks Office, "
+            + BODY
+        )
+    )
+    result, _ext_calls, _rev_calls = _run(
+        artifact,
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        required_points=points,
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    assert result["required_point_reviews"][0]["verdict"] == "present"
+
+
+@pytest.mark.parametrize(
+    ("point", "code"),
+    [
+        (
+            {
+                "id": "caveat",
+                "description": "The pool may reopen in June.",
+                "attribution_required": True,
+            },
+            "missing_key",
+        ),
+        (
+            {
+                "id": "caveat",
+                "description": "The pool may reopen in June.",
+                "attribution_required": True,
+                "attribution": "   ",
+            },
+            "invalid_required_point",
+        ),
+        (
+            {
+                "id": "caveat",
+                "description": "The pool may reopen in June.",
+                "attribution_required": False,
+                "attribution": "Council Gazette",
+            },
+            "invalid_required_point",
+        ),
+        (
+            {
+                "id": "caveat",
+                "description": "The pool may reopen in June.",
+                "attribution_required": "yes",
+                "attribution": "Council Gazette",
+            },
+            "invalid_required_point",
+        ),
+    ],
+)
+def test_attribution_required_point_shape_is_validated_before_transport(point, code):
+    sources = _council_sources()
+    result, ext_calls, rev_calls = _run(
+        _article(),
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        required_points=[point],
+    )
+    assert ext_calls == [] and rev_calls == []
+    _assert_incomplete(result, code)

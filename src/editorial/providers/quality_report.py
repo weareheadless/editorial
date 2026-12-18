@@ -98,7 +98,9 @@ _BINDING_KEYS = frozenset(
     }
 )
 _SOURCE_KEYS = frozenset({"id", "sha256", "excerpt_digest"})
-_POINT_KEYS = frozenset({"id", "description"})
+_POINT_KEYS = frozenset(
+    {"id", "description", "attribution_required", "attribution"}
+)
 _CHECKER_KEYS = frozenset({"model", "family"})
 _VERDICT_KEYS = frozenset({"assertions", "required_points"})
 _ASSERTION_VERDICT_KEYS = frozenset(
@@ -571,11 +573,13 @@ def _shape_error(report: Any) -> tuple[str, str] | None:
     if not isinstance(bindings["required_points"], list):
         return "invalid_report_shape", "bindings.required_points"
     for entry in bindings["required_points"]:
-        if (
-            not isinstance(entry, dict)
-            or set(entry) != _POINT_KEYS
-            or not all(_is_string(entry[key]) for key in _POINT_KEYS)
-        ):
+        if not isinstance(entry, dict):
+            return "invalid_report_shape", "bindings.required_points"
+        try:
+            normalized_entry = claim_review._validate_required_points([entry])
+        except Exception:
+            return "invalid_report_shape", "bindings.required_points"
+        if normalized_entry != [entry]:
             return "invalid_report_shape", "bindings.required_points"
     routing = bindings["checker_routing"]
     if routing is not None and (

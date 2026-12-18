@@ -980,3 +980,27 @@ def test_pinned_family_is_validated_and_recorded_with_the_exact_model(tmp_path):
         assert exc.value.code == "invalid_budget_config"
         assert bad_inner.calls == []
         assert not record_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("label", "finish_reason", "expected"),
+    [
+        ("length", "length", "length"),
+        ("content_filter", "content_filter", "content_filter"),
+        ("missing", _DELETE, None),
+    ],
+)
+def test_non_stop_finish_reason_is_recorded_on_ambiguous_record(
+    tmp_path, label, finish_reason, expected
+):
+    response = _with_choice(finish_reason=finish_reason)
+    transport = _transport(tmp_path, _Inner(response), name=f"{label}.jsonl")
+    with pytest.raises(BoundedTransportError) as exc:
+        transport(REQUEST)
+    assert exc.value.code == "finish_reason_not_stop"
+    events = read_record_events(transport.record_path)
+    assert [event["state"] for event in events] == ["reserved", "ambiguous"]
+    assert events[1]["reason"] == "finish_reason_not_stop"
+    assert events[1]["finish_reason"] == expected
+    assert transport.response is None
+    assert transport.usage is None

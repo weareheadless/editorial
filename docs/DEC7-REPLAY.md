@@ -145,13 +145,18 @@ service DB/files.
 - **Writer opt-in injected single-call boundary:** `OpenAIWriter(...,
   model_transport=...)` validates at construction/dispatch that the transport
   is callable with `authorized=True` and `metered=True`, then calls it once
-  with `{system, user, payload, model}` (real prompts and normal defaults
-  `temperature=0.4`, `max_tokens=24000`, `response_format=json_object`) and
-  parses the response with the real JSON/artifact path. No ambient
+  with `{system, user, payload, model}` (real prompts and defaults
+  `temperature=0.4`, `response_format=json_object`, and `max_tokens` from the
+  injected bounded transport's approved `max_output_tokens`, falling back to
+  `24000` only when a transport carries no positive integer limit) and parses
+  the response with the real JSON/artifact path. No ambient
   `llm.chain`/`llm.chat`, fallback or retry. The first request/response are
   captured (`writer.last_request`/`last_response`) for review. `FakeWriter`,
   `WriterOutput`, `FeeReplayWriter` and custom `_call` doubles remain
-  forbidden outputs.
+  forbidden outputs. The document-set harness's configured
+  `models.maxOutputTokens` reaches writer, extraction, review and document-set
+  coverage stage requests through their transport's `max_output_tokens`
+  (`96000` in the expanded exercise config).
 - **Replay gateway path:** `build_bounded_gateway_transport` connects the
   bounded replay writer to the existing `llm.gateway_chat_completion` streaming
   path with explicit injected dependencies: route availability
@@ -218,7 +223,9 @@ service DB/files.
   - rejects missing/malformed responses, any response model other than the
     configured unprefixed model id (including the prefixed wire id unless it is
     itself the configured id; no prefix stripping or fuzzy matching), non-single
-    choices, `finish_reason != "stop"` (including truncation), missing/blank
+    choices, `finish_reason != "stop"` (including truncation; the actual
+    non-stop `finish_reason` value is recorded on the `ambiguous` run-record
+    event), missing/blank
     content, missing/invalid/zero usage, `prompt_tokens` over the approved
     input bound, `completion_tokens` over `max_output_tokens`, non-integer
     usage, `total_tokens` mismatch, and computes exact integer actual cost
@@ -283,7 +290,7 @@ service DB/files.
     (extraction through `extraction._validate_request`), serializes only that
     exact provider-built request as canonical JSON into the user message,
     uses a stage-specific fresh system prompt, and builds one bounded
-    `{system,user,payload:{temperature:0.0,max_tokens:24000,response_format:
+    `{system,user,payload:{temperature:0.0,max_tokens:<transport max_output_tokens>,response_format:
     {type:json_object}},model}` request per call; no writer prompt/claims,
     reporting analysis, original body, baseline or author notes enter the
     context, and extraction and review each get their own system prompt and
@@ -482,7 +489,8 @@ The tests also prove:
 - the replay-only independent review path runs against mocked gateway HTTP SSE
   only (three fresh two-message requests through the real chain, no live
   calls): writer `temperature=0.4`; extraction and review `temperature=0.0`,
-  `max_tokens=24000`, `response_format=json_object`, exact prefixed checker
+  `max_tokens=<configured models.maxOutputTokens>` (`24000` in the legacy
+  fixture, `96000` in the expanded config), `response_format=json_object`, exact prefixed checker
   model, no `Authorization` header, opencode session header, replay usage
   trailer. Extraction receives only the exact provider `extraction/1` request
   and review only the exact `claim-review/1` request (retained sources,

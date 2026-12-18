@@ -1076,3 +1076,163 @@ def test_missing_paired_capture_names_exact_missing_data(tmp_path):
     assert report["missing_data"] == [
         {"name": "paired_capture", "file": str(paired_path), "reason": "missing_file"}
     ]
+
+
+def test_configured_max_output_tokens_reaches_stage_transports_and_requests(
+    tmp_path,
+):
+    from editorial.providers.writer import OpenAIWriter
+
+    class _StreamResponse:
+        def __init__(self, chunks):
+            self._chunks = chunks
+            self.status_code = 200
+
+        def iter_bytes(self):
+            yield from self._chunks
+
+        def read(self):
+            return b"".join(self._chunks)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _Stream:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, method, url, **kwargs):
+            self.calls.append({"method": method, "url": url, **kwargs})
+            response_model = (
+                "alpha-text-1"
+                if kwargs["json"]["model"].endswith("alpha-text-1")
+                else "beta-text-1"
+            )
+            events = [
+                {
+                    "model": response_model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "{}"},
+                            "finish_reason": None,
+                        }
+                    ],
+                },
+                {
+                    "model": response_model,
+                    "choices": [
+                        {"index": 0, "delta": {}, "finish_reason": "stop"}
+                    ],
+                },
+                {
+                    "model": response_model,
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 100,
+                        "completion_tokens": 100,
+                        "total_tokens": 200,
+                    },
+                },
+            ]
+            raw = "".join(
+                f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                for event in events
+            ) + "data: [DONE]\n\n"
+            return _StreamResponse([raw.encode("utf-8")])
+
+    config_path, corpus, prior_path, paired_path, config, _fixture = _setup_success(
+        tmp_path
+    )
+    config = copy.deepcopy(config)
+    config["models"].update(
+        {
+            "route": "opencode",
+            "availableRoutes": ["opencode"],
+            "maxOutputTokens": 96000,
+            "aggregateCeilingUsd": "10",
+        }
+    )
+    config["models"]["writer"].update(
+        {
+            "wireModel": "custom-opencode-go/alpha-text-1",
+            "family": "alphafamily",
+        }
+    )
+    config["models"]["checker"].update(
+        {
+            "wireModel": "custom-opencode-go/beta-text-1",
+            "family": "betafamily",
+        }
+    )
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    report, prepared = dsc._prepare(
+        config_path=config_path,
+        corpus_dir=corpus,
+        prior_document=prior_path,
+        paired_path=paired_path,
+    )
+    assert report["blockers"] == []
+    assert prepared is not None
+    assert prepared["config"]["_plan"]["max_output_tokens"] == 96000
+
+    stream = _Stream()
+    transports = dsc.build_gateway_transports(
+        config=prepared["config"],
+        work_dir=tmp_path / "max-output-work",
+        gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        gateway_token="injected-token",
+        gateway_stream=stream,
+    )
+    for stage in ("writer", "extraction", "review", "coverage_transport"):
+        assert transports[stage].max_output_tokens == 96000
+
+    writer = OpenAIWriter(
+        model=transports["writer"].pinned_model,
+        providers=[],
+        model_transport=transports["writer"],
+    )
+    assert writer._call("system instructions", "user instructions") == {}
+    assert stream.calls[-1]["json"]["max_tokens"] == 96000
+    assert stream.calls[-1]["json"]["temperature"] == 0.4
+
+    pin = prepared["config"]["_plan"]["pin"]
+    review_adapter = dec7_replay.build_bounded_claim_review_adapter(
+        transports["review"], pin=pin
+    )
+    review_request = {
+        "version": "claim-review/1",
+        "digest": "sha256:" + "0" * 64,
+        "locale": "en",
+        "deliverable": "article",
+        "surfaces": [],
+        "assertions": [],
+        "required_points": [],
+        "sources": [],
+    }
+    review_adapter(copy.deepcopy(review_request))
+    assert stream.calls[-1]["json"]["max_tokens"] == 96000
+    assert stream.calls[-1]["json"]["temperature"] == 0.0
+
+    extraction_adapter = dec7_replay.build_bounded_extraction_adapter(
+        transports["extraction"], pin=pin
+    )
+    from editorial.models import Artifact
+
+    artifact = Artifact(
+        title="Synthetic title",
+        dek="Synthetic dek",
+        slug="synthetic-title",
+        body_markdown="The fee is £12 per visit.",
+        excerpt="Synthetic excerpt",
+        meta_title="Synthetic meta title",
+        meta_description="Synthetic meta description",
+    )
+    from editorial.providers import extraction as extraction_module
+
+    extraction_adapter(extraction_module.build_extraction_request(artifact))
+    assert stream.calls[-1]["json"]["max_tokens"] == 96000
+    assert stream.calls[-1]["json"]["temperature"] == 0.0
