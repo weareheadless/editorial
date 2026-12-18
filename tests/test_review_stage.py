@@ -1,0 +1,542 @@
+"""Pipeline stage: independent extraction, claim review and writer revision."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from editorial import deliverables
+from editorial.models import Artifact, Source
+from editorial.providers import quality_report, review_stage
+from editorial.providers.review_stage import ReviewStage
+from editorial.quality_surfaces import inventory_artifact
+
+PIN = {
+    "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+    "checker": {"model": "glm-5.3-flash", "family": "zhipu"},
+}
+BODY = "The pool may reopen in June."
+SOURCE_TEXT = BODY
+POINTS = [{"id": "caveat", "description": "State when the pool may reopen."}]
+SOURCE_HASH = "sha256:" + "a" * 64
+
+
+def _surface_text(surface: dict) -> str:
+    value = surface["value"]
+    if surface["type"] == "string":
+        return value
+    if surface["type"] == "number":
+        return json.dumps(value, ensure_ascii=False)
+    if surface["type"] == "boolean":
+        return "true" if value else "false"
+    if surface["type"] == "null":
+        return "null"
+    raise AssertionError(surface["type"])
+
+
+def _sources() -> list[Source]:
+    return [
+        Source(
+            id="src_council",
+            url="https://example.test/council",
+            title="Council Gazette",
+            text=SOURCE_TEXT,
+            passages=[SOURCE_TEXT],
+            passage_ids=["p_council"],
+            sha256=SOURCE_HASH,
+        )
+    ]
+
+
+def _artifact(*, body: str = BODY) -> Artifact:
+    artifact = Artifact(
+        id="art_review_en_r1",
+        post_id="post_review",
+        locale="en",
+        revision=1,
+        deliverable="article",
+        title="Pool reopening update",
+        dek="What the council said.",
+        slug="pool-reopening-update",
+        body_markdown=body,
+        excerpt="What the council said.",
+        meta_title="Pool reopening",
+        meta_description="What the council said about reopening.",
+        primary_keyword="pool",
+        tags=["pool"],
+        sources=_sources(),
+    )
+    artifact.document = deliverables.document_for(artifact)
+    return artifact
+
+
+def _bindings(artifact: Artifact) -> quality_report.QualityBindings:
+    return quality_report.QualityBindings(
+        commission_digest="sha256:" + "1" * 64,
+        packet_digest="sha256:" + "2" * 64,
+        manifest_id="manifest_1",
+        manifest_hash="sha256:" + "3" * 64,
+        tenant="tenant_review",
+        post_id=artifact.post_id or "post_review",
+        locale=artifact.locale,
+        artifact_id=artifact.id,
+        artifact_revision=artifact.revision,
+    )
+
+
+def _routing() -> dict:
+    return {"checker": dict(PIN["checker"]), "finish": "complete"}
+
+
+def _extraction_envelope(request: dict) -> dict:
+    surfaces = []
+    for surface in request["surfaces"]:
+        text = _surface_text(surface)
+        if surface["path"].endswith("body_markdown"):
+            segments = [
+                {
+                    "classification": "assertive",
+                    "text": text,
+                    "assertions": [{"text": text}],
+                }
+            ]
+        else:
+            segments = [
+                {
+                    "classification": "nonassertive",
+                    "text": text,
+                    "reason": "label",
+                }
+            ]
+        surfaces.append({"path": surface["path"], "segments": segments})
+    response = {
+        "version": request["version"],
+        "digest": request["digest"],
+        "surfaces": surfaces,
+    }
+    return {
+        "raw": json.dumps(response, ensure_ascii=False),
+        "routing": _routing(),
+    }
+
+
+class _Transport:
+    def __init__(self, factory):
+        self.factory = factory
+        self.calls: list[dict] = []
+        self.usage = None
+        self.finish_reason = None
+
+    def __call__(self, request: dict) -> dict:
+        request = copy.deepcopy(request)
+        self.calls.append(request)
+        return self.factory(request, len(self.calls) - 1)
+
+
+def _cite_literal(request: dict) -> list[dict]:
+    source = request["sources"][0]
+    passage = source["passages"][0]
+    literal = passage["text"][: max(1, min(len(passage["text"]), 30))]
+    return [
+        {
+            "source_id": source["id"],
+            "passage_id": passage["passage_id"],
+            "literal": literal,
+        }
+    ]
+
+
+def _assertion_review(request: dict, assertion_id: str, verdict: str, reason: str) -> dict:
+    citations = _cite_literal(request)
+    if verdict == "unresolved":
+        citations = []
+    return {
+        "id": assertion_id,
+        "verdict": verdict,
+        "reason": reason,
+        "scope": {"status": "not_applicable", "reason": "Test review."},
+        "certainty": {"status": "not_applicable", "reason": "Test review."},
+        "inference": {"status": "not_applicable", "reason": "Test review."},
+        "citations": citations,
+    }
+
+
+def _point_present(request: dict, body: str | None = None) -> dict:
+    body = body or BODY
+    text_surface = next(
+        surface
+        for surface in request["surfaces"]
+        if surface["type"] == "string" and surface["value"] == body
+    )
+    return {
+        "verdict": "present",
+        "reason": "The draft states the required point.",
+        "citations": _cite_literal(request),
+        "copy_spans": [
+            {
+                "path": text_surface["path"],
+                "literal": body,
+            }
+        ],
+    }
+
+
+def _review_envelope(request: dict, *, verdict: str, reason: str, point: dict | None = None) -> dict:
+    assertions = [
+        _assertion_review(request, assertion["id"], verdict, reason)
+        for assertion in request["assertions"]
+    ]
+    points = []
+    for required in request["required_points"]:
+        spec = (point or _point_present(request)).copy()
+        points.append({"id": required["id"], **spec})
+    response = {
+        "version": request["version"],
+        "digest": request["digest"],
+        "assertions": assertions,
+        "required_points": points,
+    }
+    return {
+        "raw": json.dumps(response, ensure_ascii=False),
+        "routing": _routing(),
+    }
+
+
+def _revise(artifact: Artifact) -> Artifact:
+    revised = artifact.model_copy(deep=True)
+    revised.revision = artifact.revision + 1
+    revised.id = f"{artifact.id.rsplit('_r', 1)[0]}_r{revised.revision}"
+    revised.document = deliverables.document_for(revised)
+    return revised
+
+
+def test_review_stage_passes_after_one_writer_correction_round():
+    artifact = _artifact()
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request,
+            verdict=(
+                "unresolved"
+                if index == 0
+                else "supported"
+            ),
+            reason=(
+                "The reviewed passage does not state the date."
+                if index == 0
+                else "The cited passage directly states this."
+            ),
+        )
+    )
+    # Expose transport metrics as a real adapter does.
+    extraction.usage = {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
+    extraction.finish_reason = "stop"
+    review.usage = {"prompt_tokens": 13, "completion_tokens": 5, "total_tokens": 18}
+    review.finish_reason = "stop"
+
+    corrections: list[dict] = []
+
+    def write_correction(previous: Artifact, issues: list[dict]) -> tuple[Artifact, dict]:
+        corrections.append({"artifact": previous, "issues": copy.deepcopy(issues)})
+        revised = _revise(previous)
+        return revised, {
+            "stage": "correction",
+            "request_digest": "sha256:" + "4" * 64,
+            "response_digest": "sha256:" + "5" * 64,
+            "usage": {"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30},
+            "finish_reason": "stop",
+            "issue_count": len(issues),
+        }
+
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=POINTS,
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=2,
+        write_correction=write_correction,
+    )
+
+    assert result["status"] == "reviewed"
+    assert result["artifact"].revision == 2
+    assert result["issues"] == []
+    assert len(corrections) == 1
+    correction_issues = corrections[0]["issues"]
+    assert len(correction_issues) == 1
+    issue = correction_issues[0]
+    assert issue["sentence"] == BODY
+    assert issue["reason"] == "The reviewed passage does not state the date."
+    assert issue["allowed_fixes"] == list(review_stage.ALLOWED_FIXES)
+    assert len(result["rounds"]) == 2
+    assert result["rounds"][0]["outcome"] == "corrected"
+    assert result["rounds"][1]["outcome"] == "reviewed"
+    assert result["rounds"][0]["extraction"]["usage"] == extraction.usage
+    assert result["rounds"][0]["extraction"]["finish_reason"] == "stop"
+    assert result["rounds"][0]["review"]["usage"] == review.usage
+    assert result["rounds"][0]["review"]["finish_reason"] == "stop"
+    assert result["rounds"][0]["verdict_counts"]["assertions"]["unresolved"] == 2
+    assert result["rounds"][0]["correction"]["issue_count"] == 1
+    assert result["rounds"][0]["correction"]["usage"]["total_tokens"] == 30
+    assert len(extraction.calls) == 2
+    assert len(review.calls) == 2
+    for round_record in result["rounds"]:
+        assert round_record["extraction"]["request_digest"].startswith("sha256:")
+        assert round_record["extraction"]["response_digest"].startswith("sha256:")
+        assert round_record["review"]["request_digest"].startswith("sha256:")
+        assert round_record["review"]["response_digest"].startswith("sha256:")
+
+
+def test_review_stage_holds_needs_reporting_after_max_correction_rounds():
+    artifact = _artifact()
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request,
+            verdict="unresolved",
+            reason="Still not established by the cited passage.",
+        )
+    )
+    corrections = 0
+
+    def write_correction(previous: Artifact, issues: list[dict]) -> Artifact:
+        nonlocal corrections
+        corrections += 1
+        return _revise(previous)
+
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=POINTS,
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=2,
+        write_correction=write_correction,
+    )
+
+    assert result["status"] == "needs_reporting"
+    assert corrections == 2
+    assert len(extraction.calls) == 3
+    assert len(review.calls) == 3
+    assert len(result["rounds"]) == 3
+    assert [row["outcome"] for row in result["rounds"]] == [
+        "corrected",
+        "corrected",
+        "needs_reporting",
+    ]
+    assert result["artifact"].revision == 3
+    assert len(result["issues"]) == 1
+    assert result["issues"][0]["sentence"] == BODY
+    assert result["issues"][0]["reason"] == "Still not established by the cited passage."
+
+
+def test_review_stage_envelope_failure_is_failed_and_never_revised():
+    artifact = _artifact()
+    extraction = _Transport(
+        lambda request, index: {
+            "raw": "{broken",
+            "routing": _routing(),
+        }
+    )
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request, verdict="supported", reason="unused"
+        )
+    )
+    called = False
+
+    def write_correction(previous: Artifact, issues: list[dict]) -> Artifact:
+        nonlocal called
+        called = True
+        return _revise(previous)
+
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=POINTS,
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=2,
+        write_correction=write_correction,
+    )
+
+    assert result["status"] == "failed"
+    assert called is False
+    assert len(review.calls) == 0
+    assert len(result["rounds"]) == 1
+    assert result["rounds"][0]["outcome"] == "failed"
+    assert "malformed_json" in result["rounds"][0]["blockers"]
+    assert result["artifact"].revision == 1
+
+
+def test_review_stage_missing_attribution_triggers_writer_correction():
+    sources = _sources()
+    artifact = _artifact()
+    point = {
+        "id": "caveat",
+        "description": "State when the pool may reopen.",
+        "attribution_required": True,
+        "attribution": "Council Gazette",
+    }
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request,
+            verdict="supported",
+            reason="The cited passage directly states this.",
+            point=_point_present(request),
+        )
+    )
+    seen: list[dict] = []
+
+    def write_correction(previous: Artifact, issues: list[dict]) -> Artifact:
+        seen.append(copy.deepcopy(issues))
+        return _revise(previous)
+
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=[point],
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=sources,
+        bindings_factory=_bindings,
+        max_rounds=1,
+        write_correction=write_correction,
+    )
+
+    assert result["status"] == "needs_reporting"
+    assert len(seen) == 1
+    issue = seen[0][0]
+    assert issue["kind"] == "missing_attribution"
+    assert issue["attribution_required"] is True
+    assert issue["required_point_description"] == point["description"]
+    assert "missing attribution" in issue["reason"]
+    assert issue["allowed_fixes"] == list(review_stage.ALLOWED_FIXES)
+
+
+def test_saved_run4c_editorial_b_review_round_has_exactly_two_deduped_sentences():
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parent
+            / "fixtures"
+            / "run4c_editorial_b_review.json"
+        ).read_text(encoding="utf-8")
+    )
+    artifact = Artifact.model_validate(fixture["artifact"])
+    artifact.document = deliverables.document_for(artifact)
+    sources = [source.model_copy(deep=True) for source in artifact.sources]
+    saved_extraction = fixture["extraction_response_content"]
+    saved_extraction_json = json.loads(saved_extraction)
+    assert inventory_artifact(artifact)["digest"] == saved_extraction_json["digest"]
+
+    def extraction_transport(request: dict) -> dict:
+        return {
+            "raw": saved_extraction,
+            "routing": {
+                "checker": dict(fixture["pin"]["checker"]),
+                "finish": "complete",
+            },
+        }
+
+    def review_transport(request: dict) -> dict:
+        # Feed the saved run response verbatim, still bound to the pre-dedupe
+        # request digest and its 126 assertions. The strict review parser must
+        # validate it against the reconstructed legacy request and map only
+        # the canonical verdicts onto this deduped request.
+        return {
+            "raw": fixture["review_response_content"],
+            "routing": {
+                "checker": dict(fixture["pin"]["checker"]),
+                "finish": "complete",
+            },
+        }
+
+    def bindings_for(current: Artifact) -> quality_report.QualityBindings:
+        saved = fixture["saved_bindings"]
+        return quality_report.QualityBindings(
+            commission_digest=saved["commission_digest"],
+            packet_digest=saved["packet_digest"],
+            manifest_id=saved["manifest_id"],
+            manifest_hash=saved["manifest_hash"],
+            tenant=saved["tenant"],
+            post_id=current.post_id or saved["post"],
+            locale=current.locale,
+            artifact_id=current.id,
+            artifact_revision=current.revision,
+        )
+
+    corrections: list[list[dict]] = []
+
+    def write_correction(previous: Artifact, issues: list[dict]) -> Artifact:
+        corrections.append(copy.deepcopy(issues))
+        revised = previous.model_copy(deep=True)
+        revised.revision += 1
+        revised.id = f"{previous.id.rsplit('_r', 1)[0]}_r{revised.revision}"
+        revised.document = deliverables.document_for(revised)
+        return revised
+
+    stage = ReviewStage(
+        pin=fixture["pin"],
+        required_points=fixture["required_points"],
+        extraction_transport=extraction_transport,
+        review_transport=review_transport,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=sources,
+        bindings_factory=bindings_for,
+        max_rounds=1,
+        write_correction=write_correction,
+    )
+
+    assert result["status"] == "needs_reporting"
+    assert len(corrections) == 1
+    issues = corrections[0]
+    assert len(issues) == 2
+    sentences = [issue["sentence"] for issue in issues]
+    assert sentences == [
+        "La Jornada reported that the state environmental prosecutor, the PPA of Quintana Roo, closed Aldea Mayab on December 3, 2026.",
+        "A buyer who checks Gran Ciudad Mujeres, Privada El Diamante, Aldea Calakmul, La Ceiba, Privadas Tolteca or Privadas Azteca against those lists will find them there, which is a different starting position from a buyer who relies on the sales office.",
+    ]
+    for issue in issues:
+        assert issue["paths"] == ["/body_markdown", "/document/body_markdown"]
+        assert len(issue["ids"]) == 2
+        assert issue["reason"]
+        assert issue["cited_passage_literal"]
+        assert issue["allowed_fixes"] == [
+            "correct to evidence",
+            "add attribution",
+            "narrow to source",
+            "delete",
+        ]
+    assert "does not state a December 3, 2026 date" in issues[0]["reason"]
+    assert "Privadas Tolteca and Privadas Azteca" in issues[1]["reason"]
+    assert "Privadas Tolteca y Azteca" in " | ".join(
+        issues[1]["cited_passage_literals"]
+    )
+    # The reported verdicts map back to both identical surface paths.
+    report = result["report"]
+    assert report["status"] == "needs_reporting"
+    assert len(result["issues"]) == 2
+    assert len(result["rounds"]) == 2
+    assert result["rounds"][0]["outcome"] == "corrected"
+    assert result["rounds"][1]["outcome"] == "needs_reporting"
+    assert result["rounds"][0]["verdict_counts"]["assertions"]["unresolved"] == 4

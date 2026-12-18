@@ -674,7 +674,16 @@ class Artifact(BaseModel):
     post_id: str = ""
     locale: str = "en"
     revision: int = 1
-    status: Literal["draft", "verified", "incomplete", "held", "published"] = "draft"
+    status: Literal[
+        "draft",
+        "verified",
+        "incomplete",
+        "held",
+        "published",
+        "reviewed",
+        "needs_reporting",
+        "failed",
+    ] = "draft"
     # Which typed document this is, and whether it stands on its own or is a
     # localisation of another artifact. A localisation names its parent's content
     # hash; the pair is never inferred from the locale list.

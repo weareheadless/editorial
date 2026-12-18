@@ -115,6 +115,7 @@ from ..models import (
     Artifact,
     Source,
 )
+from ..quality_surfaces import inventory_artifact
 from . import calculations
 from . import extraction as _extraction
 from .extraction import ExtractionError
@@ -492,8 +493,12 @@ def _build_review_request(
     wire_sources: list[dict[str, Any]],
     required_points: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    canonical, _aliases = _extraction.canonical_surfaces(
+        extraction_result.get("surfaces", [])
+    )
+    canonical_paths = {surface["path"] for surface in canonical}
     surfaces: list[dict[str, Any]] = []
-    for surface in extraction_result["surfaces"]:
+    for surface in canonical:
         item: dict[str, Any] = {
             "path": surface["path"],
             "type": surface["type"],
@@ -502,16 +507,19 @@ def _build_review_request(
         if "slot" in surface:
             item["slot"] = surface["slot"]
         surfaces.append(item)
-    assertions = [
-        {
-            "id": f"a{index}",
-            "path": assertion["path"],
-            "start": assertion["start"],
-            "end": assertion["end"],
-            "text": assertion["text"],
-        }
-        for index, assertion in enumerate(extraction_result["assertions"])
-    ]
+    assertions = []
+    for assertion in extraction_result.get("assertions", []):
+        if assertion["path"] not in canonical_paths:
+            continue
+        assertions.append(
+            {
+                "id": f"a{len(assertions)}",
+                "path": assertion["path"],
+                "start": assertion["start"],
+                "end": assertion["end"],
+                "text": assertion["text"],
+            }
+        )
     digest_payload = {
         "version": REQUEST_VERSION,
         "locale": extraction_result["locale"],
@@ -1531,12 +1539,14 @@ def _parse_required_point_review(
             path,
         )
     point = points_by_id[point_id]
+    attribution_missing = False
     if verdict == "present" and point.get("attribution_required") is True:
         if not _attribution_present(point, copy_spans, surface_texts):
-            raise ClaimReviewError(
-                "missing_attribution",
-                "attribution-required required point is stated without attribution",
-                path,
+            attribution_missing = True
+            verdict = "omitted"
+            reason = (
+                f"{reason} [missing attribution: the copy does not establish "
+                "the required in-text attribution]"
             )
     parsed[point_id] = {
         "id": point_id,
@@ -1545,6 +1555,8 @@ def _parse_required_point_review(
         "citations": citations,
         "copy_spans": copy_spans,
     }
+    if attribution_missing:
+        parsed[point_id]["attribution_missing"] = True
 
 
 def _parse_response(
@@ -1658,6 +1670,213 @@ def _result(
         "assertion_reviews": assertion_reviews or [],
         "required_point_reviews": required_point_reviews or [],
     }
+
+
+def _expand_assertion_reviews(
+    surface_paths: list[str],
+    review_request: dict[str, Any],
+    parsed_reviews: list[dict[str, Any]],
+    aliases: dict[str, list[str]],
+) -> list[dict[str, Any]]:
+    """Map each unique request verdict back onto every identical surface path."""
+    reviews_by_id = {item["id"]: item for item in parsed_reviews}
+    generated: dict[str, list[dict[str, Any]]] = {}
+    for assertion in review_request["assertions"]:
+        review = reviews_by_id[assertion["id"]]
+        paths = aliases.get(assertion["path"], [assertion["path"]])
+        for path in paths:
+            entry = copy.deepcopy(review)
+            entry["path"] = path
+            entry["start"] = assertion["start"]
+            entry["end"] = assertion["end"]
+            entry["text"] = assertion["text"]
+            generated.setdefault(path, []).append(entry)
+    expanded: list[dict[str, Any]] = []
+    for path in surface_paths:
+        expanded.extend(generated.get(path, []))
+    for index, entry in enumerate(expanded):
+        entry["id"] = f"a{index}"
+    return expanded
+
+
+def _expand_extraction_result(
+    extraction_result: dict[str, Any], inventory: dict[str, Any]
+) -> dict[str, Any]:
+    """Expand canonical extraction segments back onto every alias surface."""
+    parsed_by_path = {
+        surface["path"]: surface for surface in extraction_result.get("surfaces", [])
+    }
+    canonical, _aliases = _extraction.canonical_surfaces(inventory["surfaces"])
+    canonical_by_text = {
+        _extraction._surface_text(surface): surface["path"]
+        for surface in canonical
+    }
+    surfaces: list[dict[str, Any]] = []
+    assertions: list[dict[str, Any]] = []
+    for surface in inventory["surfaces"]:
+        canonical_path = canonical_by_text.get(_extraction._surface_text(surface))
+        parsed = parsed_by_path.get(canonical_path or "")
+        if parsed is None:
+            continue
+        entry: dict[str, Any] = {
+            "path": surface["path"],
+            "type": surface["type"],
+            "value": copy.deepcopy(surface["value"]),
+            "segments": copy.deepcopy(parsed["segments"]),
+        }
+        if "slot" in surface:
+            entry["slot"] = surface["slot"]
+        surfaces.append(entry)
+        for segment in parsed["segments"]:
+            if segment["classification"] != "assertive":
+                continue
+            for assertion in segment["assertions"]:
+                assertions.append(
+                    {
+                        "path": surface["path"],
+                        "start": segment["start"],
+                        "end": segment["end"],
+                        "text": assertion["text"],
+                    }
+                )
+    return {**extraction_result, "surfaces": surfaces, "assertions": assertions}
+
+
+def _build_legacy_review_request(
+    expanded: dict[str, Any],
+    pinned: dict[str, dict[str, str]],
+    wire_sources: list[dict[str, Any]],
+    required_points: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Pre-dedupe review request shape, for validating saved old responses."""
+    surfaces: list[dict[str, Any]] = []
+    for surface in expanded.get("surfaces", []):
+        item: dict[str, Any] = {
+            "path": surface["path"],
+            "type": surface["type"],
+            "value": copy.deepcopy(surface["value"]),
+        }
+        if "slot" in surface:
+            item["slot"] = surface["slot"]
+        surfaces.append(item)
+    assertions = [
+        {
+            "id": f"a{index}",
+            "path": assertion["path"],
+            "start": assertion["start"],
+            "end": assertion["end"],
+            "text": assertion["text"],
+        }
+        for index, assertion in enumerate(expanded.get("assertions", []))
+    ]
+    digest_payload = {
+        "version": REQUEST_VERSION,
+        "locale": expanded["locale"],
+        "deliverable": expanded["deliverable"],
+        "extraction_digest": expanded["digest"],
+        "surfaces": surfaces,
+        "assertions": assertions,
+        "required_points": required_points,
+        "sources": wire_sources,
+        "pin": {
+            "writer": dict(pinned["writer"]),
+            "checker": dict(pinned["checker"]),
+        },
+    }
+    digest = "sha256:" + hashlib.sha256(
+        _canonical_json(digest_payload).encode("utf-8")
+    ).hexdigest()
+    return {
+        "version": REQUEST_VERSION,
+        "digest": digest,
+        "locale": expanded["locale"],
+        "deliverable": expanded["deliverable"],
+        "surfaces": copy.deepcopy(surfaces),
+        "assertions": copy.deepcopy(assertions),
+        "required_points": copy.deepcopy(required_points),
+        "sources": copy.deepcopy(wire_sources),
+    }
+
+
+def _parse_legacy_review_response(
+    *,
+    raw: str,
+    request: dict[str, Any],
+    extraction_result: dict[str, Any],
+    inventory: dict[str, Any],
+    pinned: dict[str, dict[str, str]],
+    wire_sources: list[dict[str, Any]],
+    required_points: list[dict[str, Any]],
+    passage_index: dict[str, dict[str, str]],
+    frozen_sources: tuple[Any, ...],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """Validate a saved pre-dedupe response against its exact old request.
+
+    The response proves its digest against the reconstructed legacy request,
+    then only the canonical request assertions are mapped back; every review
+    in the legacy response is validated by the strict parser first.
+    """
+    expanded = _expand_extraction_result(extraction_result, inventory)
+    legacy_request = _build_legacy_review_request(
+        expanded, pinned, wire_sources, required_points
+    )
+    try:
+        response = _extraction._load_json(raw)
+    except ExtractionError:
+        return None
+    if type(response) is not dict or response.get("digest") != legacy_request["digest"]:
+        return None
+    legacy_assertions, legacy_points = _parse_response(
+        raw,
+        legacy_request,
+        passage_index=passage_index,
+        frozen_sources=frozen_sources,
+    )
+    legacy_by_id = {item["id"]: item for item in legacy_assertions}
+    legacy_ids_by_key: dict[tuple[str, int, int, str], list[str]] = {}
+    for assertion in legacy_request["assertions"]:
+        key = (
+            assertion["path"],
+            int(assertion["start"]),
+            int(assertion["end"]),
+            assertion["text"],
+        )
+        legacy_ids_by_key.setdefault(key, []).append(assertion["id"])
+    canonical_assertions: list[dict[str, Any]] = []
+    for assertion in request["assertions"]:
+        key = (
+            assertion["path"],
+            int(assertion["start"]),
+            int(assertion["end"]),
+            assertion["text"],
+        )
+        candidates = legacy_ids_by_key.get(key)
+        if not candidates:
+            return None
+        legacy_id = candidates.pop(0)
+        review = copy.deepcopy(legacy_by_id[legacy_id])
+        review["id"] = assertion["id"]
+        canonical_assertions.append(review)
+    return canonical_assertions, legacy_points
+
+
+def _expand_copy_spans(
+    spans: list[dict[str, Any]], aliases: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    canonical_by_path = {
+        path: canonical
+        for canonical, paths in aliases.items()
+        for path in paths
+    }
+    expanded: list[dict[str, Any]] = []
+    for span in spans:
+        canonical = canonical_by_path.get(span["path"], span["path"])
+        target_paths = aliases.get(canonical, [span["path"]])
+        for path in target_paths:
+            entry = copy.deepcopy(span)
+            entry["path"] = path
+            expanded.append(entry)
+    return expanded
 
 
 def review_artifact(
@@ -1784,6 +2003,7 @@ def review_artifact(
             extraction_result=extraction_result,
             pinned=pinned,
         )
+    raw: str | None = None
     try:
         raw, routing = _extraction._unpack_envelope(envelope, pinned)
         if routing["checker"] != extraction_result["identity"]["checker"]:
@@ -1798,12 +2018,67 @@ def review_artifact(
             frozen_sources=frozen_sources_for_calc,
         )
     except ExtractionError as exc:
+        recovered = None
+        if raw is not None and exc.code in {
+            "stale_digest",
+            "unknown_assertion",
+            "missing_assertion",
+            "duplicate_assertion",
+        }:
+            try:
+                inventory = inventory_artifact(artifact)
+            except Exception:
+                inventory = None
+            if inventory is not None:
+                try:
+                    recovered = _parse_legacy_review_response(
+                        raw=raw,
+                        request=request,
+                        extraction_result=extraction_result,
+                        inventory=inventory,
+                        pinned=pinned,
+                        wire_sources=wire_sources,
+                        required_points=required,
+                        passage_index=passage_index,
+                        frozen_sources=frozen_sources_for_calc,
+                    )
+                except ExtractionError:
+                    recovered = None
+        if recovered is None:
+            return _result(
+                complete=False,
+                blockers=[exc.blocker()],
+                request=request,
+                extraction_result=extraction_result,
+                pinned=pinned,
+            )
+        assertion_reviews, required_point_reviews = recovered
+    try:
+        inventory = inventory_artifact(artifact)
+    except Exception:
         return _result(
             complete=False,
-            blockers=[exc.blocker()],
+            blockers=[
+                {
+                    "code": "invalid_surfaces",
+                    "path": None,
+                    "detail": "artifact surfaces could not be inventoried",
+                }
+            ],
             request=request,
             extraction_result=extraction_result,
             pinned=pinned,
+        )
+    canonical, aliases = _extraction.canonical_surfaces(inventory["surfaces"])
+    assertion_reviews = _expand_assertion_reviews(
+        [surface["path"] for surface in inventory["surfaces"]],
+        request,
+        assertion_reviews,
+        aliases,
+    )
+    for point_review in required_point_reviews:
+        point_review["copy_spans"] = _expand_copy_spans(
+            point_review.get("copy_spans", []), aliases
         )
     return _result(
         complete=True,

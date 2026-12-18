@@ -977,8 +977,11 @@ def test_saved_run3b_response_validates_after_renaming_type_and_reaches_review_i
     assert result["complete"] is True
     assert result["blockers"] == []
     assert result["digest"] == request["digest"]
-    assert len(result["surfaces"]) == 30
-    assert len(result["assertions"]) == 84
+    # Exact-text duplicate surfaces are requested once (15 unique of 30) and
+    # the saved 30-surface response aliases back onto the canonical request.
+    assert len(request["surfaces"]) == 15
+    assert len(result["surfaces"]) == 15
+    assert len(result["assertions"]) == 42
     assert all("start" in assertion and "end" in assertion for assertion in result["assertions"])
     assert all("kind" not in assertion for assertion in result["assertions"])
     for stored_surface in result["surfaces"]:
@@ -1037,12 +1040,13 @@ def test_saved_run3b_response_validates_after_renaming_type_and_reaches_review_i
     assert len(captured) == 1
     review_request = captured[0]
     assert review_request["version"] == "claim-review/1"
-    assert len(review_request["surfaces"]) == 30
-    assert len(review_request["assertions"]) == 84
+    assert len(review_request["surfaces"]) == 15
+    assert len(review_request["assertions"]) == 42
     assert all(
         set(assertion) == {"id", "path", "start", "end", "text"}
         for assertion in review_request["assertions"]
     )
     assert reviewed["complete"] is True
     assert reviewed["blockers"] == []
+    # The unique request verdicts map back onto both identical surface paths.
     assert len(reviewed["assertion_reviews"]) == 84

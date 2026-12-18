@@ -413,6 +413,7 @@ def build_bounded_gateway_transport(
     requested_model: str | None = None,
     aggregate_budget: ReplayAggregateBudget | None = None,
     budget_stage: str | None = None,
+    max_calls: int = 1,
 ) -> BoundedSingleUseTransport:
     """Bind one bounded replay call to the existing Editorial gateway path.
 
@@ -543,6 +544,7 @@ def build_bounded_gateway_transport(
         approved_ceiling_units=approved_ceiling_units,
         aggregate_budget=aggregate_budget,
         budget_stage=budget_stage,
+        max_calls=max_calls,
     )
 
 
@@ -757,6 +759,38 @@ class BoundedReviewRequestAdapter:
         self.last_provider_request: dict[str, Any] | None = None
         self.last_model_request: dict[str, Any] | None = None
         self.last_envelope: dict[str, Any] | None = None
+
+    @property
+    def last_model_response(self) -> dict[str, Any] | None:
+        response = getattr(self.transport, "response", None)
+        return copy.deepcopy(response) if isinstance(response, Mapping) else None
+
+    @property
+    def last_usage(self) -> dict[str, Any] | None:
+        usage = getattr(self.transport, "usage", None)
+        return copy.deepcopy(usage) if isinstance(usage, Mapping) else None
+
+    @property
+    def last_finish_reason(self) -> str | None:
+        response = getattr(self.transport, "response", None)
+        if isinstance(response, Mapping):
+            choices = response.get("choices")
+            if (
+                isinstance(choices, list)
+                and choices
+                and isinstance(choices[0], Mapping)
+            ):
+                finish = choices[0].get("finish_reason")
+                if isinstance(finish, str) and finish:
+                    return finish
+        envelope = self.last_envelope
+        if isinstance(envelope, Mapping):
+            routing = envelope.get("routing")
+            if isinstance(routing, Mapping):
+                finish = routing.get("finish")
+                if isinstance(finish, str) and finish:
+                    return finish
+        return None
 
     def __call__(self, request: dict[str, Any]) -> dict[str, Any]:
         from editorial.providers import extraction as _extraction
@@ -2535,77 +2569,6 @@ def _bounded_transport_summary(transport: BoundedSingleUseTransport) -> dict[str
     }
 
 
-def _run_replay_independent_review(
-    *,
-    artifact: Any,
-    sources: Sequence[Any],
-    bindings: Any,
-    required_points: Sequence[dict[str, str]],
-    pin: dict[str, Any],
-    extraction_transport: BoundedSingleUseTransport,
-    review_transport: BoundedSingleUseTransport,
-) -> tuple[
-    dict[str, Any],
-    dict[str, Any],
-    str | None,
-    BoundedReviewRequestAdapter,
-    BoundedReviewRequestAdapter,
-]:
-    from editorial.providers import quality_report
-
-    extraction_adapter = build_bounded_extraction_adapter(
-        extraction_transport, pin=pin
-    )
-    review_adapter = build_bounded_claim_review_adapter(review_transport, pin=pin)
-    captured_review: dict[str, Any] = {}
-
-    def capturing_review_transport(request: dict[str, Any]) -> dict[str, Any]:
-        captured_review["request"] = copy.deepcopy(request)
-        return review_adapter(request)
-
-    review_artifact = copy.deepcopy(artifact)
-    review_sources = [copy.deepcopy(source) for source in sources]
-    report = quality_report.build_quality_report(
-        review_artifact,
-        review_sources,
-        bindings=bindings,
-        required_points=required_points,
-        pin=pin,
-        extraction_transport=extraction_adapter,
-        review_transport=capturing_review_transport,
-    )
-    # Replay has no production ledger; capture the write-side hash independently
-    # of report fields, then validate the returned report against current
-    # bindings, evidence and the captured review request digest.
-    expected_report_hash = quality_report.canonical_report_hash(
-        copy.deepcopy(report)
-    )
-    captured_request = captured_review.get("request")
-    review_input_digest = (
-        captured_request.get("digest")
-        if isinstance(captured_request, dict)
-        and isinstance(captured_request.get("digest"), str)
-        else None
-    )
-    validation = quality_report.validate_quality_report(
-        copy.deepcopy(report),
-        copy.deepcopy(artifact),
-        [copy.deepcopy(source) for source in sources],
-        bindings=bindings,
-        required_points=required_points,
-        pin=pin,
-        expected_report_hash=expected_report_hash,
-        review_input_digest=review_input_digest,
-    )
-    return (
-        report,
-        validation,
-        review_input_digest,
-        extraction_adapter,
-        review_adapter,
-    )
-
-
 def run_isolated_commissioned_draft(
     probe: Mapping[str, Any],
     work_dir: str | Path,
@@ -2624,21 +2587,22 @@ def run_isolated_commissioned_draft(
     A terminal assessment verdict (``skip`` or ``needs_reporting``) is a valid
     no-draft outcome: no model transport, writer call or review inputs are
     needed. Actionable verdicts (``new`` or a resolved ``update_existing``
-    target) require the host's bounded single-use writer transport exactly once
-    and leave the draft held pending independent review. Publication is
-    disabled.
+    target) require the host's bounded writer transport exactly once and leave
+    the draft held pending independent review when no review configuration is
+    supplied.
 
     When explicit review inputs (``review_pin``, ``required_points``) and
     separate bounded ``extraction_transport``/``review_transport`` are supplied,
-    the replay also runs the real ``claim_review.review_artifact`` and
-    ``quality_report.build_quality_report`` boundaries through fresh-context
-    bounded gateway adapters. All three transports must share one aggregate
-    preallocated budget ceiling that includes the writer. Gateway-backed
-    reviewed replay must also receive ``approved_model_metadata`` mapping each
-    exact route/wire model to its host-approved family, independent of the
-    supplied pin; wrong namespaces and forged families fail before the writer.
-    The held draft is untouched and no production transition or publication
-    occurs.
+    the real Orchestrator commissioning path itself runs extraction, claim
+    review and any configured writer correction rounds through fresh-context
+    bounded gateway adapters. The harness only reports the persisted pipeline
+    outcome, rounds and report; it never runs a review after the pipeline. All
+    three transports must share one aggregate preallocated budget ceiling that
+    includes the writer. Gateway-backed reviewed replay must also receive
+    ``approved_model_metadata`` mapping each exact route/wire model to its
+    host-approved family, independent of the supplied pin; wrong namespaces and
+    forged families fail before the writer. No production transition or
+    publication occurs.
     """
     from editorial.config import Settings
     from editorial.models import Post, PostState
@@ -2679,6 +2643,8 @@ def run_isolated_commissioned_draft(
     normalized_pin: dict[str, Any] | None = None
     normalized_points: list[dict[str, str]] | None = None
     budget_snapshot: dict[str, Any] | None = None
+    extraction_adapter: BoundedReviewRequestAdapter | None = None
+    review_adapter: BoundedReviewRequestAdapter | None = None
     if no_draft:
         transport = None
         review_enabled = False
@@ -2699,11 +2665,12 @@ def run_isolated_commissioned_draft(
                 aggregate_budget=aggregate_budget,
                 approved_model_metadata=approved_model_metadata,
             )
-            # Validate checker route/model binding before any writer call.
-            build_bounded_extraction_adapter(
+            # Bind the checker route/model before any writer call and reuse
+            # these exact adapters inside the Orchestrator's review stage.
+            extraction_adapter = build_bounded_extraction_adapter(
                 extraction_transport, pin=normalized_pin
             )
-            build_bounded_claim_review_adapter(
+            review_adapter = build_bounded_claim_review_adapter(
                 review_transport, pin=normalized_pin
             )
     work_issue = check_work_dir(work_dir)
@@ -2797,6 +2764,14 @@ def run_isolated_commissioned_draft(
             idempotency_key=brief.idempotency_key,
             payload_hash="",
         )
+        review_dependencies: dict[str, Any] = {}
+        if review_enabled:
+            review_dependencies = {
+                "review_pin": normalized_pin,
+                "required_points": normalized_points,
+                "extraction_transport": extraction_adapter,
+                "review_transport": review_adapter,
+            }
         orchestrator = Orchestrator(
             store=store,
             settings=settings,
@@ -2804,6 +2779,7 @@ def run_isolated_commissioned_draft(
             adapters=_PublicationDisabled(),  # type: ignore[arg-type]
             commissioning_provider=_CapturedProvider(),
             translator=_NoTranslation(),  # type: ignore[arg-type]
+            **review_dependencies,
         )
         result = orchestrator.run(post.id)
         if result.state != PostState.HELD:
@@ -2846,26 +2822,44 @@ def run_isolated_commissioned_draft(
         artifact = result.artifacts.get(brief.locales[0])
         if artifact is None:
             raise ReplayBlocked("commissioned draft produced no artifact")
-        if artifact.status != "held":
+        if review_enabled:
+            if artifact.status not in {"reviewed", "needs_reporting", "failed"}:
+                raise ReplayBlocked(
+                    "reviewed commissioned draft ended without a pipeline "
+                    f"review outcome ({artifact.status})"
+                )
+        elif artifact.status != "held":
             raise ReplayBlocked("commissioned draft was not left held pending review")
         if (
-            transport.call_count != 1
+            transport.call_count < 1
             or transport.request is None
             or transport.response is None
             or transport.usage is None
             or transport.actual_units is None
         ):
             raise ReplayBlocked(
-                "bounded model transport did not settle exactly one validated call"
+                "bounded model transport did not settle a validated writer call"
             )
         events = read_record_events(transport.record_path)
         states = [event.get("state") for event in events]
-        if states != ["reserved", "settled"]:
-            raise ReplayBlocked(
-                f"run record is not a single reservation and settlement: {states}"
-            )
-        if events[1].get("actual_units") != transport.actual_units:
-            raise ReplayBlocked("settled run record actual cost does not match")
+        if review_enabled:
+            if not states or len(states) % 2 != 0:
+                raise ReplayBlocked(
+                    f"run record has incomplete reservation/settlement pairs: {states}"
+                )
+            if states[1::2] != ["settled"] * (len(states) // 2) or states[0::2] != [
+                "reserved"
+            ] * (len(states) // 2):
+                raise ReplayBlocked(
+                    f"run record is not a series of reservations and settlements: {states}"
+                )
+        else:
+            if states != ["reserved", "settled"]:
+                raise ReplayBlocked(
+                    f"run record is not a single reservation and settlement: {states}"
+                )
+            if events[1].get("actual_units") != transport.actual_units:
+                raise ReplayBlocked("settled run record actual cost does not match")
         result_payload: dict[str, Any] = {
             "post_id": result.id,
             "state": result.state.value,
@@ -2908,82 +2902,38 @@ def run_isolated_commissioned_draft(
             assert normalized_pin is not None
             assert normalized_points is not None
             assert budget_snapshot is not None
-            locale = brief.locales[0]
-            before_post = store.get_post(post.id)
-            if before_post is None:
-                raise ReplayBlocked("held draft disappeared before independent review")
-            before_artifact = before_post.artifacts.get(locale)
-            if before_artifact is None:
-                raise ReplayBlocked("held draft disappeared before independent review")
-            before_artifact_json = before_artifact.model_dump(mode="json")
-            sources = []
-            for source in before_post.sources or []:
-                restored = copy.deepcopy(source)
-                store.restore_source(restored)
-                sources.append(restored)
-            if not sources:
-                raise ReplayBlocked("retained sources unavailable for independent review")
-            packet = probe.get("packet")
-            decision = getattr(packet, "decision", None)
-            packet_digest = getattr(packet, "packet_digest", "")
-            commission_digest = getattr(decision, "input_digest", "")
-            manifest = (
-                inputs.manifest
-                if isinstance(inputs, Mapping)
-                else getattr(inputs, "manifest", None)
-            )
-            if not isinstance(manifest, Mapping):
-                raise ReplayBlocked("manifest identity unavailable for independent review")
-            bindings = QualityBindings(
-                commission_digest=str(commission_digest or ""),
-                packet_digest=str(packet_digest or ""),
-                manifest_id=str(manifest.get("id") or ""),
-                manifest_hash=str(manifest.get("hash") or ""),
-                tenant=str(result.tenant or brief.tenant),
-                post_id=str(result.id or post.id),
-                locale=str(locale),
-                artifact_id=str(artifact.id or ""),
-                artifact_revision=int(artifact.revision),
-            )
-            (
-                report,
-                validation,
-                review_input_digest,
-                _extraction_adapter,
-                _review_adapter,
-            ) = _run_replay_independent_review(
-                artifact=artifact,
-                sources=sources,
-                bindings=bindings,
-                required_points=normalized_points,
-                pin=normalized_pin,
-                extraction_transport=extraction_transport,
-                review_transport=review_transport,
-            )
-            after_post = store.get_post(post.id)
-            after_artifact = (
-                after_post.artifacts.get(locale)
-                if after_post is not None
-                else None
-            )
-            if (
-                after_artifact is None
-                or after_artifact.model_dump(mode="json") != before_artifact_json
-            ):
+            review_state = artifact.editorial.get("review")
+            if not isinstance(review_state, Mapping):
                 raise ReplayBlocked(
-                    "independent review did not preserve the untouched held draft"
+                    "pipeline review did not persist its round report on the artifact"
                 )
+            report = review_state.get("report")
+            validation = review_state.get("report_validation")
+            rounds = list(review_state.get("rounds") or [])
+            issues = list(review_state.get("issues") or [])
             result_payload["aggregate_budget"] = budget_snapshot
             result_payload["independent_review"] = {
                 "pin": normalized_pin,
                 "required_points": normalized_points,
-                "review_input_digest": review_input_digest,
-                "report": report,
-                "report_validation": validation,
-                "report_valid": validation.get("valid") is True,
-                "status": report.get("status"),
-                "blockers": list(report.get("blockers") or []),
-                "draft_unchanged": True,
+                "review_input_digest": review_state.get("review_input_digest"),
+                "report": copy.deepcopy(report),
+                "report_validation": copy.deepcopy(validation),
+                "report_valid": (
+                    isinstance(validation, Mapping)
+                    and validation.get("valid") is True
+                ),
+                "status": review_state.get("status"),
+                "artifact_status": artifact.status,
+                "blockers": (
+                    list(report.get("blockers") or [])
+                    if isinstance(report, Mapping)
+                    else []
+                ),
+                "rounds": copy.deepcopy(rounds),
+                "issues": copy.deepcopy(issues),
+                "max_rounds": review_state.get("max_rounds"),
+                "corrections": review_state.get("corrections"),
+                "reviewed_in_pipeline": True,
                 "writer": _bounded_transport_summary(transport),
                 "extraction": _bounded_transport_summary(extraction_transport),
                 "review": _bounded_transport_summary(review_transport),

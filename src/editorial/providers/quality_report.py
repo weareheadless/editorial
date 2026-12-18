@@ -394,7 +394,7 @@ def _make_report(
     return report
 
 
-def build_quality_report(
+def evaluate_quality_report(
     artifact: Artifact,
     sources: Sequence[Source],
     *,
@@ -404,18 +404,28 @@ def build_quality_report(
     extraction_transport: Callable[[dict[str, Any]], dict[str, Any]],
     review_transport: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
-    """Run the factual quality stage offline through the real claim review."""
+    """Run the factual quality stage and return the report plus review detail.
+
+    The report remains the compact, allowlisted protocol object returned by
+    :func:`build_quality_report`. The additional in-memory review result and
+    exact review request give the pipeline stage (not the persisted report)
+    the reviewer's reason and cited literals needed to phrase a correction.
+    """
     binding_data, errors = _compute_bindings(
         artifact, sources, bindings, required_points, pin
     )
     if errors:
-        return _make_report(
-            status=STATUS_FAILED,
-            bindings=binding_data,
-            assertions=[],
-            points=[],
-            blockers=errors,
-        )
+        return {
+            "report": _make_report(
+                status=STATUS_FAILED,
+                bindings=binding_data,
+                assertions=[],
+                points=[],
+                blockers=errors,
+            ),
+            "review_result": None,
+            "review_request": None,
+        }
 
     captured_request: dict[str, Any] = {}
 
@@ -436,13 +446,17 @@ def build_quality_report(
             required_points=binding_data["required_points"],
         )
     except Exception:
-        return _make_report(
-            status=STATUS_FAILED,
-            bindings=binding_data,
-            assertions=[],
-            points=[],
-            blockers=["review_error"],
-        )
+        return {
+            "report": _make_report(
+                status=STATUS_FAILED,
+                bindings=binding_data,
+                assertions=[],
+                points=[],
+                blockers=["review_error"],
+            ),
+            "review_result": None,
+            "review_request": None,
+        }
 
     digest = review_result.get("digest") if isinstance(review_result, dict) else None
     if isinstance(digest, str) and digest:
@@ -452,13 +466,17 @@ def build_quality_report(
         or review_result.get("complete") is not True
         or review_result.get("blockers")
     ):
-        return _make_report(
-            status=STATUS_FAILED,
-            bindings=binding_data,
-            assertions=[],
-            points=[],
-            blockers=_safe_blockers(review_result),
-        )
+        return {
+            "report": _make_report(
+                status=STATUS_FAILED,
+                bindings=binding_data,
+                assertions=[],
+                points=[],
+                blockers=_safe_blockers(review_result),
+            ),
+            "review_result": copy.deepcopy(review_result),
+            "review_request": copy.deepcopy(captured_request.get("value")),
+        }
 
     assertions: list[dict[str, Any]] = []
     points: list[dict[str, Any]] = []
@@ -474,45 +492,80 @@ def build_quality_report(
                 "end": item["end"],
             }
         for item in review_result.get("assertion_reviews", []):
-            meta = assertion_meta[item["id"]]
+            meta = assertion_meta.get(item["id"], {})
             assertions.append(
                 {
                     "id": item["id"],
                     "verdict": item["verdict"],
                     "reason": _ASSERTION_REASON_CODES[item["verdict"]],
-                    "path": meta["path"],
-                    "start": meta["start"],
-                    "end": meta["end"],
+                    "path": item.get("path", meta.get("path")),
+                    "start": item.get("start", meta.get("start")),
+                    "end": item.get("end", meta.get("end")),
                     "evidence": _evidence_refs(item.get("citations")),
                 }
             )
         for item in review_result.get("required_point_reviews", []):
+            verdict = item["verdict"]
             points.append(
                 {
                     "id": item["id"],
-                    "verdict": item["verdict"],
-                    "reason": _POINT_REASON_CODES[item["verdict"]],
+                    "verdict": verdict,
+                    "reason": _POINT_REASON_CODES[verdict],
                     "evidence": _evidence_refs(item.get("citations")),
-                    "copy": _copy_refs(item.get("copy_spans")),
+                    "copy": (
+                        _copy_refs(item.get("copy_spans"))
+                        if verdict == "present"
+                        else []
+                    ),
                 }
             )
     except Exception:
-        return _make_report(
-            status=STATUS_FAILED,
-            bindings=binding_data,
-            assertions=[],
-            points=[],
-            blockers=["invalid_review_result"],
-        )
+        return {
+            "report": _make_report(
+                status=STATUS_FAILED,
+                bindings=binding_data,
+                assertions=[],
+                points=[],
+                blockers=["invalid_review_result"],
+            ),
+            "review_result": copy.deepcopy(review_result),
+            "review_request": copy.deepcopy(captured_request.get("value")),
+        }
 
     status, blockers = _derive_outcome(assertions, points)
-    return _make_report(
-        status=status,
-        bindings=binding_data,
-        assertions=assertions,
-        points=points,
-        blockers=blockers,
-    )
+    return {
+        "report": _make_report(
+            status=status,
+            bindings=binding_data,
+            assertions=assertions,
+            points=points,
+            blockers=blockers,
+        ),
+        "review_result": copy.deepcopy(review_result),
+        "review_request": copy.deepcopy(captured_request.get("value")),
+    }
+
+
+def build_quality_report(
+    artifact: Artifact,
+    sources: Sequence[Source],
+    *,
+    bindings: QualityBindings,
+    required_points: Sequence[dict[str, Any]],
+    pin: dict[str, Any],
+    extraction_transport: Callable[[dict[str, Any]], dict[str, Any]],
+    review_transport: Callable[[dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """Run the factual quality stage offline through the real claim review."""
+    return evaluate_quality_report(
+        artifact,
+        sources,
+        bindings=bindings,
+        required_points=required_points,
+        pin=pin,
+        extraction_transport=extraction_transport,
+        review_transport=review_transport,
+    )["report"]
 
 
 # -- validation ---------------------------------------------------------------
@@ -817,5 +870,6 @@ __all__ = [
     "QualityBindings",
     "build_quality_report",
     "canonical_report_hash",
+    "evaluate_quality_report",
     "validate_quality_report",
 ]

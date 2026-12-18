@@ -1009,9 +1009,12 @@ def test_one_root_claim_fails_independent_review_when_stated_without_attribution
         extraction_assertive={"/body_markdown": [("fact", statement)]},
     )
     assert rev_calls[0]["required_points"] == points
-    assert review["complete"] is False
-    assert review["blockers"][0]["code"] == "missing_attribution"
-    assert review["required_point_reviews"] == []
+    assert review["complete"] is True
+    assert review["blockers"] == []
+    (point_review,) = review["required_point_reviews"]
+    assert point_review["verdict"] == "omitted"
+    assert point_review.get("attribution_missing") is True
+    assert "missing attribution" in point_review["reason"]
 
 
 def test_findings_with_disclosed_conflicts_and_one_root_support_reach_writer():

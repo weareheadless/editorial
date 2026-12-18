@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from ..models import Artifact
 from ..quality_surfaces import inventory_artifact
@@ -486,9 +486,36 @@ def _parse_payload(
     }
 
 
+def canonical_surfaces(
+    surfaces: Sequence[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """One representation per exact surface text, plus every alias path.
+
+    The reader-visible document currently contains both legacy scalar fields
+    and the same values copied into ``/document/...``. Extracting and reviewing
+    both copies doubles assertions and tokens for no extra evidence. Exact
+    text equality is the only grouping key; different wording is never merged.
+    """
+    canonical: list[dict[str, Any]] = []
+    aliases: dict[str, list[str]] = {}
+    by_text: dict[str, str] = {}
+    for surface in surfaces:
+        text = _surface_text(surface)
+        path = surface["path"]
+        existing = by_text.get(text)
+        if existing is None:
+            by_text[text] = path
+            canonical.append(surface)
+            aliases[path] = [path]
+        else:
+            aliases[existing].append(path)
+    return canonical, aliases
+
+
 def _request_from_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
-    surfaces = []
-    for surface in inventory["surfaces"]:
+    surfaces, _aliases = canonical_surfaces(inventory["surfaces"])
+    requests = []
+    for surface in surfaces:
         item = {
             "path": surface["path"],
             "type": surface["type"],
@@ -496,13 +523,13 @@ def _request_from_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
         }
         if "slot" in surface:
             item["slot"] = surface["slot"]
-        surfaces.append(item)
+        requests.append(item)
     return {
         "version": REQUEST_VERSION,
         "digest": inventory["digest"],
         "locale": inventory["locale"],
         "deliverable": inventory["deliverable"],
-        "surfaces": surfaces,
+        "surfaces": requests,
     }
 
 
@@ -566,6 +593,57 @@ def _incomplete_result(
     }
 
 
+def _canonicalize_legacy_response(
+    raw: str,
+    request: dict[str, Any],
+    inventory: dict[str, Any],
+) -> str | None:
+    """Collapse a pre-dedupe saved response that answered alias paths too."""
+    try:
+        response = _load_json(raw)
+    except ExtractionError:
+        return None
+    if type(response) is not dict:
+        return None
+    raw_surfaces = response.get("surfaces")
+    if type(raw_surfaces) is not list:
+        return None
+    by_text: dict[str, str] = {}
+    for surface in inventory["surfaces"]:
+        by_text.setdefault(_surface_text(surface), surface["path"])
+    canonical_by_path: dict[str, str] = {}
+    canonical_set = {surface["path"] for surface in request["surfaces"]}
+    for surface in inventory["surfaces"]:
+        path = surface["path"]
+        canonical = by_text[_surface_text(surface)]
+        if canonical in canonical_set:
+            canonical_by_path[path] = canonical
+        else:
+            return None
+    seen: dict[str, Any] = {}
+    collapsed: list[dict[str, Any]] = []
+    for item in raw_surfaces:
+        if type(item) is not dict:
+            return None
+        path = item.get("path")
+        if type(path) is not str or path not in canonical_by_path:
+            return None
+        canonical = canonical_by_path[path]
+        if canonical in seen:
+            if item.get("segments") != seen[canonical]:
+                return None
+            continue
+        seen[canonical] = item.get("segments")
+        collapsed.append({**item, "path": canonical})
+    if set(seen) != canonical_set:
+        return None
+    rewritten = {**response, "surfaces": collapsed}
+    try:
+        return json.dumps(rewritten, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return None
+
+
 def extract_artifact(
     artifact: Artifact,
     transport: Callable[[dict[str, Any]], dict[str, Any]],
@@ -578,6 +656,9 @@ def extract_artifact(
     is called. Unsupported/invalid inventory coverage, invalid pins, incomplete
     or mismatched transports and any unchecked or omitted span make ``complete``
     false. The result is never a truth, approval or reviewability verdict.
+
+    Identical surface text is sent and parsed once; the returned result maps
+    the accepted segments back to every original surface path.
     """
     inventory = inventory_artifact(artifact)
     request = _request_from_inventory(inventory)
@@ -604,7 +685,15 @@ def extract_artifact(
             raise ExtractionError("invalid_transport", "transport must be callable")
         envelope = transport(copy.deepcopy(request))
         raw, routing = _unpack_envelope(envelope, pinned)
-        result = _parse_payload(request, raw, routing, pinned)
+        try:
+            result = _parse_payload(request, raw, routing, pinned)
+        except ExtractionError as first_error:
+            if first_error.code not in {"unknown_path", "duplicate_surface"}:
+                raise
+            rewritten = _canonicalize_legacy_response(raw, request, inventory)
+            if rewritten is None:
+                raise
+            result = _parse_payload(request, rewritten, routing, pinned)
     except ExtractionError as exc:
         return _incomplete_result(request, pinned, [exc.blocker()])
     except Exception:  # transport failure is not a partial success; never echo it

@@ -363,8 +363,13 @@ def commission_artifact_bound(
     decision: CommissionDecision,
     target: dict[str, str] | None,
 ) -> bool:
-    """A resumed draft must already be held and bound to this commission."""
-    if artifact.locale != locale or artifact.status != "held":
+    """A resumed draft must already be bound to this commission."""
+    if artifact.locale != locale or artifact.status not in {
+        "held",
+        "reviewed",
+        "needs_reporting",
+        "failed",
+    }:
         return False
     if artifact.role != "original" or artifact.parent_hash:
         return False
@@ -374,10 +379,13 @@ def commission_artifact_bound(
     if commission != commission_record(packet, decision, target):
         return False
     hold = artifact.editorial.get("hold")
-    if not isinstance(hold, dict) or hold != {
-        "reason": "independent_review_required",
-        "review": "pending_independent_review",
-    }:
+    if artifact.status == "held":
+        if not isinstance(hold, dict) or hold != {
+            "reason": "independent_review_required",
+            "review": "pending_independent_review",
+        }:
+            return False
+    elif not isinstance(hold, dict) or hold.get("review") != artifact.status:
         return False
     if target is None:
         if (

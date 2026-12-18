@@ -2615,6 +2615,7 @@ def _review_gateway_bundle(
     approved_model_metadata=None,
     include_model_metadata=True,
     prefix="review",
+    max_calls: int = 1,
 ):
     from editorial.providers import llm
     from tests.dec7_bounded_transport import ReplayAggregateBudget
@@ -2697,6 +2698,7 @@ def _review_gateway_bundle(
         run_record_path=tmp_path / f"{prefix}-writer.jsonl",
         approved_ceiling_units=ceilings["writer"],
         budget_stage="writer",
+        max_calls=max_calls,
         **common,
     )
     extraction = dec7_replay.build_bounded_gateway_transport(
@@ -2704,6 +2706,7 @@ def _review_gateway_bundle(
         requested_model=pin["checker"]["model"],
         approved_ceiling_units=ceilings["extraction"],
         budget_stage="extraction",
+        max_calls=max_calls,
         **common,
     )
     review = dec7_replay.build_bounded_gateway_transport(
@@ -2711,6 +2714,7 @@ def _review_gateway_bundle(
         requested_model=pin["checker"]["model"],
         approved_ceiling_units=ceilings["review"],
         budget_stage="review",
+        max_calls=max_calls,
         **common,
     )
     return {
@@ -2866,14 +2870,16 @@ def test_review_replay_normal_path_uses_mocked_sse_for_writer_extraction_and_rev
 
     assert result["state"] == "held"
     assert result["outcome"] == "held"
-    assert result["refusal_reason"] == "commission_review_required"
-    assert result["artifact_status"] == "held"
+    assert result["refusal_reason"] == "commission_reviewed"
+    assert result["refusal_decision"] == "hold"
+    assert result["artifact_status"] == "reviewed"
     assert result["published"] is False
     assert result["receipts"] == 0
     assert result["model_calls"] == 3
     assert result["model_call"]["calls"] == 1
     review_info = result["independent_review"]
-    assert review_info["status"] == "facts_complete"
+    assert review_info["status"] == "reviewed"
+    assert review_info["artifact_status"] == "reviewed"
     assert review_info["report_valid"] is True
     assert review_info["report_validation"]["valid"] is True
     assert review_info["report"]["status"] == "facts_complete"
@@ -2885,7 +2891,26 @@ def test_review_replay_normal_path_uses_mocked_sse_for_writer_extraction_and_rev
     )
     assert review_info["report"]["verdicts"]["assertions"][0]["verdict"] == "supported"
     assert review_info["report"]["verdicts"]["required_points"][0]["verdict"] == "present"
-    assert review_info["draft_unchanged"] is True
+    assert review_info["reviewed_in_pipeline"] is True
+    assert review_info["corrections"] == 0
+    assert review_info["max_rounds"] == 0
+    assert len(review_info["rounds"]) == 1
+    round_zero = review_info["rounds"][0]
+    assert round_zero["round"] == 0
+    assert round_zero["outcome"] == "reviewed"
+    assert round_zero["status"] == "facts_complete"
+    assert round_zero["verdict_counts"] == {
+        "assertions": {"supported": 2, "contradicted": 0, "unresolved": 0},
+        "required_points": {"present": 1, "omitted": 0},
+    }
+    assert round_zero["extraction"]["request_digest"].startswith("sha256:")
+    assert round_zero["extraction"]["response_digest"].startswith("sha256:")
+    assert round_zero["extraction"]["finish_reason"] == "stop"
+    assert round_zero["extraction"]["usage"]["prompt_tokens"] > 0
+    assert round_zero["review"]["request_digest"].startswith("sha256:")
+    assert round_zero["review"]["response_digest"].startswith("sha256:")
+    assert round_zero["review"]["finish_reason"] == "stop"
+    assert round_zero["review"]["usage"]["prompt_tokens"] > 0
 
     budget = bundle["budget"]
     assert budget.allocations == REVIEW_STAGE_CEILINGS
@@ -2932,8 +2957,8 @@ def test_review_replay_normal_path_uses_mocked_sse_for_writer_extraction_and_rev
         result["independent_review"]["review_input_digest"]
         == review_request["digest"]
     )
-    # The draft remains untouched and held; no verification/publication path ran.
-    assert result["artifact_status"] == "held"
+    # The reviewed draft remains held for owner acceptance; no publication ran.
+    assert result["artifact_status"] == "reviewed"
     assert result["published"] is False
     assert result["receipts"] == 0
 
@@ -3011,7 +3036,9 @@ def test_review_replay_bad_extraction_response_stays_held_without_review_request
     )
     assert len(bundle["stream"].calls) == 2
     assert result["state"] == "held"
-    assert result["artifact_status"] == "held"
+    assert result["artifact_status"] == "failed"
+    assert result["refusal_reason"] == "commission_review_failed"
+    assert result["refusal_decision"] == "hold"
     assert result["published"] is False
     assert result["model_calls"] == 2
     info = result["independent_review"]
@@ -3024,7 +3051,8 @@ def test_review_replay_bad_extraction_response_stays_held_without_review_request
     assert not bundle["review"].record_path.exists()
     assert info["extraction"]["record_events"][0]["state"] == "reserved"
     assert info["extraction"]["record_events"][1]["state"] == "settled"
-    assert info["draft_unchanged"] is True
+    assert info["rounds"][0]["outcome"] == "failed"
+    assert result["model_call"]["calls"] == 1
 
 
 def test_review_replay_bad_citation_response_marks_assertion_unresolved_held(tmp_path):
@@ -3057,7 +3085,9 @@ def test_review_replay_bad_citation_response_marks_assertion_unresolved_held(tmp
     )
     assert len(bundle["stream"].calls) == 3
     assert result["state"] == "held"
-    assert result["artifact_status"] == "held"
+    assert result["artifact_status"] == "needs_reporting"
+    assert result["refusal_reason"] == "commission_needs_reporting"
+    assert result["refusal_decision"] == "needs_reporting"
     assert result["published"] is False
     info = result["independent_review"]
     assert info["status"] == "needs_reporting"
@@ -3066,7 +3096,16 @@ def test_review_replay_bad_citation_response_marks_assertion_unresolved_held(tmp
     assert info["report_valid"] is True
     assert bundle["review"].call_count == 1
     assert bundle["review"].actual_units is not None
-    assert info["draft_unchanged"] is True
+    assert info["corrections"] == 0
+    assert len(info["issues"]) == 1
+    assert info["issues"][0]["sentence"] == bundle["quote"]
+    assert info["issues"][0]["allowed_fixes"] == [
+        "correct to evidence",
+        "add attribution",
+        "narrow to source",
+        "delete",
+    ]
+    assert result["model_call"]["calls"] == 1
 
 
 def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
@@ -3102,7 +3141,9 @@ def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
     )
     assert len(bundle["stream"].calls) == 3
     assert result["state"] == "held"
-    assert result["artifact_status"] == "held"
+    assert result["artifact_status"] == "failed"
+    assert result["refusal_reason"] == "commission_review_failed"
+    assert result["refusal_decision"] == "hold"
     assert result["published"] is False
     info = result["independent_review"]
     assert info["status"] == "failed"
@@ -3112,7 +3153,6 @@ def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
     events = info["review"]["record_events"]
     assert [event["state"] for event in events] == ["reserved", "ambiguous"]
     assert events[1]["reason"] == "transport_error"
-    assert info["draft_unchanged"] is True
     assert bundle["review"].used is True
     assert bundle["review"].record_path.exists()
     with pytest.raises(dec7_replay.ReplayBlocked):
@@ -3127,6 +3167,181 @@ def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
             approved_model_metadata=bundle["model_metadata"]
         )
     assert len(bundle["stream"].calls) == 3
+
+
+def _correcting_review_handler(holder, *, always_fail: bool):
+    def handler(index, body, call):
+        if index in (0, 3):
+            return _gateway_response_for_payload(
+                holder["draft_payload"], model=holder["writer_response_model"]
+            )
+        request = json.loads(body["messages"][1]["content"])
+        if request.get("version") == "extraction/1":
+            response = _extraction_response_for_replay(request, holder["quote"])
+        elif request.get("version") == "claim-review/1":
+            response = _review_response_for_replay(request, holder["quote"])
+            if always_fail or index == 2:
+                for assertion in response["assertions"]:
+                    assertion["verdict"] = "unresolved"
+                    assertion["reason"] = (
+                        "The date is not stated in the cited passage."
+                    )
+        else:
+            raise AssertionError(f"unexpected gateway request {request!r}")
+        return _gateway_response_for_payload(
+            response, model=holder["checker_response_model"]
+        )
+
+    return handler
+
+
+def test_review_replay_runs_writer_correction_round_in_the_pipeline(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    probe["post"].brief.policy.fact_check_rounds = 1
+    holder: dict = {}
+
+    def handler(index, body, call):
+        return holder["handler"](index, body, call)
+
+    bundle = _review_gateway_bundle(
+        tmp_path,
+        probe,
+        handler=handler,
+        prefix="correction-pass",
+        max_calls=2,
+    )
+    holder.update(
+        {
+            "handler": _correcting_review_handler(holder, always_fail=False),
+            "draft_payload": bundle["draft_payload"],
+            "writer_response_model": bundle["writer_response_model"],
+            "checker_response_model": bundle["checker_response_model"],
+            "quote": bundle["quote"],
+        }
+    )
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-correction-pass",
+        model_transport=bundle["writer"],
+        extraction_transport=bundle["extraction"],
+        review_transport=bundle["review"],
+        review_pin=bundle["pin"],
+        required_points=bundle["points"],
+        approved_model_metadata=bundle["model_metadata"],
+    )
+
+    assert len(bundle["stream"].calls) == 6
+    correction_prompt = bundle["stream"].calls[3]["json"]["messages"][1]["content"]
+    assert "Flagged sentence: " + bundle["quote"] in correction_prompt
+    assert "Reviewer reason: The date is not stated in the cited passage." in correction_prompt
+    assert "Cited passage literal: " + bundle["quote"] in correction_prompt
+    assert (
+        "Allowed fixes: correct to evidence, add attribution, narrow to source, delete"
+        in correction_prompt
+    )
+    assert "Your previous document:" in correction_prompt
+    assert (
+        "Change only the flagged sentences and the minimum around them needed "
+        "for flow; keep all other text as-is" in correction_prompt
+    )
+
+    assert result["state"] == "held"
+    assert result["refusal_reason"] == "commission_reviewed"
+    assert result["artifact_status"] == "reviewed"
+    assert result["artifact_revision"] == 2
+    assert result["model_calls"] == 6
+    assert result["model_call"]["calls"] == 2
+    info = result["independent_review"]
+    assert info["status"] == "reviewed"
+    assert info["corrections"] == 1
+    assert info["max_rounds"] == 1
+    assert info["issues"] == []
+    assert len(info["rounds"]) == 2
+    first, second = info["rounds"]
+    assert first["outcome"] == "corrected"
+    assert first["verdict_counts"]["assertions"]["unresolved"] == 2
+    assert first["correction"]["issue_count"] == 1
+    assert first["correction"]["request_digest"].startswith("sha256:")
+    assert first["correction"]["response_digest"].startswith("sha256:")
+    assert first["correction"]["finish_reason"] == "stop"
+    assert first["correction"]["usage"]["total_tokens"] == 1600
+    assert second["outcome"] == "reviewed"
+    assert second["verdict_counts"]["assertions"]["supported"] == 2
+    for stage in ("writer", "extraction", "review"):
+        transport = bundle[stage]
+        assert transport.call_count == 2
+        events = read_record_events(transport.record_path)
+        assert [event["state"] for event in events] == [
+            "reserved",
+            "settled",
+            "reserved",
+            "settled",
+        ]
+    assert len(bundle["counter"].canonical_requests) == 6
+
+
+def test_review_replay_still_failing_after_max_rounds_is_needs_reporting(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    probe["post"].brief.policy.fact_check_rounds = 1
+    holder: dict = {}
+
+    def handler(index, body, call):
+        return holder["handler"](index, body, call)
+
+    bundle = _review_gateway_bundle(
+        tmp_path,
+        probe,
+        handler=handler,
+        prefix="correction-fail",
+        max_calls=2,
+    )
+    holder.update(
+        {
+            "handler": _correcting_review_handler(holder, always_fail=True),
+            "draft_payload": bundle["draft_payload"],
+            "writer_response_model": bundle["writer_response_model"],
+            "checker_response_model": bundle["checker_response_model"],
+            "quote": bundle["quote"],
+        }
+    )
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-correction-fail",
+        model_transport=bundle["writer"],
+        extraction_transport=bundle["extraction"],
+        review_transport=bundle["review"],
+        review_pin=bundle["pin"],
+        required_points=bundle["points"],
+        approved_model_metadata=bundle["model_metadata"],
+    )
+
+    assert len(bundle["stream"].calls) == 6
+    assert result["state"] == "held"
+    assert result["refusal_reason"] == "commission_needs_reporting"
+    assert result["refusal_decision"] == "needs_reporting"
+    assert result["artifact_status"] == "needs_reporting"
+    assert result["artifact_revision"] == 2
+    assert result["model_calls"] == 6
+    info = result["independent_review"]
+    assert info["status"] == "needs_reporting"
+    assert info["blockers"] == ["assertion_unresolved"]
+    assert info["corrections"] == 1
+    assert len(info["rounds"]) == 2
+    assert [row["outcome"] for row in info["rounds"]] == [
+        "corrected",
+        "needs_reporting",
+    ]
+    assert len(info["issues"]) == 1
+    issue = info["issues"][0]
+    assert issue["sentence"] == bundle["quote"]
+    assert issue["reason"] == "The date is not stated in the cited passage."
+    assert issue["allowed_fixes"] == [
+        "correct to evidence",
+        "add attribution",
+        "narrow to source",
+        "delete",
+    ]
+    assert bundle["writer"].call_count == 2
 
 
 def test_review_replay_validates_pin_required_points_and_transport_binding_before_dispatch(

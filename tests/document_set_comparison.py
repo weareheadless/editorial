@@ -3017,6 +3017,11 @@ def build_gateway_transports(
     work.mkdir(parents=True, exist_ok=True)
     budget = ReplayAggregateBudget(approved_ceiling_units=plan["aggregate_ceiling_units"])
     counter_limit = plan["input_context_bound_tokens"]
+    raw_policy = (config.get("publication") or {}).get("policy") or {}
+    fact_check_rounds = raw_policy.get("fact_check_rounds", 2)
+    if type(fact_check_rounds) is not int or fact_check_rounds < 0:
+        raise HarnessBlocked("invalid fact_check_rounds in publication policy")
+    review_stage_calls = fact_check_rounds + 1
 
     def trusted_counter(canonical: str) -> int:
         parsed = json.loads(canonical)
@@ -3042,6 +3047,7 @@ def build_gateway_transports(
         output_rate_units_per_token=plan["stages"]["writer"]["output_rate_units_per_token"],
         approved_ceiling_units=plan["stages"]["writer"]["ceiling_units"],
         budget_stage="writer",
+        max_calls=review_stage_calls,
         **common,
     )
     extraction = dec7_replay.build_bounded_gateway_transport(
@@ -3051,6 +3057,7 @@ def build_gateway_transports(
         output_rate_units_per_token=plan["stages"]["extraction"]["output_rate_units_per_token"],
         approved_ceiling_units=plan["stages"]["extraction"]["ceiling_units"],
         budget_stage="extraction",
+        max_calls=review_stage_calls,
         **common,
     )
     review = dec7_replay.build_bounded_gateway_transport(
@@ -3060,6 +3067,7 @@ def build_gateway_transports(
         output_rate_units_per_token=plan["stages"]["review"]["output_rate_units_per_token"],
         approved_ceiling_units=plan["stages"]["review"]["ceiling_units"],
         budget_stage="review",
+        max_calls=review_stage_calls,
         **common,
     )
     coverage_transport = dec7_replay.build_bounded_gateway_transport(
@@ -3244,7 +3252,10 @@ def _run_prepared_comparison(
         )
     else:
         raise HarnessBlocked("live writer-only run is not enabled; inject transports in an offline test")
-    result["status"] = "held_pending_review"
+    result["status"] = draft.get("artifact_status") or "held_pending_review"
+    result["artifact_status"] = draft.get("artifact_status")
+    result["refusal_reason"] = draft.get("refusal_reason", "")
+    result["refusal_decision"] = draft.get("refusal_decision", "")
     result["model_calls"] = draft.get("model_calls", 0)
     result["result"] = draft
     return result

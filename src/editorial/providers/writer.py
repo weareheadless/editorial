@@ -236,6 +236,16 @@ def _assignment(brief: Brief) -> list[str]:
     return parts
 
 
+def _correction_block(issues: list[str]) -> str:
+    return (
+        "The fact check rejected these. Change only the flagged sentences and "
+        "the minimum around them needed for flow; keep all other text as-is, "
+        "and do not add new facts. Allowed fixes: correct to evidence, add "
+        "attribution, narrow to source, delete:\n- "
+        + "\n- ".join(issues)
+    )
+
+
 def _write_prompt(
     *,
     brief: Brief,
@@ -265,12 +275,33 @@ def _write_prompt(
     """
     parts = _assignment(brief)
     if previous is not None and issues:
-        parts.append(
-            "The fact check rejected these, so fix or remove them:\n- "
-            + "\n- ".join(issues[:20])
-        )
+        parts.append(_correction_block(issues))
     if previous is not None:
-        parts.append(f"Your previous draft:\n{previous.body_markdown[:14000]}")
+        previous_document = {
+            "title": previous.title,
+            "dek": previous.dek,
+            "slug": previous.slug,
+            "body_markdown": previous.body_markdown,
+            "excerpt": previous.excerpt,
+            "meta_title": previous.meta_title,
+            "meta_description": previous.meta_description,
+            "tags": list(previous.tags),
+            "category": previous.category,
+            "quote_pull": previous.quote_pull,
+            "claims": [
+                {
+                    "text": claim.text,
+                    "quote": claim.quote,
+                    "source_id": claim.source_id,
+                }
+                for claim in previous.claims
+                if claim.verdict != "removed"
+            ],
+        }
+        parts.append(
+            "Your previous document:\n"
+            + json.dumps(previous_document, ensure_ascii=False)[:30000]
+        )
 
     catalogue = []
     total = 0
@@ -396,13 +427,13 @@ def _copy_prompt(
     """
     parts = _assignment(brief)
     if previous is not None and issues:
-        parts.append(
-            "The fact check rejected these, so fix or remove them:\n- "
-            + "\n- ".join(issues[:20])
-        )
+        parts.append(_correction_block(issues))
     if previous is not None:
         where = previous.document or previous.body_markdown or previous.excerpt
-        parts.append(f"Your previous draft:\n{json.dumps(where, ensure_ascii=False)[:14000]}")
+        parts.append(
+            "Your previous document:\n"
+            + json.dumps(where, ensure_ascii=False)[:30000]
+        )
     parts.append("The reporting, passage by passage:\n\n" + _passage_catalogue(sources))
     parts.append(instructions)
     return "\n\n".join(parts)
@@ -427,13 +458,13 @@ def _social_prompt(
     parts = _assignment(brief)
     parts.append(f"Channel: {brief.social.channel}")
     if previous is not None and issues:
-        parts.append(
-            "The fact check rejected these, so fix or remove them:\n- "
-            + "\n- ".join(issues[:20])
-        )
+        parts.append(_correction_block(issues))
     if previous is not None:
         where = previous.document or previous.body_markdown or previous.excerpt
-        parts.append(f"Your previous draft:\n{json.dumps(where, ensure_ascii=False)[:14000]}")
+        parts.append(
+            "Your previous document:\n"
+            + json.dumps(where, ensure_ascii=False)[:30000]
+        )
     parts.append("The reporting, passage by passage:\n\n" + _passage_catalogue(sources))
     parts.append(
         instructions
@@ -462,13 +493,13 @@ def _guide_prompt(
     """
     parts = _assignment(brief)
     if previous is not None and issues:
-        parts.append(
-            "The fact check rejected these, so fix or remove them:\n- "
-            + "\n- ".join(issues[:20])
-        )
+        parts.append(_correction_block(issues))
     if previous is not None:
         where = (previous.document or {}).get("sections") or previous.body_markdown
-        parts.append(f"Your previous draft:\n{json.dumps(where, ensure_ascii=False)[:14000]}")
+        parts.append(
+            "Your previous document:\n"
+            + json.dumps(where, ensure_ascii=False)[:30000]
+        )
 
     parts.append("The reporting, passage by passage:\n\n" + _passage_catalogue(sources))
     parts.append(

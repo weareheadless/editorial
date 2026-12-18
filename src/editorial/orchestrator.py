@@ -15,6 +15,7 @@ finished is retried; that is not duplication, it is the unit of work.
 
 from __future__ import annotations
 
+import copy
 import math
 import time
 import uuid
@@ -49,9 +50,11 @@ from .providers import candidates as candidate_feed
 from .providers import images as image_provider
 from .providers import judge as judge_provider
 from .providers import llm
+from .providers import quality_report
 from .providers import research as research_provider
 from .providers import translate as translate_provider
 from .providers import verify as verifier
+from .providers.review_stage import ReviewStage, writer_call_record
 from .providers.commission import CommissionDecision
 from .providers.evidence import EvidenceClient, EvidenceError, sources_from_manifest
 from .providers.plan import decide
@@ -192,6 +195,13 @@ class Orchestrator:
         evidence: EvidenceClient | None = None,
         translator: translate_provider.Translator | None = None,
         commissioning_provider: CommissioningProvider | None = None,
+        quality_reviewer: Any = None,
+        review_stage: Any = None,
+        review_provider: Any = None,
+        review_pin: Any = None,
+        required_points: Any = None,
+        extraction_transport: Any = None,
+        review_transport: Any = None,
         on_event: Callable[[str, str, dict[str, Any]], None] | None = None,
     ):
         self.store = store
@@ -216,6 +226,13 @@ class Orchestrator:
         # Opt-in trusted commissioning dependency. Absent by default so every
         # existing host and legacy brief keeps its current pipeline unchanged.
         self.commissioning_provider = commissioning_provider
+        # Opt-in independent extraction/claim-review-and-revise dependency.
+        # Without it the commissioned draft stays held pending review.
+        self.quality_reviewer = quality_reviewer or review_stage or review_provider
+        self._review_pin = review_pin
+        self._review_required_points = required_points
+        self._review_extraction_transport = extraction_transport
+        self._review_review_transport = review_transport
         self.on_event = on_event
         # Judge verdicts cached per post by sha256(claim + quote + source_id),
         # so a correction round does not pay to re-judge unchanged claims.
@@ -472,13 +489,71 @@ class Orchestrator:
             expected=expected,
             kind=kind,
         )
-        stage = "commission.review" if kind == "review" else "commission"
-        message = (
-            "commission draft held pending independent review"
-            if kind == "review"
-            else f"commission {kind}: {reason}"
-        )
+        stage = "commission.review" if kind in {"review", "needs_reporting"} else "commission"
+        if kind in {"review", "needs_reporting"}:
+            if reason == "commission_reviewed":
+                label = "commission draft reviewed and held for owner acceptance"
+            elif reason == "commission_needs_reporting":
+                label = (
+                    "commission draft held as needs_reporting after independent review"
+                )
+            elif reason == "commission_review_failed":
+                label = "commission review failed and held without revision"
+            else:
+                label = "commission draft held pending independent review"
+            message = label
+        else:
+            message = f"commission {kind}: {reason}"
         return self._hold(post, message, refusal=payload, stage=stage)
+
+    def _resolve_quality_reviewer(self) -> ReviewStage | None:
+        """Configured independent review stage, or None for legacy pending hold."""
+        configured = self.quality_reviewer
+        direct = (
+            self._review_pin,
+            self._review_required_points,
+            self._review_extraction_transport,
+            self._review_review_transport,
+        )
+        if configured is None and not any(value is not None for value in direct):
+            return None
+        if configured is None:
+            return ReviewStage(
+                pin=self._review_pin,
+                required_points=self._review_required_points,
+                extraction_transport=self._review_extraction_transport,
+                review_transport=self._review_review_transport,
+            )
+        if isinstance(configured, ReviewStage):
+            return configured
+        if hasattr(configured, "run") and hasattr(configured, "evaluate_round"):
+            return configured
+        raise ValueError("invalid_review_config")
+
+    def _review_hold(
+        self,
+        post: Post,
+        *,
+        artifact: Artifact,
+        status: str,
+        packet: ReportingPacket,
+        decision: CommissionDecision,
+        expected: ManifestExpectation,
+    ) -> Post:
+        if status == "reviewed":
+            reason, kind = "commission_reviewed", "review"
+        elif status == "needs_reporting":
+            reason, kind = "commission_needs_reporting", "needs_reporting"
+        else:
+            reason, kind = "commission_review_failed", "review"
+        return self._commission_hold(
+            post,
+            reason,
+            packet=packet,
+            decision=decision,
+            expected=expected,
+            kind=kind,
+        )
 
     def _commission_evidence_source(
         self, manifest: Mapping[str, Any], packet: ReportingPacket
@@ -786,9 +861,21 @@ class Orchestrator:
             self._move(post, PostState.DRAFTING)
 
         locale = post.brief.locales[0]
+        try:
+            review_stage = self._resolve_quality_reviewer()
+        except Exception as exc:  # noqa: BLE001 - fail closed before the writer
+            code = str(getattr(exc, "code", "") or "invalid_review_config")
+            return self._commission_hold(
+                post,
+                "invalid_review_config",
+                refs=(f"review.{code}",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
         guard()
+        expected_sources = commissioning.source_identities(sources)
         if locale not in post.artifacts:
-            expected_sources = commissioning.source_identities(sources)
             writer_sources = [source.model_copy(deep=True) for source in sources]
             with self._llm_events(post, stage="draft", locale=locale):
                 artifact = self.writer.write(
@@ -844,13 +931,182 @@ class Orchestrator:
             self.store.put_artifact(artifact)
             post.artifacts[locale] = artifact
 
-        return self._commission_hold(
+        artifact = post.artifacts.get(locale)
+        if artifact is None:
+            return self._commission_hold(
+                post,
+                "invalid_writer_result",
+                refs=("artifact",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
+        stored_review = artifact.editorial.get("review")
+        if (
+            isinstance(stored_review, dict)
+            and stored_review.get("status") in {"reviewed", "needs_reporting", "failed"}
+        ):
+            return self._review_hold(
+                post,
+                artifact=artifact,
+                status=str(stored_review["status"]),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
+        if review_stage is None:
+            return self._commission_hold(
+                post,
+                "commission_review_required",
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+                kind="review",
+            )
+
+        def bindings_for(current: Artifact) -> quality_report.QualityBindings:
+            return quality_report.QualityBindings(
+                commission_digest=str(decision.input_digest),
+                packet_digest=str(packet.packet_digest),
+                manifest_id=str(raw.expected.manifest_id),
+                manifest_hash=str(raw.expected.manifest_hash),
+                tenant=post.tenant,
+                post_id=post.id,
+                locale=locale,
+                artifact_id=current.id,
+                artifact_revision=int(current.revision),
+            )
+
+        def write_correction(
+            previous: Artifact, issues: list[dict[str, Any]]
+        ) -> tuple[Artifact, dict[str, Any]]:
+            formatter = getattr(review_stage, "format_issue", None)
+            if callable(formatter):
+                formatted = [formatter(issue) for issue in issues]
+            else:
+                formatted = [
+                    ReviewStage.format_issue(issue) for issue in issues
+                ]
+            writer_sources = [source.model_copy(deep=True) for source in sources]
+            with self._llm_events(post, stage="correction", locale=locale):
+                revised = self.writer.write(
+                    brief=writer_brief,
+                    voice=voice,
+                    locale=locale,
+                    sources=writer_sources,
+                    previous=previous,
+                    issues=formatted,
+                )
+            problem = commissioning.writer_result_problem(
+                revised, locale, expected_sources
+            )
+            if problem is not None:
+                raise WriterError(problem[0])
+            revised.revision = previous.revision + 1
+            revised.id = f"art_{post.id}_{locale}_r{revised.revision}"
+            revised.post_id = post.id
+            revised.deliverable = post.brief.artifact_kind
+            revised.role = "original"
+            revised.parent_hash = ""
+            revised.content_hash = ""
+            revised.coverage = previous.coverage.model_copy(deep=True)
+            editorial = copy.deepcopy(previous.editorial)
+            editorial.update(copy.deepcopy(revised.editorial))
+            editorial["hold"] = {
+                "reason": "independent_review_required",
+                "review": "pending_independent_review",
+            }
+            revised.editorial = editorial
+            revised.status = "held"
+            try:
+                revised.document = deliverables.document_for(revised)
+            except deliverables.DeliverableError as exc:
+                raise WriterError("invalid_correction_document") from exc
+            # The corrected revision is persisted before its fresh review pays
+            # for another paid round; a kill never loses it.
+            self.store.put_artifact(revised)
+            post.artifacts[locale] = revised
+            return revised, writer_call_record(self.writer, issues=issues)
+
+        max_rounds = max(0, int(post.brief.policy.fact_check_rounds))
+        result = review_stage.run(
+            artifact=artifact,
+            sources=list(sources),
+            bindings_factory=bindings_for,
+            max_rounds=max_rounds,
+            write_correction=write_correction,
+        )
+        final_artifact = result.get("artifact") or artifact
+        outcome = str(result.get("status") or "failed")
+        if outcome not in {"reviewed", "needs_reporting", "failed"}:
+            outcome = "failed"
+        report = result.get("report")
+        rounds = copy.deepcopy(result.get("rounds") or [])
+        issues = copy.deepcopy(result.get("issues") or [])
+        final_artifact.status = outcome
+        final_artifact.editorial["review"] = {
+            "status": outcome,
+            "rounds": rounds,
+            "issues": issues,
+            "report": copy.deepcopy(report),
+            "report_validation": copy.deepcopy(result.get("report_validation")),
+            "review_input_digest": (
+                report.get("bindings", {}).get("review_input_digest")
+                if isinstance(report, Mapping)
+                and isinstance(report.get("bindings"), Mapping)
+                else None
+            ),
+            "max_rounds": max_rounds,
+            "corrections": sum(
+                1
+                for row in rounds
+                if isinstance(row, Mapping) and "correction" in row
+            ),
+        }
+        final_artifact.editorial["hold"] = {
+            "reason": {
+                "reviewed": "independent_review_passed",
+                "needs_reporting": "independent_review_needs_reporting",
+                "failed": "independent_review_failed",
+            }[outcome],
+            "review": outcome,
+        }
+        if outcome == "needs_reporting":
+            final_artifact.editorial["hold"]["issues"] = copy.deepcopy(issues)
+        self.store.put_artifact(final_artifact)
+        post.artifacts[locale] = final_artifact
+        for round_record in rounds:
+            if not isinstance(round_record, Mapping):
+                continue
+            self._event(
+                post,
+                "review.round",
+                locale=locale,
+                round=round_record.get("round"),
+                status=round_record.get("status"),
+                outcome=round_record.get("outcome"),
+                verdict_counts=copy.deepcopy(round_record.get("verdict_counts")),
+                extraction=copy.deepcopy(round_record.get("extraction")),
+                review=copy.deepcopy(round_record.get("review")),
+                correction=copy.deepcopy(round_record.get("correction")),
+            )
+        self._event(
             post,
-            "commission_review_required",
+            "review.completed",
+            locale=locale,
+            status=outcome,
+            rounds=len(rounds),
+            corrections=int(final_artifact.editorial["review"]["corrections"]),
+            blockers=list((report or {}).get("blockers") or []),
+            report_hash=(report or {}).get("report_hash"),
+        )
+        return self._review_hold(
+            post,
+            artifact=final_artifact,
+            status=outcome,
             packet=packet,
             decision=decision,
             expected=raw.expected,
-            kind="review",
         )
 
     # -- persisted stage results -----------------------------------------

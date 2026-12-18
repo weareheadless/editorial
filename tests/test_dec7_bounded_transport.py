@@ -1004,3 +1004,85 @@ def test_non_stop_finish_reason_is_recorded_on_ambiguous_record(
     assert events[1]["finish_reason"] == expected
     assert transport.response is None
     assert transport.usage is None
+
+
+def test_multi_call_stage_reserves_before_every_call_and_honors_max_calls(tmp_path):
+    record_path = tmp_path / "multi.jsonl"
+    seen_at_dispatch: list[list[str]] = []
+
+    def on_call(request):
+        seen_at_dispatch.append(
+            [event["state"] for event in read_record_events(record_path)]
+        )
+
+    inner = _Inner(on_call=on_call)
+    transport = BoundedSingleUseTransport(
+        inner=inner,
+        run_record_path=record_path,
+        pinned_model=MODEL,
+        input_token_counter=lambda _canonical: 100,
+        max_output_tokens=100,
+        input_rate_units_per_token=3,
+        output_rate_units_per_token=7,
+        approved_ceiling_units=2000,
+        max_calls=2,
+    )
+    second_request = copy.deepcopy(REQUEST)
+    second_request["user"] = "second bounded request with evidence"
+
+    transport(REQUEST)
+    transport(second_request)
+
+    assert transport.call_count == 2
+    assert transport.total_actual_units == 540
+    assert transport.actual_units == 270
+    assert transport.last_request_digest == request_digest(second_request)
+    assert seen_at_dispatch == [
+        ["reserved"],
+        ["reserved", "settled", "reserved"],
+    ]
+    events = read_record_events(record_path)
+    assert [event["state"] for event in events] == [
+        "reserved",
+        "settled",
+        "reserved",
+        "settled",
+    ]
+    assert events[0]["request_digest"] == REQUEST_DIGEST
+    assert events[2]["request_digest"] == request_digest(second_request)
+    assert [event["actual_units"] for event in events if "actual_units" in event] == [
+        270,
+        270,
+    ]
+
+    with pytest.raises(BoundedTransportError) as exc:
+        transport(REQUEST)
+    assert exc.value.code == "already_used"
+    assert len(inner.calls) == 2
+
+
+def test_multi_call_stage_checks_cumulative_reservation_before_dispatch(tmp_path):
+    record_path = tmp_path / "multi-ceiling.jsonl"
+    inner = _Inner()
+    transport = BoundedSingleUseTransport(
+        inner=inner,
+        run_record_path=record_path,
+        pinned_model=MODEL,
+        input_token_counter=lambda _canonical: 100,
+        max_output_tokens=100,
+        input_rate_units_per_token=3,
+        output_rate_units_per_token=7,
+        approved_ceiling_units=1200,
+        max_calls=2,
+    )
+    transport(REQUEST)
+    second_request = copy.deepcopy(REQUEST)
+    second_request["user"] = "second bounded request with evidence"
+    with pytest.raises(BoundedTransportError) as exc:
+        transport(second_request)
+    assert exc.value.code == "budget_insufficient"
+    assert len(inner.calls) == 1
+    assert [event["state"] for event in read_record_events(record_path)] == [
+        "reserved",
+        "settled",
+    ]

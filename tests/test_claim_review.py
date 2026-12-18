@@ -2010,7 +2010,15 @@ def test_attribution_required_point_fails_review_without_in_text_attribution():
         required_points=points,
     )
     assert rev_calls[0]["required_points"] == points
-    _assert_incomplete(result, "missing_attribution")
+    # Missing in-text attribution is a correction trigger, not an envelope
+    # failure: the review stays complete and marks the point omitted with the
+    # explicit attribution_missing marker.
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    (point_review,) = result["required_point_reviews"]
+    assert point_review["verdict"] == "omitted"
+    assert point_review.get("attribution_missing") is True
+    assert "missing attribution" in point_review["reason"]
 
 
 def test_attribution_required_point_passes_when_copy_attributes_the_claim():

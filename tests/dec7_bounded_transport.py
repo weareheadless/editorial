@@ -193,6 +193,7 @@ class BoundedSingleUseTransport:
         approved_ceiling_units: int,
         aggregate_budget: ReplayAggregateBudget | None = None,
         budget_stage: str | None = None,
+        max_calls: int = 1,
     ) -> None:
         if not callable(inner):
             raise BoundedTransportError(
@@ -258,6 +259,7 @@ class BoundedSingleUseTransport:
         self.approved_ceiling_units = _require_positive_int(
             "approved_ceiling_units", approved_ceiling_units
         )
+        self.max_calls = _require_positive_int("max_calls", max_calls)
         if aggregate_budget is not None and not isinstance(
             aggregate_budget, ReplayAggregateBudget
         ):
@@ -334,8 +336,10 @@ class BoundedSingleUseTransport:
         self.response: dict[str, Any] | None = None
         self.usage: dict[str, Any] | None = None
         self.actual_units: int | None = None
+        self.total_actual_units = 0
         self.last_request_digest = ""
         self._used = False
+        self._blocked = False
 
     @property
     def used(self) -> bool:
@@ -429,6 +433,9 @@ class BoundedSingleUseTransport:
     def _reserve(self, request: Mapping[str, Any]) -> None:
         event = dict(self._record_base(request))
         event["state"] = "reserved"
+        if self.call_count > 0:
+            self._append_record(event)
+            return
         line = json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n"
         try:
             fd = os.open(
@@ -551,7 +558,9 @@ class BoundedSingleUseTransport:
                 "actual_cost_exceeds_reservation",
                 "actual cost exceeds the conservative reservation",
             )
-        if actual_units > self.approved_ceiling_units:
+        if actual_units > self.approved_ceiling_units or (
+            self.total_actual_units + actual_units > self.approved_ceiling_units
+        ):
             raise BoundedTransportError(
                 "actual_cost_exceeds_ceiling",
                 "actual cost exceeds the approved ceiling",
@@ -560,57 +569,74 @@ class BoundedSingleUseTransport:
 
     # -- single dispatch --------------------------------------------------
     def __call__(self, request: dict[str, Any]) -> dict[str, Any]:
-        if self._used:
+        if self._blocked or self.call_count >= self.max_calls or (
+            self._used and self.call_count == 0
+        ):
             raise BoundedTransportError(
                 "already_used", "bounded transport has already been used"
             )
         self._used = True
         snapshot = copy.deepcopy(request)
-        self._validate_request(snapshot)
-        canonical = canonical_request(snapshot)
-        digest = "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        if self.approved_request_digest is not None:
-            if digest != self.approved_request_digest:
-                raise BoundedTransportError(
-                    "request_digest_mismatch",
-                    "exact request (system/user/payload/model) does not match "
-                    "the approved request digest",
+        try:
+            self._validate_request(snapshot)
+            canonical = canonical_request(snapshot)
+            digest = "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            if self.approved_request_digest is not None:
+                if digest != self.approved_request_digest:
+                    raise BoundedTransportError(
+                        "request_digest_mismatch",
+                        "exact request (system/user/payload/model) does not match "
+                        "the approved request digest",
+                    )
+                bound = self.request_input_token_upper_bound
+                assert bound is not None
+                if (
+                    self.reserved_units + self.total_actual_units
+                    > self.approved_ceiling_units
+                ):
+                    raise BoundedTransportError(
+                        "budget_insufficient",
+                        "conservative reservation exceeds the approved ceiling",
+                    )
+            else:
+                assert self.input_token_counter is not None
+                try:
+                    counted = self.input_token_counter(canonical)
+                except Exception as exc:  # noqa: BLE001 - trusted counter outage
+                    raise BoundedTransportError(
+                        "input_counter_failed",
+                        "trusted request input token counter failed",
+                    ) from exc
+                if type(counted) is not int or counted <= 0:
+                    raise BoundedTransportError(
+                        "input_counter_invalid",
+                        "trusted request input token counter must return a positive integer",
+                    )
+                bound = counted
+                self.request_input_token_upper_bound = bound
+                reserved = (
+                    bound * self.input_rate_units_per_token
+                    + self.max_output_tokens * self.output_rate_units_per_token
                 )
-            bound = self.request_input_token_upper_bound
-            assert bound is not None
-        else:
-            assert self.input_token_counter is not None
-            try:
-                counted = self.input_token_counter(canonical)
-            except Exception as exc:  # noqa: BLE001 - trusted counter outage
-                raise BoundedTransportError(
-                    "input_counter_failed",
-                    "trusted request input token counter failed",
-                ) from exc
-            if type(counted) is not int or counted <= 0:
-                raise BoundedTransportError(
-                    "input_counter_invalid",
-                    "trusted request input token counter must return a positive integer",
-                )
-            bound = counted
-            self.request_input_token_upper_bound = bound
-            reserved = (
-                bound * self.input_rate_units_per_token
-                + self.max_output_tokens * self.output_rate_units_per_token
-            )
-            if reserved > self.approved_ceiling_units:
-                raise BoundedTransportError(
-                    "budget_insufficient",
-                    "conservative reservation exceeds the approved ceiling",
-                )
-            self.reserved_units = reserved
-        self.request = snapshot
-        self.last_request_digest = digest
-        self._reserve(snapshot)
+                self.reserved_units = reserved
+                if (
+                    reserved + self.total_actual_units > self.approved_ceiling_units
+                ):
+                    raise BoundedTransportError(
+                        "budget_insufficient",
+                        "conservative reservation exceeds the approved ceiling",
+                    )
+            self.request = snapshot
+            self.last_request_digest = digest
+            self._reserve(snapshot)
+        except Exception:
+            self._blocked = True
+            raise
         self.call_count += 1
         try:
             raw_response = self.inner(copy.deepcopy(snapshot))
         except Exception as exc:  # noqa: BLE001 - charge status is ambiguous
+            self._blocked = True
             self._ambiguous("transport_error")
             raise BoundedTransportError(
                 "transport_error",
@@ -619,6 +645,7 @@ class BoundedSingleUseTransport:
         try:
             usage, actual_units = self._validate_response(raw_response)
         except BoundedTransportError as exc:
+            self._blocked = True
             recorded = hasattr(exc, "finish_reason")
             self._ambiguous(
                 exc.code,
@@ -642,10 +669,12 @@ class BoundedSingleUseTransport:
         try:
             self._append_record(event)
         except BoundedTransportError as exc:
+            self._blocked = True
             raise BoundedTransportError(
                 "ambiguous_charge",
                 "response received but settlement record could not be written",
             ) from exc
+        self.total_actual_units += actual_units
         self.response = copy.deepcopy(raw_response)
         self.usage = copy.deepcopy(usage)
         self.actual_units = actual_units
