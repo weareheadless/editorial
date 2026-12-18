@@ -285,3 +285,194 @@ def test_an_internal_passage_is_not_given_to_the_writer():
     )
     assert [source.id for source in sources] == ["src_1"]
     assert summary["internal_withheld"] == 1
+
+
+# -- one sourceId is one document identity; passages remain exact ------------
+
+
+@pytest.mark.parametrize(
+    ("field", "first", "second"),
+    [
+        ("url", "https://example.org/tulum", "https://example.org/other"),
+        ("contentHash", "sha256:" + "c" * 64, "sha256:" + "e" * 64),
+        ("runId", "run_costa_0001", "run_costa_0002"),
+        ("kind", "crawl", "research"),
+        ("title", "Tulum prices", "Tulum supply"),
+        ("fetchedAt", "2026-12-05T04:10:00Z", "2026-12-06T04:10:00Z"),
+    ],
+)
+def test_conflicting_identity_under_one_source_id_is_refused(field, first, second):
+    passages = [
+        _passage(passageId="p1", quote="First quote from the document.", **{field: first}),
+        _passage(passageId="p2", quote="Second quote from the document.", **{field: second}),
+    ]
+    with pytest.raises(EvidenceError) as caught:
+        sources_from_manifest(_manifest(passages=passages))
+    assert caught.value.code == "evidence_bad_response"
+    assert "src_1" not in caught.value.message
+    assert field in caught.value.message
+
+
+def test_legitimate_multiple_passages_preserve_ids_text_and_whitespace():
+    from editorial.models import compute_excerpt_digest
+
+    first = "  First quote with leading spaces.\nSecond sentence.  "
+    second = "First quote with leading spaces.\nSecond sentence."  # same words, different row
+    third = "Third quote with trailing spaces   "
+    passages = [
+        _passage(passageId=" p1 ", quote=first),
+        _passage(passageId="p2", quote=second),
+        _passage(passageId="p3 ", quote=third),
+    ]
+    sources, summary = sources_from_manifest(_manifest(passages=passages))
+
+    assert len(sources) == 1
+    source = sources[0]
+    assert source.passages == [first, second, third]
+    assert source.passage_ids == [" p1 ", "p2", "p3 "]
+    expected_text = "\n\n".join([first, second, third])
+    assert source.text == expected_text
+    assert source.excerpt_digest == compute_excerpt_digest(
+        source.passage_ids, source.passages, source.text
+    )
+    assert summary == {"passages": 3, "sources": 1, "internal_withheld": 0, "skipped_passages": 0}
+
+
+def test_conflicting_duplicate_passage_ids_are_refused():
+    passages = [
+        _passage(passageId="p1", quote="First quote."),
+        _passage(passageId="p1", quote="Conflicting second quote."),
+    ]
+    with pytest.raises(EvidenceError) as caught:
+        sources_from_manifest(_manifest(passages=passages))
+    assert caught.value.code == "evidence_bad_response"
+    assert "p1" not in caught.value.message
+
+
+def test_ambiguous_manifest_identity_fails_before_the_writer(settings, store, registry):
+    from editorial.models import PostState
+    from editorial.orchestrator import Orchestrator
+    from editorial.providers.writer import FakeWriter
+
+    from .conftest import make_brief, new_post
+
+    class PatchyProvider(EvidenceClient):
+        def __init__(self, document):
+            super().__init__(base_url="https://evidence.example.test", token="provider-token")
+            self.document = document
+
+        def read(self, *, tenant, manifest_hash):
+            return self.document
+
+    class CountingWriter(FakeWriter):
+        def __init__(self):
+            self.calls = 0
+
+        def write(self, **kwargs):
+            self.calls += 1
+            return super().write(**kwargs)
+
+    document = _manifest(
+        passages=[
+            _passage(passageId="p1", quote="First quote.", url="https://example.org/a"),
+            _passage(passageId="p2", quote="Second quote.", url="https://example.org/b"),
+        ]
+    )
+    writer = CountingWriter()
+    pipeline = Orchestrator(
+        store=store,
+        settings=settings,
+        writer=writer,
+        adapters=registry,
+        evidence=PatchyProvider(document),
+    )
+    brief = make_brief(
+        tenant=TENANT,
+        evidence={"manifest_hash": HASH, "min_sources": 1},
+        policy={"approval": "none", "publish": False, "min_words": 40, "fact_check_rounds": 0},
+    )
+    result = pipeline.run(new_post(store, brief).id)
+    assert result.state == PostState.FAILED
+    assert "evidence_bad_response" in result.error
+    assert writer.calls == 0
+    assert result.artifacts == {}
+    assert result.sources == []
+
+
+@pytest.mark.parametrize("field", ["passageId", "sourceId", "quote"])
+@pytest.mark.parametrize("bad", [["x"], {"x": 1}, True, 7, None])
+def test_manifest_passage_identity_fields_are_not_stringified(field, bad):
+    passage = _passage(passageId="p1", quote="A real quote from the document.")
+    passage[field] = bad
+    with pytest.raises(EvidenceError) as caught:
+        sources_from_manifest(_manifest(passages=[passage]))
+    assert caught.value.code == "evidence_bad_response"
+    assert field in caught.value.message
+    assert "A real quote" not in caught.value.message
+
+
+@pytest.mark.parametrize("bad_passage_id", ["", "   ", "\t\n", None, 3, ["p1"]])
+def test_manifest_public_passages_require_nonblank_typed_passage_ids(bad_passage_id):
+    passage = _passage(quote="A real quote from the document.")
+    if bad_passage_id is None:
+        passage.pop("passageId")
+    else:
+        passage["passageId"] = bad_passage_id
+    with pytest.raises(EvidenceError) as caught:
+        sources_from_manifest(_manifest(passages=[passage]))
+    assert caught.value.code == "evidence_bad_response"
+    assert "passageId" in caught.value.message
+    assert "A real quote" not in caught.value.message
+
+
+@pytest.mark.parametrize("bad_internal", [None, "false", "true", 1, 0, [], {}])
+def test_manifest_internal_use_only_must_be_boolean(bad_internal):
+    passage = _passage(passageId="p1", quote="Internal marker quote.")
+    if bad_internal is None:
+        passage.pop("internalUseOnly")
+    else:
+        passage["internalUseOnly"] = bad_internal
+    with pytest.raises(EvidenceError) as caught:
+        sources_from_manifest(_manifest(passages=[passage]))
+    assert caught.value.code == "evidence_bad_response"
+    assert "internalUseOnly" in caught.value.message
+    assert "Internal marker quote." not in caught.value.message
+
+
+def test_manifest_internal_data_and_ids_stay_out_of_errors():
+    secret_id = "secret_source_id_value"
+    passages = [
+        _passage(passageId="p1", sourceId=secret_id, quote="SECRET QUOTE ONE."),
+        _passage(
+            passageId="p2",
+            sourceId=secret_id,
+            quote="SECRET QUOTE TWO.",
+            contentHash="sha256:" + "9" * 64,
+        ),
+    ]
+    with pytest.raises(EvidenceError) as caught:
+        sources_from_manifest(_manifest(passages=passages))
+    assert caught.value.code == "evidence_bad_response"
+    assert secret_id not in caught.value.message
+    assert "SECRET QUOTE ONE." not in caught.value.message
+    assert "SECRET QUOTE TWO." not in caught.value.message
+    assert "p1" not in caught.value.message
+    assert "p2" not in caught.value.message
+
+
+def test_legacy_document_without_schema_version_keeps_missing_internal_flag_public():
+    legacy = _manifest(
+        schemaVersion="legacy/0",
+        passages=[
+            {
+                "passageId": "p1",
+                "sourceId": "src_1",
+                "quote": "Legacy passage text.",
+                "url": "https://example.org/tulum",
+            }
+        ],
+    )
+    sources, summary = sources_from_manifest(legacy)
+    assert [source.id for source in sources] == ["src_1"]
+    assert sources[0].passages == ["Legacy passage text."]
+    assert summary["internal_withheld"] == 0

@@ -277,15 +277,54 @@ def _error_detail(response: httpx.Response) -> str:
     return f"{code}: {message}".strip(": ")
 
 
+def _manifest_text(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _invalid_passage(field: str) -> EvidenceError:
+    # Never echo arbitrary ids, quotes or internal data back in the error.
+    return EvidenceError("evidence_bad_response", f"manifest passage has invalid {field}")
+
+
+# Document identity carried by a passage. Passages may share a sourceId only
+# when every one of these agrees; otherwise stamping the first row's metadata
+# on all of them would relabel another document's quotation.
+_PASSAGE_IDENTITY_FIELDS = (
+    "url",
+    "title",
+    "publisher",
+    "publishedAt",
+    "fetchedAt",
+    "contentHash",
+    "runId",
+    "kind",
+)
+
+
 def sources_from_manifest(document: dict[str, Any]) -> tuple[list[Source], dict[str, Any]]:
     """Turn a manifest's passages into the sources the writer and verifier use.
 
-    One source per ``sourceId``. The manifest quotes a passage per source, and
-    each passage was cut from that source by the provider, so the source's
-    ``text`` is exactly those quotations and nothing else: a claim is quotable
-    only where the manifest supplied words, which is the same floor the URL and
-    bundle paths already have (they store the page's text; this stores the
-    quoted part of it).
+    One source per ``sourceId``, and one document identity per source id. The
+    manifest quotes a passage per source, and each passage was cut from that
+    source by the provider, so the source's ``text`` is exactly those quotations
+    and nothing else: a claim is quotable only where the manifest supplied
+    words, which is the same floor the URL and bundle paths already have (they
+    store the page's text; this stores the quoted part of it).
+
+    Passages that share a ``sourceId`` must name the same document
+    (``url``/``contentHash``/``runId``/``kind`` and the rest of the document
+    metadata). A mixed identity is an ``evidence_bad_response``, not a first-row
+    guess. Passage ids are unique across the manifest; a repeat is refused.
+    Passage ids and quote text are kept exactly as supplied, including
+    whitespace, and distinct passage ids are never deduplicated by quote.
+
+    For an actual ``manifest/1`` document the typed contract is enforced here:
+    ``passageId``, ``sourceId`` and ``quote`` must be strings (a nonblank
+    passage id for every row; blank source id or quote still adds nothing) and
+    ``internalUseOnly`` must be a Boolean. Invalid types are never stringified,
+    and a missing or invalid internal flag never authorizes public use. The
+    legacy adapter path (documents without ``schemaVersion: manifest/1``) keeps
+    its historical coercion and missing-flag default.
 
     A passage with no source id or no quote adds nothing — never a placeholder.
     A passage marked ``internalUseOnly`` is not given to the writer: an internal
@@ -293,21 +332,83 @@ def sources_from_manifest(document: dict[str, Any]) -> tuple[list[Source], dict[
     it here would publish material the owner marked internal. The count travels
     with the rest of the provenance so the reduction is visible.
     """
+    strict_manifest = document.get("schemaVersion") == "manifest/1"
     by_source: dict[str, list[dict[str, Any]]] = {}
+    identity: dict[str, dict[str, str]] = {}
+    seen_passage_ids: set[str] = set()
     withheld = 0
     skipped = 0
     for passage in document.get("passages") or []:
         if not isinstance(passage, dict):
             skipped += 1
             continue
-        source_id = str(passage.get("sourceId") or "").strip()
-        text = str(passage.get("quote") or "").strip()
-        if not source_id or not text:
-            skipped += 1
-            continue
-        if passage.get("internalUseOnly"):
-            withheld += 1
-            continue
+        if strict_manifest:
+            internal = passage.get("internalUseOnly")
+            if not isinstance(internal, bool):
+                raise _invalid_passage("internalUseOnly")
+            for field in ("passageId", "sourceId", "quote"):
+                if not isinstance(passage.get(field), str):
+                    raise _invalid_passage(field)
+            passage_id = passage["passageId"]
+            source_id = passage["sourceId"]
+            quote = passage["quote"]
+            if not passage_id.strip():
+                raise _invalid_passage("passageId")
+            current: dict[str, str] = {}
+            for field in _PASSAGE_IDENTITY_FIELDS:
+                value = passage.get(field)
+                if value is None:
+                    current[field] = ""
+                elif isinstance(value, str):
+                    current[field] = value
+                else:
+                    raise _invalid_passage(field)
+            if passage_id in seen_passage_ids:
+                raise EvidenceError(
+                    "evidence_bad_response",
+                    "manifest repeats a passageId; a passage id must identify one quotation",
+                )
+            seen_passage_ids.add(passage_id)
+            if internal:
+                withheld += 1
+                continue
+            if not source_id.strip() or not quote.strip():
+                skipped += 1
+                continue
+        else:
+            passage_id = _manifest_text(passage.get("passageId"))
+            if passage_id:
+                if passage_id in seen_passage_ids:
+                    raise EvidenceError(
+                        "evidence_bad_response",
+                        "manifest repeats a passageId; a passage id must identify one quotation",
+                    )
+                seen_passage_ids.add(passage_id)
+            source_id = _manifest_text(passage.get("sourceId"))
+            quote = _manifest_text(passage.get("quote"))
+            if not source_id.strip() or not quote.strip():
+                skipped += 1
+                continue
+            if passage.get("internalUseOnly"):
+                withheld += 1
+                continue
+            current = {
+                field: _manifest_text(passage.get(field))
+                for field in _PASSAGE_IDENTITY_FIELDS
+            }
+        prior = identity.get(source_id)
+        if prior is None:
+            identity[source_id] = current
+        else:
+            conflicts = [
+                field for field in _PASSAGE_IDENTITY_FIELDS if prior[field] != current[field]
+            ]
+            if conflicts:
+                raise EvidenceError(
+                    "evidence_bad_response",
+                    "manifest passages sharing a sourceId disagree on document identity "
+                    f"({', '.join(conflicts)})",
+                )
         by_source.setdefault(source_id, []).append(passage)
 
     sources: list[Source] = []
@@ -316,29 +417,22 @@ def sources_from_manifest(document: dict[str, Any]) -> tuple[list[Source], dict[
         # One entry per passage, aligned with ``quotes``. The manifest's
         # ``passageId`` used to be dropped here, which left a guide unable to
         # name the passage its paragraph rests on — the source id cannot tell
-        # two passages of the same page apart. Duplicates are removed by quote in
-        # order, and each kept quote keeps the id of the passage it came from.
-        quotes: list[str] = []
-        passage_ids: list[str] = []
-        seen: set[str] = set()
-        for row in passages:
-            quote = str(row["quote"]).strip()
-            if quote in seen:
-                continue
-            seen.add(quote)
-            quotes.append(quote)
-            passage_ids.append(str(row.get("passageId") or "").strip())
+        # two passages of the same page apart. Keep every row and its exact
+        # quote/id, even when two ids carry the same text.
+        quotes = [_manifest_text(row.get("quote")) for row in passages]
+        passage_ids = [_manifest_text(row.get("passageId")) for row in passages]
         stored_text = "\n\n".join(quotes)
+        url = _manifest_text(first.get("url"))
         sources.append(
             Source(
                 id=source_id,
-                url=str(first.get("url") or ""),
-                final_url=str(first.get("url") or ""),
-                title=str(first.get("title") or ""),
-                publisher=str(first.get("publisher") or ""),
-                published_at=str(first.get("publishedAt") or ""),
-                fetched_at=str(first.get("fetchedAt") or ""),
-                sha256=str(first.get("contentHash") or ""),
+                url=url,
+                final_url=url,
+                title=_manifest_text(first.get("title")),
+                publisher=_manifest_text(first.get("publisher")),
+                published_at=_manifest_text(first.get("publishedAt")),
+                fetched_at=_manifest_text(first.get("fetchedAt")),
+                sha256=_manifest_text(first.get("contentHash")),
                 text=stored_text,
                 passages=quotes,
                 passage_ids=passage_ids,
