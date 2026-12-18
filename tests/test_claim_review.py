@@ -2048,6 +2048,64 @@ def test_attribution_required_point_passes_when_copy_attributes_the_claim():
     assert result["required_point_reviews"][0]["verdict"] == "present"
 
 
+def test_attribution_required_point_passes_when_same_paragraph_attributes_earlier():
+    sources = _council_sources()
+    points = [
+        {
+            "id": "caveat",
+            "description": "The pool may reopen in June.",
+            "attribution_required": True,
+            "attribution": "Council Gazette (citing the Parks Office)",
+        }
+    ]
+    artifact = _article(
+        body_markdown=(
+            "The Council Gazette, citing the Parks Office, reported this. "
+            "The fee is £12 per visit. The same report says the following. "
+            "The pool may reopen in June, pending inspection."
+        )
+    )
+    result, _ext_calls, _rev_calls = _run(
+        artifact,
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        required_points=points,
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    assert result["required_point_reviews"][0]["verdict"] == "present"
+
+
+def test_attribution_required_point_rejects_reference_in_another_paragraph():
+    sources = _council_sources()
+    points = [
+        {
+            "id": "caveat",
+            "description": "The pool may reopen in June.",
+            "attribution_required": True,
+            "attribution": "Council Gazette (citing the Parks Office)",
+        }
+    ]
+    artifact = _article(
+        body_markdown=(
+            "The Council Gazette, citing the Parks Office, reported this. "
+            "The fee is £12 per visit. The same report says the following.\n\n"
+            "The pool may reopen in June, pending inspection."
+        )
+    )
+    result, _ext_calls, _rev_calls = _run(
+        artifact,
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        required_points=points,
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    point_review = result["required_point_reviews"][0]
+    assert point_review["verdict"] == "omitted"
+    assert point_review.get("attribution_missing") is True
+
+
 @pytest.mark.parametrize(
     ("point", "code"),
     [

@@ -636,8 +636,10 @@ _CLAIM_REVIEW_SYSTEM_PROMPT = (
     "For a required point with attribution_required true, judge it present "
     "only when the finished copy states the claim with in-text attribution to "
     "the named publisher/origin and never as the writer's own assertion; "
-    "otherwise return omitted. Do not add approval, truth or publication "
-    "verdicts."
+    "otherwise return omitted. Attribution established earlier in the same "
+    "paragraph counts when the claim or passage explicitly refers back to it "
+    "(for example, \"the same report\"); attribution only in another paragraph "
+    "does not count. Do not add approval, truth or publication verdicts."
 )
 _REVIEW_REQUEST_KEYS = frozenset(
     {

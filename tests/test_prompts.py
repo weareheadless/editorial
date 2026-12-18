@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from editorial.api import create_app
 from editorial.config import Settings, Token
-from editorial.prompts import Prompts, version_of
+from editorial.prompts import Prompts, WRITER_GUIDANCE, version_of
 from editorial.providers.writer import OpenAIWriter, _write_prompt
 from editorial.store import Store
 
@@ -34,6 +34,7 @@ def test_the_default_block_is_the_text_that_shipped():
     assert "images: [{heading, query, alt}]" in text
     for required in ("copied verbatim", "at least 24 characters", "source's language"):
         assert required in text
+    assert WRITER_GUIDANCE in text
 
 
 def test_an_override_replaces_the_instruction_block_only(tmp_path: Path):

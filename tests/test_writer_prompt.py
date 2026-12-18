@@ -21,6 +21,7 @@ from editorial.models import (
     Coverage,
     Source,
 )
+from editorial.prompts import PARTS, WRITER_GUIDANCE, Prompts
 from editorial.providers.voice import BUILTIN
 from editorial.providers.writer import (
     WriterError,
@@ -108,6 +109,68 @@ def test_the_prompt_carries_no_rules_about_how_to_write():
         "return the sentence from a source that proves it",
     ):
         assert rubric not in prompt, rubric
+
+
+def test_shared_writer_guidance_is_generic_and_reaches_every_writer_mode():
+    guidance = WRITER_GUIDANCE.lower()
+    for principle in (
+        "most useful change for the reader's decision",
+        "what the evidence does not show",
+        "central practical conclusion early in one sentence",
+        "group attribution",
+        "the same report",
+        "attribution-required fact",
+        "date, scope or counting basis",
+        "cannot be compared",
+        "trend claim",
+        "disclosed conflict",
+        "who said what",
+        "compatible details",
+        "separate actions on different dates",
+        "change a decision or a check",
+        "compact reference",
+        "voice profile's perspective",
+        "first person",
+        "never state an inference as fact",
+    ):
+        assert principle in guidance, principle
+    # No industry, subject, audience or geography vocabulary: the same text
+    # must work for any business and voice profile.
+    for forbidden in (
+        "real estate",
+        "property",
+        "properties",
+        "buyer",
+        "buyers",
+        "seller",
+        "market",
+        "price",
+        "prices",
+        "rental",
+        "hotel",
+        "tourism",
+        "condo",
+        "apartment",
+        "land",
+        "title",
+        "deposit",
+        "permit",
+        "closure",
+        "developer",
+        "development",
+        "upholstery",
+        "restaurant",
+        "quintana",
+        "bacalar",
+        "playa del carmen",
+    ):
+        assert forbidden not in guidance, forbidden
+    for part in PARTS:
+        if not part.name.startswith("writer."):
+            continue
+        rendered = Prompts().render(part.name, locale="en")
+        assert WRITER_GUIDANCE in rendered, part.name
+        assert rendered.index(WRITER_GUIDANCE) > rendered.index("Return JSON:"), part.name
 
 
 def test_it_is_asked_only_to_attribute_each_fact():

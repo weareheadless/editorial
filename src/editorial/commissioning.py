@@ -254,7 +254,7 @@ def _attribution_context(
     statements = _required_fact_statements(provenance)
     lines = [
         "Attribution-required facts:",
-        "- State each fact below only with in-text attribution naming who reported it and whom they cited; never present it as your own assertion.",
+        "- State each fact below only with in-text attribution naming who reported it and whom they cited; never present it as your own assertion. Consecutive facts from the same source may share one attribution at the passage start when each later fact clearly refers back to it.",
     ]
     for fact in required:
         attribution = " ".join(str(getattr(fact, "attribution", "") or "").split())

@@ -41,6 +41,15 @@ class Part:
     variables: tuple[str, ...] = ("locale",)
 
 
+WRITER_GUIDANCE = """How to write it:
+- Open with the most useful change for the reader's decision, not with what the evidence does not show.
+- State the central practical conclusion early in one sentence, then organise the piece around it.
+- Group attribution: when consecutive facts come from the same source, attribute that passage once at its start and refer back to it later (for example, "the same report") instead of repeating the attribution each time; every attribution-required fact must still sit clearly inside an attributed passage.
+- When figures differ in date, scope or counting basis, state how they relate or that they cannot be compared; never make a trend claim ("more", "rising") without stating the basis.
+- For a disclosed conflict, state precisely who said what; do not treat compatible details as a contradiction, and keep separate actions on different dates separate.
+- Every section must change a decision or a check: tie context to a concrete check, or cut it; compress long lists of names into a compact reference that keeps what matters.
+- Frame recommendations from the voice profile's perspective (in the first person when the profile uses it), separate from reported facts; never state an inference as fact."""
+
 ARTICLE = """Write it in {locale}. The reporting is in another language, so write what \
 it establishes in your own {locale} — it is the reporting you are using, not the \
 language you are writing in.
@@ -53,7 +62,7 @@ the document that establishes it — that is how the facts are checked, and \
 a statement you cannot attribute is one you must not make. Every claim must \
 include quote: a passage copied verbatim from the cited source, at least 24 \
 characters, in the source's language. Do not put internal source ids in the \
-body; attribution belongs in claims, not in the prose.
+body; give in-text attribution in the prose where the source requires it.
 The metadata is what a reader sees in a search result before they decide to \
 click, so it is written, not truncated: meta_title is a short headline of \
 at most 60 characters, meta_description is one or two sentences of 120 to \
@@ -66,7 +75,7 @@ section. query is 2-4 concrete nouns for a photograph of this subject: \
 "upholstery workshop", not a sentence and not a brand. alt is the \
 sentence a screen reader says and a search engine reads, describing what \
 the photograph shows in the context of this piece — one plain sentence, \
-no "image of", no keyword stuffing."""
+no "image of", no keyword stuffing.""" + "\n\n" + WRITER_GUIDANCE
 
 GUIDE = """Write it in {locale}. This is the city guide page itself: at least four \
 sections, each with at least two paragraphs, and distinct headings.
@@ -82,7 +91,7 @@ statement you cannot attribute is one you must not make. Every claim must \
 include quote: a passage copied verbatim from the cited source, at least 24 \
 characters, in the source's language.
 excerpt is the standfirst a reader sees under the headline: one or two \
-sentences, at most 300 characters, ending on a full stop."""
+sentences, at most 300 characters, ending on a full stop.""" + "\n\n" + WRITER_GUIDANCE
 
 SOCIAL = """Write it in {locale}. This is one social post: the strings a channel \
 renders, not a paragraph of an article, and not a summary of one.
@@ -100,7 +109,7 @@ statement you cannot attribute is one you must not make. Every fact must include
 quote: a passage copied verbatim from the cited source, at least 24 characters, \
 in the source's language.
 In images, one entry: query is 2-4 concrete nouns for a photograph of this \
-subject, alt is the sentence a screen reader says describing what it shows."""
+subject, alt is the sentence a screen reader says describing what it shows.""" + "\n\n" + WRITER_GUIDANCE
 
 NEWSLETTER = """Write it in {locale}. This is one newsletter edition: an editor's \
 introduction and the items selected from the reporting, each with what it \
@@ -118,7 +127,7 @@ In claims, text is a factual statement the edition makes and source_id is the \
 document that establishes it. Every claim must include quote: a passage copied \
 verbatim from the cited source, at least 24 characters, in the source's language. \
 Every figure in the intro is a claim. Do not repeat the article's links in items: \
-the caller attaches them from the sources."""
+the caller attaches them from the sources.""" + "\n\n" + WRITER_GUIDANCE
 
 PAGE = """Write it in {locale}. This is copy for named fields of one website page, \
 not an article: the caller decides the layout and the slots, and inserts this \
@@ -134,7 +143,7 @@ a slot the reporting cannot fill rather than inventing a claim.
 In claims, text is a factual statement the copy makes and source_id is the \
 document that establishes it. Every claim must include quote: a passage copied \
 verbatim from the cited source, at least 24 characters, in the source's language. \
-A statement you cannot attribute is one you must not make."""
+A statement you cannot attribute is one you must not make.""" + "\n\n" + WRITER_GUIDANCE
 
 COLLECTION = """Write it in {locale}. This is one entry for a CMS collection, \
 not an article: the destination defines the collection's fields, and the caller \
@@ -149,7 +158,7 @@ inventing a claim.
 In claims, text is a factual statement the entry makes and source_id is the \
 document that establishes it. Every claim must include quote: a passage copied \
 verbatim from the cited source, at least 24 characters, in the source's language. \
-A statement you cannot attribute is one you must not make."""
+A statement you cannot attribute is one you must not make.""" + "\n\n" + WRITER_GUIDANCE
 
 TRANSLATOR_SYSTEM = """You translate a published piece into {locale}. You are not writing it: \
 keep every fact, figure, date, name, unit, caveat and attribution exactly as the \

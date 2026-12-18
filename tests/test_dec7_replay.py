@@ -3777,5 +3777,9 @@ def test_checker_prompts_state_exact_response_shapes_without_model_offsets():
         "Do not return start, end, offsets",
         "Omit calculation and its span fields unless you are checking explicit arithmetic",
         "attribution_required true",
+        "Attribution established earlier in the same paragraph counts",
+        "explicitly refers back to it",
+        'the same report',
+        "attribution only in another paragraph does not count",
     ):
         assert needle in review_prompt

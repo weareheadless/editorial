@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from editorial.models import PASSAGE_CHAR_LIMIT
+from editorial.prompts import WRITER_GUIDANCE
 from editorial.providers import research_commissioning as rc
 from editorial.providers.commission import (
     Authority,
@@ -931,6 +932,8 @@ def test_writer_prompt_and_review_inputs_carry_attribution_and_all_supported_fin
         in prompt_text
     )
     assert "never present it as your own assertion" in prompt_text
+    assert "Consecutive facts from the same source may share one attribution" in prompt_text
+    assert WRITER_GUIDANCE in prompt_text
     for fid in supported_ids:
         assert " ".join(pairs[fid]["statement"].split()) in points_text
     for fid, attribution in expected_attribution.items():
@@ -1413,6 +1416,8 @@ def test_run4c_packet_keeps_every_support_quote_whole_in_writer_and_reviewer_pas
     writer_prompt = writer._write_prompt(
         brief=brief, locale="en", sources=list(packet.sources)
     )
+    assert WRITER_GUIDANCE in writer_prompt
+    assert "the same report" in WRITER_GUIDANCE
     pinned = {
         "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
         "checker": {"model": "glm-5.3-flash", "family": "zhipu"},
