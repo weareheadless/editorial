@@ -172,7 +172,7 @@ def generation_envelope(post: Post) -> dict[str, Any]:
                 "document": artifact.document,
             }
         )
-    return {
+    envelope = {
         "schemaVersion": "generation/1",
         "requestId": post.id,
         "tenant": post.tenant,
@@ -186,6 +186,12 @@ def generation_envelope(post: Post) -> dict[str, Any]:
         "error": post.error,
         "nextActions": next_actions(post),
     }
+    if post.refusal:
+        # Additive on refused/held responses only; a normal generation envelope
+        # keeps its existing wire shape. The refusal carries the safe reason code
+        # (and retryable=false for retention failures) without source text.
+        envelope["refusal"] = dict(post.refusal)
+    return envelope
 
 
 def next_actions(post: Post) -> list[str]:
@@ -195,8 +201,12 @@ def next_actions(post: Post) -> list[str]:
     if post.state in {PostState.READY}:
         return (["publish"] if post.artifacts else []) + ["cancel"]
     if post.state in {PostState.HELD, PostState.FAILED}:
+        if (post.refusal or {}).get("retryable") is False:
+            return ["read_artifact"]
         return ["retry", "read_artifact"]
     if post.state == PostState.PUBLISHED:
+        if (post.refusal or {}).get("reason") == "evidence_unavailable":
+            return ["read_artifact"]
         return ["read_artifact", "deliver"]
     if post.state == PostState.CANCELLED:
         return []
@@ -460,7 +470,14 @@ class EditorialService:
 
     # -- envelope --------------------------------------------------------
     def envelope(self, post_id: str, caller: Caller) -> dict[str, Any]:
-        return generation_envelope(self.get_post(post_id, caller))
+        post = self.get_post(post_id, caller)
+        # HTTP generation observation must not newly present stale ready/verified
+        # work as verified clearance to Jobs, and observation is read-only: it
+        # returns a detached non-clearance projection without writing state,
+        # artifacts, events or leases. Historical post/artifact reads remain
+        # available and unchanged.
+        post = self.orchestrator.enforce_observed_retention(post)
+        return generation_envelope(post)
 
     def overview(self, caller: Caller) -> dict[str, Any]:
         """What this service can do for this caller, from its own configuration."""

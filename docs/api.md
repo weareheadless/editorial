@@ -100,7 +100,69 @@ provider said that week".
 can exist, have been delivered, and still carry an assertion the checks could
 not assess. `completed_with_gaps` is the honest outcome for that, and it is not
 `completed`. Replaying the same request returns the stored envelope, byte for
-byte.
+byte, unless observing it finds the retained evidence for its sources missing
+or corrupt (see "Retention integrity" below); in that case the replay returns a
+detached non-clearance projection (a held/refused envelope) while the stored
+post itself is untouched.
+
+### Retention integrity
+
+Every source whose retained text backs a post or its artifacts must still be
+proved by the Store itself (`source_excerpts` by versioned digest and its own
+stored passage metadata, or `source_texts` by upstream hash for direct/legacy
+sources). Cached `Source.text` / `Source.passages` are never accepted as that
+proof. On resume, canonical retained text, passage ids and passages are restored
+from the verified Store row before they reach the writer or verification, so a
+corrupt cached copy cannot become evidence. A genuinely sourceless artifact (no
+sources, or caller-supplied social copy) has no retained-text expectation and is
+unaffected.
+
+`GET /v1/generations/{id}` and an idempotent replay of `POST /v1/generations`
+are read-only observations of generation state. They apply the same check but
+never mutate the stored post, artifacts, events, receipts or job lease, and
+never overwrite an active worker. If a non-terminal result (`ready`,
+`awaiting_approval`, or an artifact still marked `verified`/`incomplete`) would
+otherwise convey new readiness or verified clearance and its retained evidence
+is missing or corrupt, the response is a detached non-clearance projection: it
+is `held` with the refusal attached and verified/incomplete artifacts projected
+to `held`, while any receipt-backed delivery state is preserved. Repeated reads
+return the same projection and write nothing. Terminal or historical results
+keep their truthful stored state: `published` stays `published` with its
+delivery and receipts intact (the refusal is noted and `deliver` is omitted from
+`nextActions`), and `GET /v1/posts/{id}` plus
+`GET /v1/posts/{id}/artifact/{locale}` continue to serve the stored document
+and receipts for audit. No writer, repair, research or destination call is made
+by observation.
+
+Approval, resume and publish are the mutation paths and persist refusal there.
+`POST /v1/posts/{id}/approve` checks retained evidence before recording
+approval; on failure it persists the post in `held` with no approval recorded
+and no publish attempt.
+`POST /v1/posts/{id}/publish` checks before any new adapter write. Locales
+that already have a receipt for their exact content hash are never handed to
+the destination again and their prior receipts are kept; if another locale or
+first effect is still pending, missing/corrupt evidence holds the post with no
+new adapter call.
+
+A held/refused generation envelope adds a `refusal` object on top of the
+existing `generation/1` fields (normal envelopes keep their exact shape). A
+retention failure reports:
+
+```json
+"refusal": {
+  "decision": "refuse",
+  "reason": "evidence_unavailable",
+  "retryable": false,
+  "stage": "approval",
+  "rationale": "retained source evidence is missing or corrupt for 1 source(s) …"
+}
+```
+
+`retryable` is `false`, the rationale and `error` name only the count and
+source ids (never retained text), and `nextActions` omits `retry`. Retrying
+unchanged cannot restore text that is no longer in the Store, and `held`
+posts are not retried automatically. Existing receipts are preserved even when
+a partially delivered post is held.
 
 ## Read
 

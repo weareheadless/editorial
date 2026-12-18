@@ -359,6 +359,9 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
         if created.replay:
+            # A replay is also a generation observation: stale ready/verified
+            # work must not be replayed as fresh verified clearance.
+            envelope = request.app.state.service.envelope(created.post.id, caller)
             return JSONResponse(envelope, status_code=200)
         return JSONResponse(envelope, status_code=202)
 
