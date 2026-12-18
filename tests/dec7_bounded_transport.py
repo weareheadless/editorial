@@ -33,6 +33,7 @@ from typing import Any, Callable, Mapping
 
 RECORD_SCHEMA = "dec7-bounded-transport-record/1"
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_ROUTE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _REQUEST_KEYS = frozenset({"system", "user", "payload", "model"})
 _PAYLOAD_KEYS = frozenset({"temperature", "max_tokens", "response_format"})
@@ -109,6 +110,7 @@ class BoundedSingleUseTransport:
         inner: Callable[[dict[str, Any]], dict[str, Any]],
         run_record_path: str | Path,
         pinned_model: str,
+        pinned_route: str | None = None,
         request_input_token_upper_bound: int | None = None,
         approved_request_digest: str | None = None,
         input_token_counter: Callable[[str], int] | None = None,
@@ -125,6 +127,14 @@ class BoundedSingleUseTransport:
             raise BoundedTransportError(
                 "invalid_budget_config", "pinned_model must be an explicit model id"
             )
+        if pinned_route is not None and (
+            not isinstance(pinned_route, str)
+            or _ROUTE_RE.fullmatch(pinned_route) is None
+        ):
+            raise BoundedTransportError(
+                "invalid_budget_config",
+                "pinned_route must be a lowercase route id when supplied",
+            )
         if not isinstance(run_record_path, (str, os.PathLike)) or not str(
             run_record_path
         ).strip():
@@ -140,6 +150,7 @@ class BoundedSingleUseTransport:
                 "must not be a directory",
             )
         self.pinned_model = pinned_model
+        self.pinned_route = pinned_route
         self.max_output_tokens = _require_positive_int(
             "max_output_tokens", max_output_tokens
         )
@@ -266,7 +277,7 @@ class BoundedSingleUseTransport:
 
     # -- exclusive append-only run record --------------------------------
     def _record_base(self, request: Mapping[str, Any]) -> dict[str, Any]:
-        return {
+        base = {
             "schema": RECORD_SCHEMA,
             "pinned_model": self.pinned_model,
             "request_digest": request_digest(request),
@@ -279,6 +290,9 @@ class BoundedSingleUseTransport:
             "approved_ceiling_units": self.approved_ceiling_units,
             "reserved_units": self.reserved_units,
         }
+        if self.pinned_route is not None:
+            base["pinned_route"] = self.pinned_route
+        return base
 
     def _append_record(self, event: Mapping[str, Any]) -> None:
         line = json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n"

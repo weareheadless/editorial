@@ -20,9 +20,11 @@ default is `opencode,commandcode,openrouter`, the order the platform's own
 
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -30,7 +32,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Mapping
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -127,23 +130,33 @@ class _MidStreamError(Exception):
     """The stream failed after a 200: retried like a 5xx, not treated as a reply."""
 
 
-def _assemble_sse(chunks: Iterable[bytes | str], deadline: float) -> dict[str, Any]:
+def _assemble_sse(
+    chunks: Iterable[bytes | str],
+    deadline: float,
+    *,
+    require_single_choice: bool = False,
+) -> dict[str, Any]:
     """Collect an OpenAI-style SSE stream into one completion body.
 
-    Chunks may split lines or events anywhere; the buffer is incrementally cut at
-    blank-line event boundaries. An error event, malformed event, or a stream
-    that closes without a finish_reason/[DONE] raises _MidStreamError so the
-    caller's retry path treats it exactly like a transient 5xx.
+    Chunks may split lines, events or UTF-8 code points anywhere; bytes are
+    decoded incrementally and the buffer is cut at blank-line event boundaries.
+    An error event, malformed event, or a stream that closes without a
+    finish_reason/[DONE] raises _MidStreamError so the caller's retry path treats
+    it exactly like a transient 5xx. ``require_single_choice`` is opt-in replay
+    validation: every streamed choice event must carry exactly one choice with
+    integer index 0.
     """
     content: list[str] = []
     finish_reason: str | None = None
+    response_model: str | None = None
     usage: dict[str, Any] | None = None
     extra: dict[str, list[Any]] = {}
     done = False
     buffer = ""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
     def consume_event(event: str):
-        nonlocal finish_reason, usage, done
+        nonlocal finish_reason, response_model, usage, done
         data_lines = []
         for line in event.split("\n"):
             if line.startswith("data:"):
@@ -162,14 +175,33 @@ def _assemble_sse(chunks: Iterable[bytes | str], deadline: float) -> dict[str, A
             return
         if obj.get("error"):
             raise _MidStreamError(str(obj.get("error")))
+        stream_model = obj.get("model")
+        if isinstance(stream_model, str) and stream_model.strip():
+            if response_model is not None and response_model != stream_model:
+                raise _MidStreamError("stream model changed mid-response")
+            response_model = stream_model
         if isinstance(obj.get("usage"), dict):
             usage = obj["usage"]
         choices = obj.get("choices")
-        if not isinstance(choices, list) or not choices:
+        if not isinstance(choices, list):
+            if require_single_choice and choices is not None:
+                raise _MidStreamError("replay requires a valid choices list")
             return
-        first = choices[0]
-        if not isinstance(first, dict):
+        if not choices:
             return
+        if require_single_choice:
+            if len(choices) != 1:
+                raise _MidStreamError("replay requires a single completion choice")
+            first = choices[0]
+            if not isinstance(first, dict):
+                raise _MidStreamError("replay requires a valid completion choice")
+            index = first.get("index")
+            if type(index) is not int or index != 0:
+                raise _MidStreamError("replay requires completion choice index 0")
+        else:
+            first = choices[0]
+            if not isinstance(first, dict):
+                return
         if first.get("finish_reason") is not None:
             finish_reason = first["finish_reason"]
         delta = first.get("delta")
@@ -192,7 +224,8 @@ def _assemble_sse(chunks: Iterable[bytes | str], deadline: float) -> dict[str, A
     for raw in chunks:
         if time.monotonic() > deadline:
             raise httpx.ReadTimeout("gateway stream exceeded the read deadline")
-        piece = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+        data = raw if isinstance(raw, bytes) else raw.encode("utf-8")
+        piece = decoder.decode(data)
         buffer += piece.replace("\r\n", "\n").replace("\r", "\n")
         while "\n\n" in buffer:
             event, buffer = buffer.split("\n\n", 1)
@@ -201,6 +234,13 @@ def _assemble_sse(chunks: Iterable[bytes | str], deadline: float) -> dict[str, A
                 break
         if done:
             break
+    if not done:
+        buffer += decoder.decode(b"", final=True).replace("\r\n", "\n").replace("\r", "\n")
+        while "\n\n" in buffer:
+            event, buffer = buffer.split("\n\n", 1)
+            consume_event(event)
+            if done:
+                break
     if not done and buffer.strip():
         consume_event(buffer)
     if not done and finish_reason is None:
@@ -211,6 +251,8 @@ def _assemble_sse(chunks: Iterable[bytes | str], deadline: float) -> dict[str, A
     data: dict[str, Any] = {
         "choices": [{"message": message, "finish_reason": finish_reason}],
     }
+    if response_model is not None:
+        data["model"] = response_model
     if usage is not None:
         data["usage"] = usage
     return data
@@ -224,21 +266,43 @@ def gateway_chat_completion(
     body: dict[str, Any],
     timeout: float,
     session: bool = False,
+    stream: Callable[..., Any] | None = None,
+    require_single_choice: bool = False,
+    include_usage: bool = False,
 ) -> _GatewayResult:
-    """One streaming chat call through the AI Gateway, assembled to one body."""
+    """One streaming chat call through the AI Gateway, assembled to one body.
+
+    ``stream`` is an explicit dependency (default ``httpx.stream``) so a host
+    or isolated replay can inject its transport without ambient HTTP settings.
+    ``require_single_choice`` opts into replay's strict choice/index stream
+    validation; the default keeps normal service compatibility.
+    ``include_usage`` opts into the replay-only ``stream_options.include_usage``
+    wire field; normal callers keep their existing request body unchanged.
+    """
+    if stream is not None and not callable(stream):
+        raise TypeError("gateway stream dependency must be callable")
+    stream_fn = stream if stream is not None else httpx.stream
     deadline = time.monotonic() + timeout
     payload = dict(body)
     payload["model"] = model
     payload["stream"] = True
+    if include_usage:
+        payload["stream_options"] = {"include_usage": True}
     headers = gateway_headers(token, session=session)
     url = f"{base_url.rstrip('/')}/compat/chat/completions"
     try:
-        with httpx.stream("POST", url, json=payload, timeout=timeout, headers=headers) as response:
+        with stream_fn(
+            "POST", url, json=payload, timeout=timeout, headers=headers
+        ) as response:
             if response.status_code != 200:
                 raw = response.read()
                 text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
                 return _GatewayResult(response.status_code, text[:4000])
-            data = _assemble_sse(response.iter_bytes(), deadline)
+            data = _assemble_sse(
+                response.iter_bytes(),
+                deadline,
+                require_single_choice=require_single_choice,
+            )
             return _GatewayResult(200, "", data)
     except _MidStreamError as exc:
         return _GatewayResult(502, f"stream error: {exc}")
@@ -389,6 +453,88 @@ class LLMUnavailable(RuntimeError):
         # chain or a 400 is final.
         self.retryable = retryable
         self.skipped = list(skipped or [])
+
+
+def select_gateway_provider(
+    *,
+    available: Callable[[str], bool] | Iterable[str] | Mapping[str, bool],
+    gateway_url: str,
+    gateway_token: str,
+) -> Provider:
+    """First explicitly available route in the fixed gateway chain.
+
+    The route order is always OpenCode -> CommandCode -> OpenRouter and model
+    names come from the static provider table. This reads no ambient gateway,
+    chain, key-file or model-override environment, so a replay host supplies
+    every credential and availability decision explicitly.
+    """
+    if not isinstance(gateway_url, str) or not isinstance(gateway_token, str):
+        raise ValueError("gateway_url_invalid")
+    token = gateway_token.strip()
+    if not token:
+        raise ValueError("gateway_credentials_invalid")
+    try:
+        parts = urlsplit(gateway_url)
+    except ValueError:
+        raise ValueError("gateway_url_invalid") from None
+    match = re.fullmatch(
+        r"/v1/([A-Za-z0-9][A-Za-z0-9_-]{0,63})/weareheadless", parts.path
+    )
+    canonical = (
+        f"https://gateway.ai.cloudflare.com/v1/{match.group(1)}/weareheadless"
+        if match is not None
+        else ""
+    )
+    if (
+        parts.scheme != "https"
+        or parts.netloc != "gateway.ai.cloudflare.com"
+        or parts.query
+        or parts.fragment
+        or parts.username is not None
+        or parts.password is not None
+        or not canonical
+        or gateway_url != canonical
+    ):
+        raise ValueError("gateway_url_invalid")
+    base = canonical
+    if callable(available):
+
+        def is_available(name: str) -> bool:
+            return bool(available(name))
+
+    elif isinstance(available, Mapping):
+
+        def is_available(name: str) -> bool:
+            return available.get(name) is True
+
+    elif isinstance(available, str):
+        route = available.strip()
+
+        def is_available(name: str) -> bool:
+            return name == route
+
+    else:
+        try:
+            names = set(available)
+        except TypeError as exc:
+            raise ValueError(
+                "available must be route names, a mapping of booleans or a predicate"
+            ) from exc
+
+        def is_available(name: str) -> bool:
+            return name in names
+    for name in DEFAULT_ORDER:
+        if not is_available(name):
+            continue
+        _, model = PROVIDERS[name]
+        return Provider(
+            name=name,
+            base_url=base,
+            api_key=token,
+            model=model,
+            gateway=True,
+        )
+    raise LLMUnavailable("gateway_route_unavailable")
 
 
 @dataclass(frozen=True)

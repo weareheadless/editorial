@@ -88,6 +88,134 @@ def _bounded_transport(tmp_path, inner, *, name="run-record.jsonl", counter=None
     return BoundedSingleUseTransport(**kwargs)
 
 
+def _gateway_rate_card(route: str, wire_model: str, *, input_rate: int = 2, output_rate: int = 10):
+    return {
+        route: {
+            wire_model: {
+                "input_rate_units_per_token": input_rate,
+                "output_rate_units_per_token": output_rate,
+            }
+        }
+    }
+
+
+def _sse_bytes(events: list[dict]) -> bytes:
+    raw = "".join(
+        f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events
+    )
+    return (raw + "data: [DONE]\n\n").encode("utf-8")
+
+
+class _GatewayStreamResponse:
+    def __init__(self, *, status=200, chunks=(), body=b""):
+        self.status_code = status
+        self._chunks = list(chunks)
+        self._body = body
+
+    def iter_bytes(self):
+        for chunk in self._chunks:
+            yield chunk
+
+    def read(self):
+        return self._body if self._body else b"".join(self._chunks)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class _GatewayHTTPStream:
+    """Explicit injected gateway stream dependency; no ambient HTTP is used."""
+
+    def __init__(self, responses=()):
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+
+    def __call__(self, method, url, **kwargs):
+        self.calls.append({"method": method, "url": url, **kwargs})
+        if not self.responses:
+            raise AssertionError("unexpected extra gateway HTTP call")
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _gateway_sse(payload: dict, *, model: str) -> bytes:
+    content = json.dumps(payload, ensure_ascii=False)
+    events = [
+        {
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": content[:23]},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": content[23:]},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "model": model,
+            "choices": [
+                {"index": 0, "delta": {}, "finish_reason": "stop"}
+            ],
+        },
+        {
+            "model": model,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 900,
+                "completion_tokens": 700,
+                "total_tokens": 1600,
+            },
+        },
+    ]
+    return _sse_bytes(events)
+
+
+def _gateway_sse_chunks(raw: bytes) -> list[bytes]:
+    return [raw[index : index + 11] for index in range(0, len(raw), 11)]
+
+
+def _held_draft_payload(quote: str, source_id: str, *, suffix: str) -> dict:
+    return {
+        "title": f"Cinderport berthing notice {suffix}",
+        "dek": "Recorded transport response; held pending review.",
+        "slug": f"cinderport-berthing-notice-{suffix}",
+        "excerpt": "Recorded transport response; held pending review.",
+        "body_markdown": (
+            "## What the notice states\n\n"
+            + quote
+            + "\n\n## Replay status\n\n"
+            + "This synthetic recording exercises the commissioned gateway "
+            "writer and parser only. La señal de España: café y revisión. "
+            "The draft is held pending independent review and is not verified "
+            "or publishable."
+        ),
+        "meta_title": f"Cinderport berthing notice {suffix}",
+        "meta_description": "Synthetic recording for the replay path.",
+        "claims": [
+            {
+                "text": "The notice states the inner-harbour berthing fee.",
+                "quote": quote,
+                "source_id": source_id,
+            }
+        ],
+    }
+
+
 @pytest.fixture(autouse=True)
 def _deny_network(monkeypatch):
     def deny(*_args, **_kwargs):
@@ -1188,6 +1316,642 @@ def test_commissioned_orchestrator_with_offline_recording_transport_only(
     assert model_call["model"] == PINNED_MODEL
     assert transport.used is True
     assert transport.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("available_routes", "expected_route", "expected_model", "expect_session"),
+    [
+        (
+            ["openrouter", "commandcode", "opencode"],
+            "opencode",
+            "custom-opencode-go/deepseek-v4.1-flash",
+            True,
+        ),
+        (
+            {"commandcode", "openrouter"},
+            "commandcode",
+            "custom-commandcode/deepseek/deepseek-v4.1-flash",
+            False,
+        ),
+    ],
+)
+def test_commissioned_replay_uses_mocked_gateway_http_stream(
+    tmp_path,
+    monkeypatch,
+    available_routes,
+    expected_route,
+    expected_model,
+    expect_session,
+):
+    """Real commissioned prompt reaches the existing gateway streaming path.
+
+    Route availability, gateway URL/token and stream dependency are injected;
+    ambient env/provider chain/direct keys and the global httpx stream are
+    denied. The gateway response is a mocked SSE stream; no network is used.
+    """
+    from editorial.providers import llm
+
+    def deny_ambient(*_args, **_kwargs):
+        raise AssertionError(
+            "ambient gateway/key/provider config or global HTTP must not be read"
+        )
+
+    monkeypatch.setenv("AI_GATEWAY_URL", "https://ambient.invalid")
+    monkeypatch.setenv("AI_GATEWAY_TOKEN", "ambient-token-must-not-win")
+    monkeypatch.setenv("LLM_CHAIN", "openrouter")
+    monkeypatch.setenv("LLM_OPENCODE_MODEL", "ambient-model")
+    monkeypatch.setenv("LLM_OPENCODE_BASE_URL", "https://ambient.invalid")
+    for name in (
+        "chat",
+        "chain",
+        "resolve_providers",
+        "gateway_config",
+        "_model_override",
+        "_read_env",
+    ):
+        monkeypatch.setattr(llm, name, deny_ambient)
+    monkeypatch.setattr(llm.httpx, "stream", deny_ambient)
+
+    original_body_marker = (
+        "ORIGINAL PUBLISHED ARTICLE BODY SENTINEL 7c2a - never in the prompt"
+    )
+    probe, _, _, _ = _synthetic_probe(original_body_marker)
+    passage = probe["inputs"].manifest["passages"][0]
+    quote = passage["quote"]
+    payload = _held_draft_payload(quote, passage["sourceId"], suffix="gateway")
+    stream = _GatewayHTTPStream(
+        [
+            _GatewayStreamResponse(
+                chunks=_gateway_sse_chunks(_gateway_sse(payload, model=expected_model))
+            )
+        ]
+    )
+    counter = _TrustedCounter()
+    gateway_url = "https://gateway.ai.cloudflare.com/v1/account123/weareheadless"
+    gateway_token = "injected-gateway-token"
+    record_path = tmp_path / f"gateway-{expected_route}.jsonl"
+    transport = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=record_path,
+        available_routes=available_routes,
+        gateway_url=gateway_url,
+        gateway_token=gateway_token,
+        gateway_stream=stream,
+        approved_rate_card=_gateway_rate_card(expected_route, expected_model),
+        input_token_counter=counter,
+        max_output_tokens=24000,
+        input_rate_units_per_token=2,
+        output_rate_units_per_token=10,
+        approved_ceiling_units=5_000_000,
+    )
+    assert transport.pinned_route == expected_route
+    assert transport.pinned_model == expected_model
+    assert not record_path.exists()
+
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / f"work-{expected_route}",
+        model_transport=transport,
+    )
+    assert len(stream.calls) == 1
+    call = stream.calls[0]
+    assert call["method"] == "POST"
+    assert call["url"] == f"{gateway_url}/compat/chat/completions"
+    assert call["timeout"] == 1800.0
+    headers = call["headers"]
+    assert headers["cf-aig-authorization"] == f"Bearer {gateway_token}"
+    assert "Authorization" not in headers
+    assert headers["cf-aig-collect-log"] == "false"
+    assert ("x-opencode-session" in headers) is expect_session
+    body = call["json"]
+    assert body["model"] == expected_model
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+    assert body["temperature"] == 0.4
+    assert body["max_tokens"] == 24000
+    assert body["response_format"] == {"type": "json_object"}
+    messages = body["messages"]
+    assert [row["role"] for row in messages] == ["system", "user"]
+    assert "Susi MacDonald" in messages[0]["content"]
+    assert "Trusted assignment context:" in messages[1]["content"]
+    assert quote[:80] in messages[1]["content"]
+    assert "Your previous draft" not in messages[1]["content"]
+    prompt_text = messages[0]["content"] + "\n" + messages[1]["content"]
+    reference = dec7_replay.load_descriptor()["reference_article"]
+    for reference_value in (
+        reference["url"],
+        reference["domain"],
+        reference["slug"],
+        reference["path"],
+    ):
+        assert reference_value not in prompt_text
+    assert original_body_marker not in prompt_text
+
+    assert result["state"] == "held"
+    assert result["outcome"] == "held"
+    assert result["refusal_reason"] == "commission_review_required"
+    assert result["artifact_status"] == "held"
+    assert result["published"] is False
+    assert result["receipts"] == 0
+    assert result["model_calls"] == 1
+    model_call = result["model_call"]
+    assert model_call["calls"] == 1
+    assert model_call["pinned_route"] == expected_route
+    assert model_call["pinned_model"] == expected_model
+    assert model_call["model"] == expected_model
+    assert model_call["request"]["model"] == expected_model
+    assert model_call["response"]["model"] == expected_model
+    response_content = model_call["response"]["choices"][0]["message"]["content"]
+    assert "La señal de España: café y revisión." in response_content
+    assert json.loads(counter.canonical_requests[0]) == model_call["request"]
+    assert model_call["input_bound_source"] == "trusted_request_input_counter"
+    assert model_call["request_input_token_upper_bound"] == counter.bounds[0]
+    assert model_call["reserved_units"] == counter.bounds[0] * 2 + 24000 * 10
+    assert model_call["usage"] == {
+        "prompt_tokens": 900,
+        "completion_tokens": 700,
+        "total_tokens": 1600,
+    }
+    assert model_call["actual_units"] == 900 * 2 + 700 * 10
+    assert model_call["input_rate_units_per_token"] == 2
+    assert model_call["output_rate_units_per_token"] == 10
+    assert model_call["approved_ceiling_units"] == 5_000_000
+    events = model_call["record_events"]
+    assert [event["state"] for event in events] == ["reserved", "settled"]
+    assert events[0]["pinned_route"] == expected_route
+    assert events[0]["pinned_model"] == expected_model
+    assert events[0]["request_digest"] == model_call["request_digest"]
+    assert events[0]["input_rate_units_per_token"] == 2
+    assert events[0]["output_rate_units_per_token"] == 10
+    assert events[0]["approved_ceiling_units"] == 5_000_000
+    assert events[0]["reserved_units"] == counter.bounds[0] * 2 + 24000 * 10
+    assert events[1]["pinned_route"] == expected_route
+    assert events[1]["pinned_model"] == expected_model
+    assert events[1]["actual_units"] == 900 * 2 + 700 * 10
+
+
+@pytest.mark.parametrize(
+    ("available_routes", "expected_route", "expected_model"),
+    [
+        (
+            ("openrouter", "opencode", "commandcode"),
+            "opencode",
+            "custom-opencode-go/deepseek-v4.1-flash",
+        ),
+        (
+            {"openrouter"},
+            "openrouter",
+            "openrouter/deepseek/deepseek-v4.1-flash",
+        ),
+    ],
+)
+def test_gateway_route_selection_is_first_available_before_reservation(
+    tmp_path, monkeypatch, available_routes, expected_route, expected_model
+):
+    monkeypatch.setenv("AI_GATEWAY_URL", "https://ambient.invalid")
+    monkeypatch.setenv("AI_GATEWAY_TOKEN", "ambient-token")
+    monkeypatch.setenv("LLM_CHAIN", "openrouter,commandcode,opencode")
+    monkeypatch.setenv("LLM_OPENCODE_MODEL", "ambient-model")
+    record_path = tmp_path / f"select-{expected_route}.jsonl"
+    transport = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=record_path,
+        available_routes=available_routes,
+        gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        gateway_token="injected-token",
+        gateway_stream=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("no HTTP is expected during route selection")
+        ),
+        approved_rate_card=_gateway_rate_card(expected_route, expected_model),
+        approved_request_digest="sha256:" + "0" * 64,
+        request_input_token_upper_bound=100,
+        max_output_tokens=24000,
+        input_rate_units_per_token=2,
+        output_rate_units_per_token=10,
+        approved_ceiling_units=5_000_000,
+    )
+    assert transport.pinned_route == expected_route
+    assert transport.pinned_model == expected_model
+    assert transport.reserved_units == 100 * 2 + 24000 * 10
+    assert not record_path.exists()
+
+
+def test_gateway_route_selection_refuses_unknown_chain_before_record(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("LLM_CHAIN", "deepseek")
+    checked: list[str] = []
+
+    def available(name: str) -> bool:
+        checked.append(name)
+        return name == "deepseek"
+
+    record_path = tmp_path / "no-route.jsonl"
+    with pytest.raises(dec7_replay.ReplayBlocked, match="gateway route unavailable"):
+        dec7_replay.build_bounded_gateway_transport(
+            run_record_path=record_path,
+            available_routes=available,
+            gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+            gateway_token="injected-token",
+            gateway_stream=lambda *_args, **_kwargs: None,
+            approved_rate_card={},
+            approved_request_digest="sha256:" + "0" * 64,
+            request_input_token_upper_bound=100,
+            max_output_tokens=24000,
+            input_rate_units_per_token=2,
+            output_rate_units_per_token=10,
+            approved_ceiling_units=5_000_000,
+        )
+    assert checked == ["opencode", "commandcode", "openrouter"]
+    assert not record_path.exists()
+
+
+def test_gateway_replay_does_not_fallback_on_ambiguous_charge(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    expected_model = "custom-opencode-go/deepseek-v4.1-flash"
+    partial = (
+        "data: "
+        + json.dumps(
+            {
+                "model": expected_model,
+                "choices": [{"delta": {"content": "partial draft"}}],
+            }
+        )
+        + "\n\n"
+    ).encode("utf-8")
+    stream = _GatewayHTTPStream([_GatewayStreamResponse(chunks=[partial])])
+    record_path = tmp_path / "ambiguous-gateway.jsonl"
+    transport = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=record_path,
+        available_routes=["opencode", "commandcode", "openrouter"],
+        gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        gateway_token="injected-token",
+        gateway_stream=stream,
+        approved_rate_card=_gateway_rate_card("opencode", expected_model),
+        input_token_counter=_TrustedCounter(),
+        max_output_tokens=24000,
+        input_rate_units_per_token=2,
+        output_rate_units_per_token=10,
+        approved_ceiling_units=5_000_000,
+    )
+    with pytest.raises(dec7_replay.ReplayBlocked, match="ambiguous"):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            tmp_path / "work-ambiguous",
+            model_transport=transport,
+        )
+    assert len(stream.calls) == 1
+    assert stream.calls[0]["json"]["model"] == expected_model
+    assert stream.calls[0]["url"].endswith("/compat/chat/completions")
+    assert transport.call_count == 1
+    assert transport.used is True
+    assert transport.response is None
+    assert transport.actual_units is None
+    events = read_record_events(record_path)
+    assert [event["state"] for event in events] == ["reserved", "ambiguous"]
+    assert events[0]["pinned_route"] == "opencode"
+    assert events[0]["pinned_model"] == expected_model
+    assert events[1]["reason"] == "transport_error"
+
+
+@pytest.mark.parametrize(
+    "gateway_url",
+    [
+        "http://gateway.ai.cloudflare.com/v1/acct123/weareheadless",
+        "https://user:pass@gateway.ai.cloudflare.com/v1/acct123/weareheadless",
+        "https://gateway.ai.cloudflare.com/v1/acct123/weareheadless?x=1",
+        "https://gateway.ai.cloudflare.com/v1/acct123/weareheadless#frag",
+        "https://gateway.ai.cloudflare.com/v1/acct123/weareheadless/",
+        "https://gateway.ai.cloudflare.com:443/v1/acct123/weareheadless",
+        "https://GATEWAY.ai.cloudflare.com/v1/acct123/weareheadless",
+        "https://gateway.ai.cloudflare.com/v1/weareheadless",
+        "https://gateway.ai.cloudflare.com/v1/acct123/other",
+        "https://gateway.ai.cloudflare.com/v1/acct123/weareheadless/extra",
+        "https://injected-gateway.test/v1/acct123/weareheadless",
+        "https://api.deepseek.com/v1/acct123/weareheadless",
+        "https://api.openai.com/v1/acct123/weareheadless",
+        "https://api.commandcode.ai/provider/v1",
+    ],
+)
+def test_replay_selector_rejects_noncanonical_or_direct_gateway_urls(
+    tmp_path, gateway_url
+):
+    from editorial.providers import llm
+
+    record_path = tmp_path / "reject-url.jsonl"
+    token = "replay-injected-secret-token"
+    calls: list[dict] = []
+
+    def stream(*args, **kwargs):
+        calls.append({"args": args, "kwargs": kwargs})
+        raise AssertionError("no HTTP is expected for a rejected URL")
+
+    with pytest.raises(dec7_replay.ReplayBlocked) as caught:
+        dec7_replay.build_bounded_gateway_transport(
+            run_record_path=record_path,
+            available_routes=["opencode"],
+            gateway_url=gateway_url,
+            gateway_token=token,
+            gateway_stream=stream,
+            approved_rate_card=_gateway_rate_card(
+                "opencode", "custom-opencode-go/deepseek-v4.1-flash"
+            ),
+            approved_request_digest="sha256:" + "0" * 64,
+            request_input_token_upper_bound=100,
+            max_output_tokens=24000,
+            input_rate_units_per_token=2,
+            output_rate_units_per_token=10,
+            approved_ceiling_units=5_000_000,
+        )
+    message = str(caught.value)
+    assert message == "gateway route unavailable"
+    assert token not in message
+    assert gateway_url not in message
+    assert calls == []
+    assert not record_path.exists()
+    with pytest.raises(ValueError, match="gateway_url_invalid"):
+        llm.select_gateway_provider(
+            available=["opencode"],
+            gateway_url=gateway_url,
+            gateway_token=token,
+        )
+
+
+def test_gateway_rate_card_must_match_route_and_wire_model_before_reservation(
+    tmp_path,
+):
+    wire_model = "custom-opencode-go/deepseek-v4.1-flash"
+    good_card = _gateway_rate_card("opencode", wire_model)
+    wrong_wire = _gateway_rate_card("opencode", "deepseek-v4.1-flash")
+    wrong_route = _gateway_rate_card("commandcode", wire_model)
+    cases = [
+        (wrong_route, 2, 10),
+        (wrong_wire, 2, 10),
+        (good_card, 3, 10),
+        (good_card, 2, 11),
+        ({}, 2, 10),
+        (
+            {
+                "opencode": {
+                    wire_model: {
+                        "input_rate_units_per_token": 2,
+                    }
+                }
+            },
+            2,
+            10,
+        ),
+        (
+            {
+                "opencode": {
+                    wire_model: {
+                        "input_rate_units_per_token": True,
+                        "output_rate_units_per_token": 10,
+                    }
+                }
+            },
+            1,
+            10,
+        ),
+    ]
+    for index, (card, input_rate, output_rate) in enumerate(cases):
+        record_path = tmp_path / f"rate-reject-{index}.jsonl"
+        calls: list[dict] = []
+
+        def stream(*args, **kwargs):
+            calls.append({"args": args, "kwargs": kwargs})
+            raise AssertionError("no HTTP is expected for rejected rates")
+
+        with pytest.raises(dec7_replay.ReplayBlocked) as caught:
+            dec7_replay.build_bounded_gateway_transport(
+                run_record_path=record_path,
+                available_routes=["opencode"],
+                gateway_url=(
+                    "https://gateway.ai.cloudflare.com/v1/acct123/weareheadless"
+                ),
+                gateway_token="replay-token",
+                gateway_stream=stream,
+                approved_rate_card=card,
+                approved_request_digest="sha256:" + "0" * 64,
+                request_input_token_upper_bound=100,
+                max_output_tokens=24000,
+                input_rate_units_per_token=input_rate,
+                output_rate_units_per_token=output_rate,
+                approved_ceiling_units=5_000_000,
+            )
+        assert str(caught.value) == "gateway rate approval rejected"
+        assert calls == []
+        assert not record_path.exists()
+
+
+@pytest.mark.parametrize(
+    "choice_events",
+    [
+        [
+            {
+                "index": 0,
+                "delta": {"content": "{DRAFT}"},
+                "finish_reason": "stop",
+            },
+            {
+                "index": 1,
+                "delta": {"content": "second choice"},
+                "finish_reason": None,
+            },
+        ],
+        [
+            {
+                "index": 1,
+                "delta": {"content": "{DRAFT}"},
+                "finish_reason": "stop",
+            }
+        ],
+        [
+            {
+                "delta": {"content": "{DRAFT}"},
+                "finish_reason": "stop",
+            }
+        ],
+    ],
+)
+def test_gateway_replay_requires_single_choice_index_zero(
+    tmp_path, choice_events
+):
+    probe, _, _, _ = _synthetic_probe()
+    passage = probe["inputs"].manifest["passages"][0]
+    payload = _held_draft_payload(
+        passage["quote"], passage["sourceId"], suffix="strict-choice"
+    )
+    content = json.dumps(payload, ensure_ascii=False)
+    events = [
+        {
+            "model": "custom-opencode-go/deepseek-v4.1-flash",
+            "choices": [
+                {
+                    **choice,
+                    "delta": {
+                        **choice.get("delta", {}),
+                        "content": content
+                        if choice.get("delta", {}).get("content") == "{DRAFT}"
+                        else choice.get("delta", {}).get("content", ""),
+                    },
+                }
+                for choice in choice_events
+            ],
+        },
+        {
+            "model": "custom-opencode-go/deepseek-v4.1-flash",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 900,
+                "completion_tokens": 700,
+                "total_tokens": 1600,
+            },
+        },
+    ]
+    stream = _GatewayHTTPStream([_GatewayStreamResponse(chunks=[_sse_bytes(events)])])
+    record_path = tmp_path / "strict-choice.jsonl"
+    transport = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=record_path,
+        available_routes=["opencode", "commandcode", "openrouter"],
+        gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        gateway_token="injected-token",
+        gateway_stream=stream,
+        approved_rate_card=_gateway_rate_card(
+            "opencode", "custom-opencode-go/deepseek-v4.1-flash"
+        ),
+        input_token_counter=_TrustedCounter(),
+        max_output_tokens=24000,
+        input_rate_units_per_token=2,
+        output_rate_units_per_token=10,
+        approved_ceiling_units=5_000_000,
+    )
+    with pytest.raises(dec7_replay.ReplayBlocked) as caught:
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            tmp_path / "work-strict-choice",
+            model_transport=transport,
+        )
+    message = str(caught.value)
+    assert "ambiguous" in message
+    assert "injected-token" not in message
+    assert "gateway.ai.cloudflare.com" not in message
+    assert len(stream.calls) == 1
+    assert transport.response is None
+    events_out = read_record_events(record_path)
+    assert [event["state"] for event in events_out] == ["reserved", "ambiguous"]
+    assert events_out[1]["reason"] == "transport_error"
+
+
+@pytest.mark.parametrize(
+    "tail_events",
+    [
+        pytest.param([], id="no-usage-trailer"),
+        pytest.param([{"choices": []}], id="trailer-without-usage"),
+        pytest.param([{"choices": [], "usage": {}}], id="empty-usage"),
+    ],
+)
+def test_gateway_replay_requires_final_usage_trailer_after_finish(
+    tmp_path, tail_events
+):
+    probe, _, _, _ = _synthetic_probe()
+    passage = probe["inputs"].manifest["passages"][0]
+    payload = _held_draft_payload(
+        passage["quote"], passage["sourceId"], suffix="usage-trailer"
+    )
+    model = "custom-opencode-go/deepseek-v4.1-flash"
+    content = json.dumps(payload, ensure_ascii=False)
+    events = [
+        {
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": content},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "model": model,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        },
+        *[
+            {"model": model, **event}
+            for event in tail_events
+        ],
+    ]
+    stream = _GatewayHTTPStream(
+        [_GatewayStreamResponse(chunks=[_sse_bytes(events)])]
+    )
+    record_path = tmp_path / "missing-usage.jsonl"
+    transport = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=record_path,
+        available_routes=["opencode", "commandcode", "openrouter"],
+        gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        gateway_token="injected-token",
+        gateway_stream=stream,
+        approved_rate_card=_gateway_rate_card("opencode", model),
+        input_token_counter=_TrustedCounter(),
+        max_output_tokens=24000,
+        input_rate_units_per_token=2,
+        output_rate_units_per_token=10,
+        approved_ceiling_units=5_000_000,
+    )
+    with pytest.raises(dec7_replay.ReplayBlocked, match="missing_usage"):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            tmp_path / "work-missing-usage",
+            model_transport=transport,
+        )
+    assert len(stream.calls) == 1
+    assert stream.calls[0]["json"]["stream_options"] == {
+        "include_usage": True
+    }
+    assert transport.response is None
+    assert transport.actual_units is None
+    events_out = read_record_events(record_path)
+    assert [event["state"] for event in events_out] == ["reserved", "ambiguous"]
+    assert events_out[1]["reason"] == "missing_usage"
+
+
+def test_gateway_replay_error_is_generic_and_does_not_leak_response_body(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    secret = "SENSITIVE-GATEWAY-BODY-DO-NOT-LEAK"
+    gateway_url = "https://gateway.ai.cloudflare.com/v1/account123/weareheadless"
+    gateway_token = "injected-secret-gateway-token"
+    stream = _GatewayHTTPStream(
+        [_GatewayStreamResponse(status=500, body=secret.encode("utf-8"))]
+    )
+    record_path = tmp_path / "generic-error.jsonl"
+    transport = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=record_path,
+        available_routes=["opencode", "commandcode", "openrouter"],
+        gateway_url=gateway_url,
+        gateway_token=gateway_token,
+        gateway_stream=stream,
+        approved_rate_card=_gateway_rate_card(
+            "opencode", "custom-opencode-go/deepseek-v4.1-flash"
+        ),
+        input_token_counter=_TrustedCounter(),
+        max_output_tokens=24000,
+        input_rate_units_per_token=2,
+        output_rate_units_per_token=10,
+        approved_ceiling_units=5_000_000,
+    )
+    with pytest.raises(dec7_replay.ReplayBlocked) as caught:
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            tmp_path / "work-generic-error",
+            model_transport=transport,
+        )
+    message = str(caught.value)
+    assert secret not in message
+    assert gateway_token not in message
+    assert gateway_url not in message
+    assert "ambiguous" in message
+    assert len(stream.calls) == 1
+    events = read_record_events(record_path)
+    assert [event["state"] for event in events] == ["reserved", "ambiguous"]
+    assert events[1]["reason"] == "transport_error"
 
 
 def test_commissioned_replay_rejects_truncated_bounded_response(tmp_path, monkeypatch):

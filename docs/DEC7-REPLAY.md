@@ -2,11 +2,20 @@
 
 Target reference article:
 `https://www.susimacdonald.com/post/quintana-roo-irregular-developments-playa-del-carmen-buyers`
-Worktree: `quality-editorial-integration` at `e9c4ccd`. The only production
-change is the opt-in `model_transport` parameter on `OpenAIWriter` (normal
-default provider-chain behaviour is unchanged). No other production source,
-tenant configuration, database or artifact file was changed. No live model,
-network, credential, publish, deploy or push was used.
+Worktree: `quality-editorial-integration` (`integration/editorial-quality`).
+The production changes are the opt-in `model_transport` parameter on
+`OpenAIWriter`, optional injected `stream` dependency plus preserved stream
+model in `llm.gateway_chat_completion`/SSE assembly, and explicit fixed-chain
+`llm.select_gateway_provider` (normal default provider-chain behaviour is
+unchanged). No other production source, tenant configuration, database or
+artifact file was changed. No live model, network, credential, publish, deploy
+or push was used.
+
+The user mandate is that DeepSeek model calls use only the existing
+OpenCode → CommandCode → OpenRouter gateway chain; the direct DeepSeek API is
+exclusively the research tool (`DeepSeekDiscovery`). The replay writer path
+therefore selects only those three gateway routes and never a direct provider
+key or direct DeepSeek endpoint.
 
 The fixture carries reference article metadata only (URL, slug, domain, path,
 voice `susi`); it holds no customer tenant and no published body. Every
@@ -105,10 +114,41 @@ service DB/files.
   captured (`writer.last_request`/`last_response`) for review. `FakeWriter`,
   `WriterOutput`, `FeeReplayWriter` and custom `_call` doubles remain
   forbidden outputs.
+- **Replay gateway path:** `build_bounded_gateway_transport` connects the
+  bounded replay writer to the existing `llm.gateway_chat_completion` streaming
+  path with explicit injected dependencies: route availability
+  (`available_routes`), canonical gateway URL, `gateway_token`,
+  `gateway_stream` and an explicitly scoped `approved_rate_card`. No ambient
+  `AI_GATEWAY_*`/`LLM_CHAIN`/key-file lookup, direct provider key,
+  model/base-URL env override or global `httpx.stream` is read. Only the
+  canonical HTTPS URL `https://gateway.ai.cloudflare.com/v1/<account>/weareheadless`
+  is accepted (no userinfo, query, fragment, port, trailing slash, extra path
+  or direct provider/DeepSeek URL). Before the bounded transport is constructed
+  or any reservation/run record exists, `llm.select_gateway_provider` picks the
+  first available route in the fixed OpenCode → CommandCode → OpenRouter chain
+  (unknown/direct routes such as `deepseek` are ignored and no route fails
+  closed). The selected route and exact prefixed wire model must have a
+  matching `route -> wire_model -> {input/output rate}` entry in the approved
+  rate card and the supplied integer rates must equal it; otherwise reservation
+  is refused generically. That exact route, wire model and rate approval are
+  pinned in the exclusive record for that one request. The inner call invokes
+  `llm.gateway_chat_completion` once with the real writer messages/default
+  payload, `stream=true`, replay-only `stream_options.include_usage=true` (the
+  normal service body has no `stream_options`) and the opencode session header
+  only on opencode. Streaming SSE is decoded incrementally across arbitrary
+  UTF-8 byte splits (including accented Spanish text) and preserves
+  model/usage/finish events. A final `choices: []` usage trailer after
+  `finish_reason` is accepted; a missing trailer/usage fails closed. Replay
+  requires exactly one streamed choice with integer index `0`; normal service
+  callers keep the existing permissive default. Any HTTP/stream/
+  ambiguous-charge failure returns through the wrapper as `ambiguous` with
+  generic errors (no gateway URL, token, response body or provider detail); there
+  is no retry or fallback to a later route.
 - **Bounded single-use replay transport:** isolated replay refuses boolean-only
   transports; `BoundedSingleUseTransport` requires an explicit `pinned_model`
-  (no default), `max_output_tokens`, validated nonnegative integer rate units
-  and a positive `approved_ceiling_units`, plus an input bound bound to the
+  (no default), optional `pinned_route`, `max_output_tokens`, validated
+  nonnegative integer rate units and a positive `approved_ceiling_units`, plus
+  an input bound bound to the
   exact request either as `approved_request_digest` paired with
   `request_input_token_upper_bound` or as a trusted `input_token_counter`
   invoked pre-dispatch on the canonical immutable `{system,user,payload,model}`
@@ -148,12 +188,14 @@ service DB/files.
   writes the writer with `model=transport.pinned_model`, `providers=[]` and a
   no-translation guard, so no ambient provider resolution occurs. The real
   commissioned `Orchestrator` runs with an offline recording inner transport
-  in the test, returning a draft held pending independent review only — not
-  verified, quality-assessed or published. `update_existing` is drafted only
-  for its resolved prior target (e.g. 16 November), never as `new`; the result
-  records the assessment/drafting verdicts, target, coverage disposition and
-  existing post id, request, response, digest, bound source, bounds, usage,
-  cost and `reserved`/`settled` record events.
+  in one test and, in the gateway tests, with a mocked HTTP SSE gateway stream
+  injected through `gateway_stream`; both return a draft held pending
+  independent review only — not verified, quality-assessed or published.
+  `update_existing` is drafted only for its resolved prior target (e.g. 16
+  November), never as `new`; the result records the assessment/drafting
+  verdicts, target, coverage disposition and existing post id, pinned route and
+  gateway model, request, response, digest, bound source, rate approval, bounds,
+  usage, cost and `reserved`/`settled` record events.
 - **Independent review:** `claim_review.review_artifact` and
   `quality_report.build_quality_report` require injected
   `extraction_transport` and `review_transport` callables. No production
@@ -198,11 +240,12 @@ service DB/files.
 PYTHONPATH=src python3 -m pytest -q \
   tests/test_dec7_bounded_transport.py \
   tests/test_dec7_replay.py \
-  tests/test_writer_model_transport.py
-# 116 passed in 2.44s
+  tests/test_writer_model_transport.py \
+  tests/test_llm_gateway.py
+# 157 passed in 2.83s
 
 PYTHONPATH=src python3 -m pytest -q
-# 993 passed in 42.64s
+# 1023 passed in 30.97s
 
 PYTHONPATH=src python3 -m tests.dec7_replay
 # exit 2; status "blocked"; missing_inputs lists all 7 real inputs;
@@ -227,6 +270,40 @@ The tests also prove:
   receipts/publications; `llm.chat`/`llm.chain`/`resolve_providers`/gateway are
   denied and never reached; the run record contains `reserved` then `settled`
   events with exact actual cost and usage;
+- the commissioned replay also completes against a mocked gateway HTTP SSE
+  stream (split arbitrary byte chunks, OpenAI delta events, exact model, usage
+  and `[DONE]`): real OpenCode and CommandCode route selection, canonical
+  injected URL and token headers (no `Authorization`, no ambient env, no global
+  HTTP), prefixed gateway model, real Susi prompt/source/default payload,
+  accented Spanish text preserved across split UTF-8 chunks, held draft, zero
+  publication/receipts, and route/model/rate-approval/request-digest/
+  reservation/settlement recorded. Injected availability chooses the first
+  route in fixed OpenCode → CommandCode → OpenRouter order before any record;
+  unknown-only availability (`deepseek`/none) fails closed with no record;
+- the replay selector rejects non-canonical HTTP/userinfo/query/fragment/port/
+  trailing-slash/extra-path URLs and direct provider or DeepSeek URLs with a
+  generic error, no record and no HTTP; normal gateway paths keep their
+  existing URL permissiveness and permissive choice handling;
+- the replay builder rejects missing/mismatched route or prefixed wire-model
+  rate-card entries and mismatched/malformed/bool rates before reservation or
+  HTTP (generic error, no record); the approved route/wire model/rates are
+  recorded with the one request;
+- the replay mock captures the replay-only `stream_options: {"include_usage":
+  true}` wire field; normal gateway requests (`llm.chat` and default
+  `gateway_chat_completion`) still omit `stream_options`. The mocked replay SSE
+  places a terminal `choices: []` usage trailer after `finish_reason=stop` and
+  the resulting usage/actual units settle the record; streams with no usage
+  trailer, a trailer without usage, or empty usage fail closed (`missing_usage`,
+  `reserved`/`ambiguous` record, one HTTP attempt, no draft/fallback);
+- replay SSE requires one choice with integer index `0`; multi-choice,
+  non-zero-index and missing-index streams fail closed as `ambiguous` with one
+  HTTP attempt and no fallback; injected-stream/normal gateway SSE decodes
+  Spanish characters split at every byte boundary without corruption;
+- gateway HTTP error bodies, URL, token and stream details do not leak into
+  replay failures (generic error message, ambiguous record, one attempt);
+- a partial gateway stream (charge ambiguous) is refused through the bounded
+  wrapper with one HTTP attempt, a `reserved` then `ambiguous` record, no
+  accepted draft and no fallback to the later available routes;
 - a publish-enabled brief and `writer=fake` are refused; missing, boolean-only,
   already-used or already-recorded transports fail closed before dispatch
   (zero calls);
@@ -265,10 +342,20 @@ The tests also prove:
   an `ambiguous` record, produces no accepted draft, and blocks restart;
 - the provider adapter, publisher, sockets and DNS are never invoked.
 
-## Remaining gaps
+## Remaining gaps and live blockers
 
 - The seven real market-investigation inputs for this article are absent; no
   live fetch, service DB read or invented brief is used.
+- No live gateway call was made: a host must still supply the real canonical
+  Cloudflare account URL/token, route availability, stream dependency, approved
+  route/wire-model rate card and integer rate units/ceiling, and pin the real
+  request digest/counter. The real gateway's streaming response must honor
+  `stream_options.include_usage=true`, emit the exact prefixed route model, a
+  terminal `choices: []` trailer with positive `prompt_tokens`/
+  `completion_tokens` usage and a single choice with integer index `0`;
+  otherwise the bounded wrapper fails closed as ambiguous. Exact per-route
+  response model naming, usage trailer presence/shape and choice index on live
+  streams remain unverified, and no real rate-card values are embedded.
 - No production model-backed extraction/claim-review transport exists in this
   checkout; independent review remains blocked and the commissioned path ends
   at `commission_review_required` (held). No quality, verification or
@@ -280,7 +367,9 @@ The tests also prove:
 - Default service wiring still lacks a `CommissioningProvider` injection and
   does not mount `POST /v1/research-assessments`.
 - The writer transport boundary is opt-in only; a host must explicitly supply
-  a `BoundedSingleUseTransport` with a pinned model, an input bound bound to an
-  approved exact request digest or trusted pre-dispatch counter, max output,
-  validated integer rate units, positive approved ceiling and unique run-record
-  path. No credential lookup or ambient fallback occurs.
+  a `BoundedSingleUseTransport` (or build it with
+  `build_bounded_gateway_transport` and explicit injected dependencies) with a
+  pinned route/model, an input bound bound to an approved exact request digest
+  or trusted pre-dispatch counter, max output, validated integer rate units,
+  positive approved ceiling and unique run-record path. No ambient credential
+  lookup, direct key or fallback occurs.

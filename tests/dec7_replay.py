@@ -26,7 +26,7 @@ import json
 import socket
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from tests.dec7_bounded_transport import (
     BoundedSingleUseTransport,
@@ -328,6 +328,154 @@ def require_replay_model_transport(transport: Any) -> BoundedSingleUseTransport:
     return transport
 
 
+def _approved_gateway_rates(
+    *,
+    rate_card: Any,
+    route: str,
+    wire_model: str,
+) -> tuple[int, int]:
+    """Return approved input/output rate units for this exact route/model.
+
+    The rate card is explicitly scoped: ``route -> wire_model -> {rate fields}``.
+    A missing route/model entry or malformed/negative rate is rejected with a
+    generic replay error before any transport reservation exists.
+    """
+    if not isinstance(rate_card, Mapping):
+        raise ReplayBlocked("gateway rate approval rejected")
+    by_route = rate_card.get(route)
+    if not isinstance(by_route, Mapping):
+        raise ReplayBlocked("gateway rate approval rejected")
+    entry = by_route.get(wire_model)
+    if not isinstance(entry, Mapping):
+        raise ReplayBlocked("gateway rate approval rejected")
+    input_rate = entry.get("input_rate_units_per_token")
+    output_rate = entry.get("output_rate_units_per_token")
+    if (
+        type(input_rate) is not int
+        or type(output_rate) is not int
+        or input_rate < 0
+        or output_rate < 0
+    ):
+        raise ReplayBlocked("gateway rate approval rejected")
+    return input_rate, output_rate
+
+
+def build_bounded_gateway_transport(
+    *,
+    run_record_path: str | Path,
+    available_routes: Any,
+    gateway_url: str,
+    gateway_token: str,
+    gateway_stream: Callable[..., Any],
+    approved_rate_card: Mapping[str, Any],
+    gateway_timeout: float = 1800.0,
+    input_token_counter: Callable[[str], int] | None = None,
+    approved_request_digest: str | None = None,
+    request_input_token_upper_bound: int | None = None,
+    max_output_tokens: int,
+    input_rate_units_per_token: int,
+    output_rate_units_per_token: int,
+    approved_ceiling_units: int,
+) -> BoundedSingleUseTransport:
+    """Bind one bounded replay call to the existing Editorial gateway path.
+
+    Route availability and every gateway dependency are injected explicitly:
+    no ambient gateway/chain/key-file lookup, no direct provider key and no
+    provider/model environment override. The URL and route set are restricted
+    to the canonical replay gateway and fixed OpenCode -> CommandCode ->
+    OpenRouter order. The first available route is chosen before the bounded
+    transport is constructed/reserved, and its exact prefixed wire model must
+    have an explicitly approved rate-card entry matching the supplied integer
+    rates before reservation. That route/model/rate approval is pinned in the
+    run record for this one request. The inner call invokes
+    ``llm.gateway_chat_completion`` once with strict single-choice/index
+    validation; failures return through the bounded wrapper as ambiguous, with
+    no retry, fallback route or gateway-detail error leakage.
+    """
+    from editorial.providers import llm
+
+    if not callable(gateway_stream):
+        raise ReplayBlocked("gateway dependencies invalid")
+    if not isinstance(gateway_url, str) or not gateway_url.strip():
+        raise ReplayBlocked("gateway dependencies invalid")
+    if not isinstance(gateway_token, str) or not gateway_token.strip():
+        raise ReplayBlocked("gateway dependencies invalid")
+    if (
+        isinstance(gateway_timeout, bool)
+        or not isinstance(gateway_timeout, (int, float))
+        or gateway_timeout <= 0
+    ):
+        raise ReplayBlocked("gateway dependencies invalid")
+    try:
+        provider = llm.select_gateway_provider(
+            available=available_routes,
+            gateway_url=gateway_url,
+            gateway_token=gateway_token,
+        )
+    except Exception:  # noqa: BLE001 - generic fail-closed before reservation
+        raise ReplayBlocked("gateway route unavailable") from None
+    route = provider.name
+    pinned_model = llm.gateway_model(route, provider.model)
+    card_input, card_output = _approved_gateway_rates(
+        rate_card=approved_rate_card,
+        route=route,
+        wire_model=pinned_model,
+    )
+    if (
+        type(input_rate_units_per_token) is not int
+        or type(output_rate_units_per_token) is not int
+        or card_input != input_rate_units_per_token
+        or card_output != output_rate_units_per_token
+    ):
+        raise ReplayBlocked("gateway rate approval rejected")
+
+    def inner(request: Mapping[str, Any]) -> dict[str, Any]:
+        if request.get("model") != pinned_model:
+            raise ReplayBlocked("gateway request failed")
+        payload = dict(request["payload"])
+        payload["messages"] = [
+            {"role": "system", "content": request["system"]},
+            {"role": "user", "content": request["user"]},
+        ]
+        try:
+            result = llm.gateway_chat_completion(
+                base_url=provider.base_url,
+                token=provider.api_key,
+                model=pinned_model,
+                body=payload,
+                timeout=float(gateway_timeout),
+                session=route == "opencode",
+                stream=gateway_stream,
+                require_single_choice=True,
+                include_usage=True,
+            )
+        except Exception:  # noqa: BLE001 - generic replay failure, no detail leak
+            raise ReplayBlocked("gateway request failed") from None
+        if result.status_code != 200:
+            raise ReplayBlocked("gateway request failed")
+        try:
+            data = result.json()
+        except ValueError:
+            raise ReplayBlocked("gateway request failed") from None
+        if not isinstance(data, dict):
+            raise ReplayBlocked("gateway request failed")
+        return data
+
+    return BoundedSingleUseTransport(
+        inner=inner,
+        run_record_path=run_record_path,
+        pinned_model=pinned_model,
+        pinned_route=route,
+        input_token_counter=input_token_counter,
+        approved_request_digest=approved_request_digest,
+        request_input_token_upper_bound=request_input_token_upper_bound,
+        max_output_tokens=max_output_tokens,
+        input_rate_units_per_token=input_rate_units_per_token,
+        output_rate_units_per_token=output_rate_units_per_token,
+        approved_ceiling_units=approved_ceiling_units,
+    )
+
+
 def model_call_paths() -> dict[str, Any]:
     """The exact supported call paths in this checkout, for the report."""
     from editorial.providers import llm
@@ -344,8 +492,8 @@ def model_call_paths() -> dict[str, Any]:
         "writer": {
             "factory": "editorial.providers.writer.OpenAIWriter",
             "normal_path": "build_writer(settings) resolves shared LLM_KEYS_FILE/gateway/explicit key providers -> llm.chat with retries",
-            "replay_path": "OpenAIWriter(model=<pinned>, providers=[], model_transport=BoundedSingleUseTransport(...)) one injected single call: real prompts + parsing, normal defaults temperature=0.4/max_tokens=24000/response_format=json_object, no ambient config, fallback or retry",
-            "transport_requirement": "BoundedSingleUseTransport only: explicit pinned_model (no default), input bound bound to an approved_request_digest of the exact canonical {system,user,payload,model} request or to a trusted input_token_counter invoked on that exact canonical request before dispatch, max_output_tokens, validated nonnegative integer rate units, positive approved_ceiling_units; conservative pre-dispatch reservation in an exclusive run record; verifies response model, single choice, finish_reason=stop, message content, usage, total_tokens and actual integer-unit cost before draft acceptance; changed prompt/model/limits cannot reuse an approved binding; authorized/metered booleans alone are refused",
+            "replay_path": "OpenAIWriter(model=<pinned>, providers=[], model_transport=BoundedSingleUseTransport(...)) one injected single call: real prompts + parsing, normal defaults temperature=0.4/max_tokens=24000/response_format=json_object, no ambient config, fallback or retry; build_bounded_gateway_transport binds the inner call to llm.gateway_chat_completion via the canonical https://gateway.ai.cloudflare.com/v1/<account>/weareheadless URL, explicit injected route availability (fixed OpenCode -> CommandCode -> OpenRouter order), approved route+wire-model rate card checked before reservation, injected stream, replay-only stream_options.include_usage=true, strict replay single-choice/index SSE validation, no ambient/direct keys or provider override",
+            "transport_requirement": "BoundedSingleUseTransport only: explicit pinned_model (no default), optional pinned_route recorded with it, input bound bound to an approved_request_digest of the exact canonical {system,user,payload,model} request or to a trusted input_token_counter invoked on that exact canonical request before dispatch, max_output_tokens, validated nonnegative integer rate units, positive approved_ceiling_units; conservative pre-dispatch reservation in an exclusive run record; verifies response model, single choice, finish_reason=stop, message content, usage, total_tokens and actual integer-unit cost before draft acceptance; changed prompt/model/limits cannot reuse an approved binding; authorized/metered booleans alone are refused",
             "forbidden_outputs": ["FakeWriter", "WriterOutput", "FeeReplayWriter", "custom _call doubles"],
         },
         "independent_review": {
@@ -1995,6 +2143,7 @@ def run_isolated_commissioned_draft(
             "model_calls": transport.call_count,
             "model_call": {
                 "calls": transport.call_count,
+                "pinned_route": transport.pinned_route,
                 "pinned_model": transport.pinned_model,
                 "request": transport.request,
                 "response": transport.response,
@@ -2005,6 +2154,8 @@ def run_isolated_commissioned_draft(
                 "usage": transport.usage,
                 "actual_units": transport.actual_units,
                 "reserved_units": transport.reserved_units,
+                "input_rate_units_per_token": transport.input_rate_units_per_token,
+                "output_rate_units_per_token": transport.output_rate_units_per_token,
                 "approved_ceiling_units": transport.approved_ceiling_units,
                 "record_path": str(transport.record_path),
                 "record_events": events,

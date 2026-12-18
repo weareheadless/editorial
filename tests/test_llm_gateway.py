@@ -122,6 +122,7 @@ def test_gateway_request_headers_model_prefix_and_stream(monkeypatch):
     assert headers["x-opencode-session"].startswith("editorial-")
     assert call["json"]["model"] == "custom-opencode-go/deepseek-v4.1-flash"
     assert call["json"]["stream"] is True
+    assert "stream_options" not in call["json"]
     assert call["timeout"] == 1800.0
 
 
@@ -325,3 +326,119 @@ def test_social_writer_builds_from_chain_on_gateway_without_provider_key(monkeyp
     writer = build_social_copy(settings)
     assert writer.api_key == ""
     assert writer.model == "deepseek/deepseek-v4.1-flash"
+
+
+def _gateway_raw_events(events: list[dict]) -> bytes:
+    raw = "".join(
+        f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events
+    )
+    return (raw + "data: [DONE]\n\n").encode("utf-8")
+
+
+def test_gateway_sse_incremental_utf8_preserves_spanish_split_per_byte(monkeypatch):
+    _gateway_env(monkeypatch)
+    text = "Café España — ¿qué tal? La señal de revisión: niño."
+    events = [
+        {
+            "model": "m",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": text},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "model": "m",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        },
+        {
+            "model": "m",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 20,
+                "total_tokens": 30,
+            },
+        },
+    ]
+    raw = _gateway_raw_events(events)
+    chunks = [raw[index : index + 1] for index in range(len(raw))]
+    _patch_stream(monkeypatch, [_FakeStreamResponse(chunks=chunks)])
+    providers = [
+        llm.Provider("opencode", GW_URL, GW_TOKEN, "m", gateway=True)
+    ]
+    data, _ = llm.chat(system="s", user="u", providers=providers)
+    assert data["choices"][0]["message"]["content"] == text
+    assert data["model"] == "m"
+
+
+def test_gateway_single_choice_and_index_validation_is_opt_in_for_replay():
+    model = "openrouter/deepseek/deepseek-v4.1-flash"
+    two_choices = [
+        {
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": "first choice"},
+                    "finish_reason": "stop",
+                },
+                {
+                    "index": 1,
+                    "delta": {"content": "second choice"},
+                    "finish_reason": "stop",
+                },
+            ],
+        }
+    ]
+    nonzero = [
+        {
+            "model": model,
+            "choices": [
+                {
+                    "index": 1,
+                    "delta": {"content": "wrong index"},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+    ]
+    calls: list[dict] = []
+    responses = [
+        _FakeStreamResponse(chunks=[_gateway_raw_events(two_choices)]),
+        _FakeStreamResponse(chunks=[_gateway_raw_events(two_choices)]),
+        _FakeStreamResponse(chunks=[_gateway_raw_events(nonzero)]),
+    ]
+
+    def stream(method, url, **kwargs):
+        calls.append({"method": method, "url": url, **kwargs})
+        return responses.pop(0)
+
+    base = dict(
+        base_url=GW_URL,
+        token=GW_TOKEN,
+        model=model,
+        body={"messages": [{"role": "user", "content": "q"}]},
+        timeout=60.0,
+        stream=stream,
+    )
+    normal = llm.gateway_chat_completion(**base)
+    assert normal.status_code == 200
+    assert (
+        normal.json()["choices"][0]["message"]["content"] == "first choice"
+    )
+    assert "stream_options" not in calls[0]["json"]
+    strict_choices = llm.gateway_chat_completion(
+        **base, require_single_choice=True
+    )
+    assert strict_choices.status_code == 502
+    assert "single completion choice" in strict_choices.text
+    strict_index = llm.gateway_chat_completion(
+        **base, require_single_choice=True
+    )
+    assert strict_index.status_code == 502
+    assert "choice index 0" in strict_index.text
+    assert len(calls) == 3
+    assert all(call["method"] == "POST" for call in calls)
