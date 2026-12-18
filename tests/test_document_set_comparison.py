@@ -12,9 +12,15 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from tests import dec7_replay
 from tests import document_set_comparison as dsc
-from tests.dec7_bounded_transport import BoundedSingleUseTransport, read_record_events
+from tests.dec7_bounded_transport import (
+    BoundedSingleUseTransport,
+    BoundedTransportError,
+    read_record_events,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = ROOT / "tests" / "fixtures" / "research_api" / "findings_independent_provenance.json"
@@ -250,6 +256,169 @@ def _bounded_coverage_eval(tmp_path: Path, prepared: dict, builder):
         prepared, coverage_transport=adapter
     )
     return report, evaluated, transport, calls
+
+
+def test_build_gateway_transports_bind_configured_response_models_for_all_stages(
+    tmp_path,
+):
+    class _StreamResponse:
+        def __init__(self, chunks):
+            self._chunks = chunks
+            self.status_code = 200
+
+        def iter_bytes(self):
+            yield from self._chunks
+
+        def read(self):
+            return b"".join(self._chunks)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _Stream:
+        def __init__(self, response_model):
+            self.response_model = response_model
+            self.calls = []
+
+        def __call__(self, method, url, **kwargs):
+            self.calls.append({"method": method, "url": url, **kwargs})
+            events = [
+                {
+                    "model": self.response_model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "{}"},
+                            "finish_reason": None,
+                        }
+                    ],
+                },
+                {
+                    "model": self.response_model,
+                    "choices": [
+                        {"index": 0, "delta": {}, "finish_reason": "stop"}
+                    ],
+                },
+                {
+                    "model": self.response_model,
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 100,
+                        "completion_tokens": 100,
+                        "total_tokens": 200,
+                    },
+                },
+            ]
+            raw = "".join(
+                f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                for event in events
+            ) + "data: [DONE]\n\n"
+            chunks = [raw.encode("utf-8")]
+            return _StreamResponse(chunks)
+
+    config_path, corpus, prior_path, paired_path, config, _fixture = _setup_success(
+        tmp_path
+    )
+    config = copy.deepcopy(config)
+    config["models"].update(
+        {"route": "opencode", "availableRoutes": ["opencode"]}
+    )
+    config["models"]["writer"].update(
+        {
+            "model": "deepseek-v4.1-flash",
+            "wireModel": "custom-opencode-go/deepseek-v4.1-flash",
+            "family": "deepseek",
+        }
+    )
+    config["models"]["checker"].update(
+        {
+            "model": "glm-5.3-flash",
+            "wireModel": "custom-opencode-go/glm-5.3-flash",
+            "family": "google",
+        }
+    )
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    report, prepared = dsc._prepare(
+        config_path=config_path,
+        corpus_dir=corpus,
+        prior_document=prior_path,
+        paired_path=paired_path,
+    )
+    assert report["blockers"] == []
+    assert prepared is not None
+
+    stages = {
+        "writer": (
+            "custom-opencode-go/deepseek-v4.1-flash",
+            "deepseek-v4.1-flash",
+        ),
+        "extraction": (
+            "custom-opencode-go/glm-5.3-flash",
+            "glm-5.3-flash",
+        ),
+        "review": (
+            "custom-opencode-go/glm-5.3-flash",
+            "glm-5.3-flash",
+        ),
+        "coverage_transport": (
+            "custom-opencode-go/glm-5.3-flash",
+            "glm-5.3-flash",
+        ),
+    }
+    gateway_url = "https://gateway.ai.cloudflare.com/v1/account123/weareheadless"
+    cases = ("configured", "prefixed-wire", "other-model")
+    for stage, (wire_model, configured_model) in stages.items():
+        for case in cases:
+            response_model = {
+                "configured": configured_model,
+                "prefixed-wire": wire_model,
+                "other-model": "other-model",
+            }[case]
+            work_dir = tmp_path / f"gateway-{stage}-{case}"
+            stream = _Stream(response_model)
+            transports = dsc.build_gateway_transports(
+                config=prepared["config"],
+                work_dir=work_dir,
+                gateway_url=gateway_url,
+                gateway_token="injected-token",
+                gateway_stream=stream,
+            )
+            transport = transports[stage]
+            assert transport.pinned_model == wire_model
+            assert transport.configured_model == configured_model
+            request = {
+                "system": "system instructions",
+                "user": "user instructions",
+                "payload": {
+                    "temperature": 0.4,
+                    "max_tokens": 200,
+                    "response_format": {"type": "json_object"},
+                },
+                "model": wire_model,
+            }
+            if case == "configured":
+                response = transport(request)
+                assert response["model"] == configured_model
+                assert stream.calls[0]["json"]["model"] == wire_model
+                events = read_record_events(transport.record_path)
+                assert [event["state"] for event in events] == [
+                    "reserved",
+                    "settled",
+                ]
+            else:
+                with pytest.raises(BoundedTransportError) as exc:
+                    transport(request)
+                assert exc.value.code == "response_model_mismatch"
+                assert stream.calls[0]["json"]["model"] == wire_model
+                events = read_record_events(transport.record_path)
+                assert [event["state"] for event in events] == [
+                    "reserved",
+                    "ambiguous",
+                ]
+                assert events[1]["reason"] == "response_model_mismatch"
 
 
 def test_run1_failed_research_pair_stops_cleanly_with_no_decision_or_writer(tmp_path):

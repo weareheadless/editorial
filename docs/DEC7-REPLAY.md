@@ -201,8 +201,10 @@ service DB/files.
     names are exclusive, the combined preallocated ceilings may never exceed
     the one host-approved aggregate ceiling, and an over-ceiling preallocation
     refuses before any transaction record or call exists;
-  - validates request shape, pinned model, prompt text and payload defaults
-    before any record or dispatch;
+  - validates request shape, pinned wire model, prompt text and payload defaults
+    before any record or dispatch; the request carries the exact configured
+    prefixed wire model while the response must equal the configured
+    unprefixed logical model exactly;
   - creates an exclusive append-only run record (`O_CREAT|O_EXCL`, mode 0600)
     with the `reserved` event _before_ calling the inner transport; an existing
     record refuses restart/retry;
@@ -213,7 +215,9 @@ service DB/files.
     then performs all validation, digesting, reservation and dispatch only
     from that snapshot so a counter mutating the caller's original object
     cannot change what is checked or sent;
-  - rejects missing/malformed responses, wrong response model, non-single
+  - rejects missing/malformed responses, any response model other than the
+    configured unprefixed model id (including the prefixed wire id unless it is
+    itself the configured id; no prefix stripping or fuzzy matching), non-single
     choices, `finish_reason != "stop"` (including truncation), missing/blank
     content, missing/invalid/zero usage, `prompt_tokens` over the approved
     input bound, `completion_tokens` over `max_output_tokens`, non-integer
@@ -298,10 +302,14 @@ service DB/files.
     to a family (independent of the pin; missing/malformed/unknown entries are
     rejected before record/reservation), and optional shared
     `aggregate_budget`/`budget_stage`; rate-card approval is still required for
-    the exact prefixed wire model before reservation, and the resolved family
-    is recorded with the transport/run record. Gateway-backed reviewed replay
-    also requires the independent `approved_model_metadata` argument at run
-    time and refuses transports whose `pinned_family` does not match it.
+    the exact prefixed wire model before reservation, the request sends that
+    prefixed wire model, the response model must equal the configured
+    unprefixed logical model exactly (all four writer/extraction/review/
+    coverage transports bind it from the supplied config stage model), and the
+    resolved family is recorded with the transport/run record. Gateway-backed
+    reviewed replay also requires the independent `approved_model_metadata`
+    argument at run time and refuses transports whose `pinned_family` does not
+    match it.
   - No production model transport prompt, API route, held-to-review service
     transition or real ledger exists; deterministic/test transports are
     forbidden. The only wired model review elsewhere is the legacy-path

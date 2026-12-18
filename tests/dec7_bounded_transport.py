@@ -1,8 +1,10 @@
 """Narrow bounded, single-use model transport wrapper for the isolated replay.
 
 No production service, customer flag, credential or real rate is involved.
-The host supplies explicit budget inputs and a pinned model. The input token
-upper bound is never free-floating: it is bound either to an approved digest of
+The host supplies explicit budget inputs, a pinned wire request model and an
+optional configured response model (defaulting to the pinned model when the
+wire and configured ids are the same). The input token upper bound is never
+free-floating: it is bound either to an approved digest of
 the exact immutable request (``system``, ``user``, ``payload`` and ``model``)
 or to a trusted host counter invoked on the exact canonical request before
 dispatch. A changed prompt, model or limit cannot reuse another request's
@@ -14,7 +16,8 @@ approval. The wrapper:
   record before calling the inner transport;
 - refuses reuse or restart against the existing run record;
 - calls the inner transport exactly once with no retry;
-- validates the returned model, single choice, ``finish_reason == "stop"``,
+- validates the returned model equals the configured model exactly, single
+  choice, ``finish_reason == "stop"``,
   message content, usage and exact integer-unit actual cost before returning
   the response to the writer; and
 - marks dispatch failures or invalid responses ambiguous so no retry can occur.
@@ -168,6 +171,7 @@ class BoundedSingleUseTransport:
         inner: Callable[[dict[str, Any]], dict[str, Any]],
         run_record_path: str | Path,
         pinned_model: str,
+        configured_model: str | None = None,
         pinned_route: str | None = None,
         pinned_family: str | None = None,
         request_input_token_upper_bound: int | None = None,
@@ -187,6 +191,16 @@ class BoundedSingleUseTransport:
         if not isinstance(pinned_model, str) or _MODEL_RE.fullmatch(pinned_model) is None:
             raise BoundedTransportError(
                 "invalid_budget_config", "pinned_model must be an explicit model id"
+            )
+        if configured_model is None:
+            configured_model = pinned_model
+        if (
+            not isinstance(configured_model, str)
+            or _MODEL_RE.fullmatch(configured_model) is None
+        ):
+            raise BoundedTransportError(
+                "invalid_budget_config",
+                "configured_model must be an explicit model id",
             )
         if pinned_route is not None and (
             not isinstance(pinned_route, str)
@@ -219,6 +233,7 @@ class BoundedSingleUseTransport:
                 "must not be a directory",
             )
         self.pinned_model = pinned_model
+        self.configured_model = configured_model
         self.pinned_route = pinned_route
         self.pinned_family = pinned_family
         self.max_output_tokens = _require_positive_int(
@@ -447,10 +462,10 @@ class BoundedSingleUseTransport:
             raise BoundedTransportError(
                 "missing_response", "transport returned no completion object"
             )
-        if response.get("model") != self.pinned_model:
+        if response.get("model") != self.configured_model:
             raise BoundedTransportError(
                 "response_model_mismatch",
-                "response model does not match the pinned model",
+                "response model does not match the configured model",
             )
         choices = response.get("choices")
         if type(choices) is not list or len(choices) != 1:

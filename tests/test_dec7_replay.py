@@ -23,6 +23,7 @@ import pytest
 from tests import dec7_replay
 from tests.dec7_bounded_transport import (
     BoundedSingleUseTransport,
+    BoundedTransportError,
     canonical_request,
     read_record_events,
     request_digest,
@@ -1603,18 +1604,26 @@ def test_commissioned_prompt_before_after_bounded_research_analysis(
 
 
 @pytest.mark.parametrize(
-    ("available_routes", "expected_route", "expected_model", "expect_session"),
+    (
+        "available_routes",
+        "expected_route",
+        "expected_model",
+        "expected_response_model",
+        "expect_session",
+    ),
     [
         (
             ["openrouter", "commandcode", "opencode"],
             "opencode",
             "custom-opencode-go/deepseek-v4.1-flash",
+            "deepseek-v4.1-flash",
             True,
         ),
         (
             {"commandcode", "openrouter"},
             "commandcode",
             "custom-commandcode/deepseek/deepseek-v4.1-flash",
+            "deepseek/deepseek-v4.1-flash",
             False,
         ),
     ],
@@ -1625,6 +1634,7 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
     available_routes,
     expected_route,
     expected_model,
+    expected_response_model,
     expect_session,
 ):
     """Real commissioned prompt reaches the existing gateway streaming path.
@@ -1666,7 +1676,9 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
     stream = _GatewayHTTPStream(
         [
             _GatewayStreamResponse(
-                chunks=_gateway_sse_chunks(_gateway_sse(payload, model=expected_model))
+                chunks=_gateway_sse_chunks(
+                    _gateway_sse(payload, model=expected_response_model)
+                )
             )
         ]
     )
@@ -1689,6 +1701,7 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
     )
     assert transport.pinned_route == expected_route
     assert transport.pinned_model == expected_model
+    assert transport.configured_model == expected_response_model
     assert not record_path.exists()
 
     result = dec7_replay.run_isolated_commissioned_draft(
@@ -1741,9 +1754,9 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
     assert model_call["calls"] == 1
     assert model_call["pinned_route"] == expected_route
     assert model_call["pinned_model"] == expected_model
-    assert model_call["model"] == expected_model
+    assert model_call["model"] == expected_response_model
     assert model_call["request"]["model"] == expected_model
-    assert model_call["response"]["model"] == expected_model
+    assert model_call["response"]["model"] == expected_response_model
     response_content = model_call["response"]["choices"][0]["message"]["content"]
     assert "La señal de España: café y revisión." in response_content
     assert json.loads(counter.canonical_requests[0]) == model_call["request"]
@@ -1818,6 +1831,86 @@ def test_gateway_route_selection_is_first_available_before_reservation(
     assert not record_path.exists()
 
 
+@pytest.mark.parametrize(
+    ("requested_model", "configured_model", "wire_model"),
+    [
+        (
+            None,
+            "deepseek-v4.1-flash",
+            "custom-opencode-go/deepseek-v4.1-flash",
+        ),
+        (
+            "glm-5.3-flash",
+            "glm-5.3-flash",
+            "custom-opencode-go/glm-5.3-flash",
+        ),
+    ],
+)
+@pytest.mark.parametrize("case", ["configured", "prefixed-wire", "other-model"])
+def test_gateway_transport_response_model_must_equal_configured_unprefixed_model(
+    tmp_path,
+    requested_model,
+    configured_model,
+    wire_model,
+    case,
+):
+    response_model = {
+        "configured": configured_model,
+        "prefixed-wire": wire_model,
+        "other-model": "other-model",
+    }[case]
+    stream = _GatewayHTTPStream(
+        [
+            _GatewayStreamResponse(
+                chunks=_gateway_sse_chunks(
+                    _gateway_sse({"ok": True}, model=response_model)
+                )
+            )
+        ]
+    )
+    record_path = tmp_path / f"response-model-{requested_model or 'writer'}-{case}.jsonl"
+    transport = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=record_path,
+        available_routes=["opencode"],
+        gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        gateway_token="injected-token",
+        gateway_stream=stream,
+        approved_rate_card=_gateway_rate_card("opencode", wire_model),
+        input_token_counter=_TrustedCounter(),
+        max_output_tokens=24000,
+        input_rate_units_per_token=2,
+        output_rate_units_per_token=10,
+        approved_ceiling_units=5_000_000,
+        requested_model=requested_model,
+    )
+    assert transport.pinned_model == wire_model
+    assert transport.configured_model == configured_model
+    request = {
+        "system": "system instructions",
+        "user": "user instructions",
+        "payload": {
+            "temperature": 0.4,
+            "max_tokens": 24000,
+            "response_format": {"type": "json_object"},
+        },
+        "model": wire_model,
+    }
+    if case == "configured":
+        response = transport(request)
+        assert response["model"] == configured_model
+        assert stream.calls[0]["json"]["model"] == wire_model
+        events = read_record_events(record_path)
+        assert [event["state"] for event in events] == ["reserved", "settled"]
+    else:
+        with pytest.raises(BoundedTransportError) as exc:
+            transport(request)
+        assert exc.value.code == "response_model_mismatch"
+        assert stream.calls[0]["json"]["model"] == wire_model
+        events = read_record_events(record_path)
+        assert [event["state"] for event in events] == ["reserved", "ambiguous"]
+        assert events[1]["reason"] == "response_model_mismatch"
+
+
 def test_gateway_route_selection_refuses_unknown_chain_before_record(
     tmp_path, monkeypatch
 ):
@@ -1855,7 +1948,7 @@ def test_gateway_replay_does_not_fallback_on_ambiguous_charge(tmp_path):
         "data: "
         + json.dumps(
             {
-                "model": expected_model,
+                "model": "deepseek-v4.1-flash",
                 "choices": [{"delta": {"content": "partial draft"}}],
             }
         )
@@ -2067,7 +2160,7 @@ def test_gateway_replay_requires_single_choice_index_zero(
     content = json.dumps(payload, ensure_ascii=False)
     events = [
         {
-            "model": "custom-opencode-go/deepseek-v4.1-flash",
+            "model": "deepseek-v4.1-flash",
             "choices": [
                 {
                     **choice,
@@ -2082,7 +2175,7 @@ def test_gateway_replay_requires_single_choice_index_zero(
             ],
         },
         {
-            "model": "custom-opencode-go/deepseek-v4.1-flash",
+            "model": "deepseek-v4.1-flash",
             "choices": [],
             "usage": {
                 "prompt_tokens": 900,
@@ -2141,11 +2234,12 @@ def test_gateway_replay_requires_final_usage_trailer_after_finish(
     payload = _held_draft_payload(
         passage["quote"], passage["sourceId"], suffix="usage-trailer"
     )
-    model = "custom-opencode-go/deepseek-v4.1-flash"
+    wire_model = "custom-opencode-go/deepseek-v4.1-flash"
+    response_model = "deepseek-v4.1-flash"
     content = json.dumps(payload, ensure_ascii=False)
     events = [
         {
-            "model": model,
+            "model": response_model,
             "choices": [
                 {
                     "index": 0,
@@ -2155,11 +2249,11 @@ def test_gateway_replay_requires_final_usage_trailer_after_finish(
             ],
         },
         {
-            "model": model,
+            "model": response_model,
             "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
         },
         *[
-            {"model": model, **event}
+            {"model": response_model, **event}
             for event in tail_events
         ],
     ]
@@ -2173,7 +2267,7 @@ def test_gateway_replay_requires_final_usage_trailer_after_finish(
         gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
         gateway_token="injected-token",
         gateway_stream=stream,
-        approved_rate_card=_gateway_rate_card("opencode", model),
+        approved_rate_card=_gateway_rate_card("opencode", wire_model),
         input_token_counter=_TrustedCounter(),
         max_output_tokens=24000,
         input_rate_units_per_token=2,
@@ -2545,8 +2639,10 @@ def _review_gateway_bundle(
     if stage_ceilings:
         ceilings.update(stage_ceilings)
     budget = ReplayAggregateBudget(approved_ceiling_units=aggregate_ceiling)
-    writer_model = llm.gateway_model(route, llm.PROVIDERS[route][1])
-    checker_model = llm.gateway_model(route, pin["checker"]["model"])
+    writer_response_model = llm.PROVIDERS[route][1]
+    checker_response_model = pin["checker"]["model"]
+    writer_model = llm.gateway_model(route, writer_response_model)
+    checker_model = llm.gateway_model(route, checker_response_model)
     rate_card = {
         route: {
             writer_model: {
@@ -2577,9 +2673,10 @@ def _review_gateway_bundle(
     )
 
     def base_handler(index, body, _call):
-        model = body["model"]
         if index == 0:
-            return _gateway_response_for_payload(draft_payload, model=model)
+            return _gateway_response_for_payload(
+                draft_payload, model=writer_response_model
+            )
         request = json.loads(body["messages"][1]["content"])
         if index == 1 and request.get("version") == "extraction/1":
             response = _extraction_response_for_replay(request, quote)
@@ -2587,7 +2684,9 @@ def _review_gateway_bundle(
             response = _review_response_for_replay(request, quote)
         else:
             raise AssertionError(f"unexpected replay gateway request {request!r}")
-        return _gateway_response_for_payload(response, model=model)
+        return _gateway_response_for_payload(
+            response, model=checker_response_model
+        )
 
     effective_handler = base_handler if handler is None else handler
     stream = _ReviewGatewayStream(effective_handler)
@@ -2637,6 +2736,8 @@ def _review_gateway_bundle(
         "points": points,
         "writer_model": writer_model,
         "checker_model": checker_model,
+        "writer_response_model": writer_response_model,
+        "checker_response_model": checker_response_model,
         "model_metadata": model_metadata,
         "quote": quote,
         "draft_payload": draft_payload,
@@ -2901,12 +3002,15 @@ def test_review_replay_bad_extraction_response_stays_held_without_review_request
             return stream_holder["base"](index, body, call)
         return _GatewayStreamResponse(
             chunks=_gateway_sse_chunks(
-                _sse_content("{broken", model=body["model"])
+                _sse_content(
+                    "{broken", model=stream_holder["checker_response_model"]
+                )
             )
         )
 
     bundle = _review_gateway_bundle(tmp_path, probe, handler=handler, prefix="extract-fail")
     stream_holder["base"] = bundle["base_handler"]
+    stream_holder["checker_response_model"] = bundle["checker_response_model"]
     result = dec7_replay.run_isolated_commissioned_draft(
         probe,
         tmp_path / "work-extract-fail",
@@ -2945,11 +3049,14 @@ def test_review_replay_bad_citation_response_fails_closed_held(tmp_path):
         request = json.loads(body["messages"][1]["content"])
         response = _review_response_for_replay(request, stream_holder["quote"])
         response["assertions"][0]["citations"][0]["end"] -= 1
-        return _gateway_response_for_payload(response, model=body["model"])
+        return _gateway_response_for_payload(
+            response, model=stream_holder["checker_response_model"]
+        )
 
     bundle = _review_gateway_bundle(tmp_path, probe, handler=handler, prefix="citation-fail")
     stream_holder["base"] = bundle["base_handler"]
     stream_holder["quote"] = bundle["quote"]
+    stream_holder["checker_response_model"] = bundle["checker_response_model"]
     result = dec7_replay.run_isolated_commissioned_draft(
         probe,
         tmp_path / "work-citation-fail",

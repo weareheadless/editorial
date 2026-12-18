@@ -187,6 +187,9 @@ def test_wrapper_and_restart_cannot_reuse_the_same_run_record(tmp_path):
         ({"pinned_model": ""}, "invalid_budget_config"),
         ({"pinned_model": "bad model!"}, "invalid_budget_config"),
         ({"pinned_model": 123}, "invalid_budget_config"),
+        ({"configured_model": ""}, "invalid_budget_config"),
+        ({"configured_model": "bad model!"}, "invalid_budget_config"),
+        ({"configured_model": 123}, "invalid_budget_config"),
         ({"request_input_token_upper_bound": 0}, "invalid_budget_config"),
         ({"request_input_token_upper_bound": -1}, "invalid_budget_config"),
         ({"request_input_token_upper_bound": True}, "invalid_budget_config"),
@@ -490,6 +493,86 @@ def _bad_responses():
             "total_usage_mismatch",
         ),
     ]
+
+
+def test_response_model_must_equal_configured_unprefixed_model_not_wire_model(
+    tmp_path,
+):
+    wire_model = "custom-opencode-go/glm-5.3-flash"
+    configured_model = "glm-5.3-flash"
+    request = _with_request(model=wire_model)
+    digest = request_digest(request)
+
+    def build(response_model, name):
+        response = copy.deepcopy(RESPONSE)
+        if response_model is _DELETE:
+            response.pop("model", None)
+        else:
+            response["model"] = response_model
+        inner = _Inner(response)
+        transport = BoundedSingleUseTransport(
+            inner=inner,
+            run_record_path=tmp_path / name,
+            pinned_model=wire_model,
+            configured_model=configured_model,
+            approved_request_digest=digest,
+            request_input_token_upper_bound=100,
+            max_output_tokens=100,
+            input_rate_units_per_token=3,
+            output_rate_units_per_token=7,
+            approved_ceiling_units=1000,
+        )
+        return transport, inner
+
+    transport, inner = build(configured_model, "configured-unprefixed.jsonl")
+    response = transport(request)
+    assert response["model"] == configured_model
+    assert transport.request["model"] == wire_model
+    assert transport.pinned_model == wire_model
+    assert transport.configured_model == configured_model
+    assert transport.call_count == 1
+    assert inner.calls == [request]
+    events = read_record_events(transport.record_path)
+    assert [event["state"] for event in events] == ["reserved", "settled"]
+    assert events[0]["pinned_model"] == wire_model
+
+    for label, response_model in (
+        ("prefixed-wire", wire_model),
+        ("other-model", "other-model"),
+        ("missing-model", _DELETE),
+    ):
+        transport, inner = build(response_model, f"{label}.jsonl")
+        with pytest.raises(BoundedTransportError) as exc:
+            transport(request)
+        assert exc.value.code == "response_model_mismatch", label
+        assert transport.response is None
+        assert transport.call_count == 1
+        assert len(inner.calls) == 1
+        events = read_record_events(transport.record_path)
+        assert [event["state"] for event in events] == ["reserved", "ambiguous"]
+        assert events[1]["reason"] == "response_model_mismatch"
+
+
+def test_response_model_accepts_prefixed_id_only_when_it_is_configured_model(tmp_path):
+    request = _with_request(model=MODEL)
+    transport = _transport(tmp_path, _Inner(), configured_model=MODEL)
+    response = transport(request)
+    assert response["model"] == MODEL
+    assert transport.configured_model == MODEL
+
+    response = copy.deepcopy(RESPONSE)
+    response["model"] = "custom-opencode-go/" + MODEL
+    transport = _transport(
+        tmp_path,
+        _Inner(response),
+        name="prefixed.jsonl",
+        configured_model=MODEL,
+    )
+    with pytest.raises(BoundedTransportError) as exc:
+        transport(request)
+    assert exc.value.code == "response_model_mismatch"
+    events = read_record_events(transport.record_path)
+    assert events[1]["reason"] == "response_model_mismatch"
 
 
 @pytest.mark.parametrize(("label", "bad_response", "code"), _bad_responses())

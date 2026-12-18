@@ -426,7 +426,11 @@ def build_bounded_gateway_transport(
     checker pin); ``None`` keeps the static chain model used by the writer. Its
     exact prefixed wire model (``gateway_model(route, model)``) must have an
     explicitly approved rate-card entry matching the supplied integer rates
-    before reservation. Optional ``approved_model_metadata`` binds that exact
+    before reservation. The request carries that exact prefixed wire model,
+    while the response ``model`` must equal the configured unprefixed logical
+    model (``base_model``) exactly; any other response model is rejected as
+    ``response_model_mismatch`` without prefix stripping or fuzzy matching.
+    Optional ``approved_model_metadata`` binds that exact
     selected route and full wire model to a host-approved family string
     independently of any caller pin; the resolved family is recorded with the
     transport/run record and required for reviewed replay. That
@@ -468,6 +472,7 @@ def build_bounded_gateway_transport(
     ):
         raise ReplayBlocked("gateway model pin invalid")
     pinned_model = llm.gateway_model(route, base_model)
+    configured_model = base_model
     model_family = (
         _approved_gateway_model_family(
             approved_model_metadata,
@@ -526,6 +531,7 @@ def build_bounded_gateway_transport(
         inner=inner,
         run_record_path=run_record_path,
         pinned_model=pinned_model,
+        configured_model=configured_model,
         pinned_route=route,
         pinned_family=model_family,
         input_token_counter=input_token_counter,
@@ -965,7 +971,7 @@ def model_call_paths() -> dict[str, Any]:
             "factory": "editorial.providers.writer.OpenAIWriter",
             "normal_path": "build_writer(settings) resolves shared LLM_KEYS_FILE/gateway/explicit key providers -> llm.chat with retries",
             "replay_path": "OpenAIWriter(model=<pinned>, providers=[], model_transport=BoundedSingleUseTransport(...)) one injected single call: real prompts + parsing, normal defaults temperature=0.4/max_tokens=24000/response_format=json_object, no ambient config, fallback or retry; build_bounded_gateway_transport binds the inner call to llm.gateway_chat_completion via the canonical https://gateway.ai.cloudflare.com/v1/<account>/weareheadless URL, explicit injected route availability (fixed OpenCode -> CommandCode -> OpenRouter order), approved route+wire-model rate card checked before reservation, injected stream, replay-only stream_options.include_usage=true, strict replay single-choice/index SSE validation, no ambient/direct keys or provider override",
-            "transport_requirement": "BoundedSingleUseTransport only: explicit pinned_model (no default), optional pinned_route recorded with it, input bound bound to an approved_request_digest of the exact canonical {system,user,payload,model} request or to a trusted input_token_counter invoked on that exact canonical request before dispatch, max_output_tokens, validated nonnegative integer rate units, positive approved_ceiling_units; conservative pre-dispatch reservation in an exclusive run record; verifies response model, single choice, finish_reason=stop, message content, usage, total_tokens and actual integer-unit cost before draft acceptance; changed prompt/model/limits cannot reuse an approved binding; authorized/metered booleans alone are refused",
+            "transport_requirement": "BoundedSingleUseTransport only: explicit pinned_model (no default), optional pinned_route recorded with it, input bound bound to an approved_request_digest of the exact canonical {system,user,payload,model} request or to a trusted input_token_counter invoked on that exact canonical request before dispatch, max_output_tokens, validated nonnegative integer rate units, positive approved_ceiling_units; conservative pre-dispatch reservation in an exclusive run record; verifies response model equals the configured unprefixed logical model while the request uses the pinned wire model, single choice, finish_reason=stop, message content, usage, total_tokens and actual integer-unit cost before draft acceptance; changed prompt/model/limits cannot reuse an approved binding; authorized/metered booleans alone are refused",
             "forbidden_outputs": ["FakeWriter", "WriterOutput", "FeeReplayWriter", "custom _call doubles"],
         },
         "independent_review": {
