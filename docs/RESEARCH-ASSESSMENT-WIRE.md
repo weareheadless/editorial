@@ -131,6 +131,73 @@ the real `build_research_commissioning_input` and then the real existing
 `reporting_packet.build_reporting_packet` decision; it never returns an
 approval, publish instruction, artifact, evidence body or provider prose.
 
+## Independent-provenance fixture and coverage outcomes
+
+`tests/fixtures/research_api/findings_independent_provenance.json` is copied
+byte-identically from the shared provider repository at commit
+`37fc3582260de22c3dae330cb41be733604f1d5e` (`37fc358`, "Add independent-provenance
+API fixture"), sha256
+`0e5dcefc7e6edf4b2892128a4084904998a0f052b03b69db4d85f44efd4766ab`. Its two
+retained primary sources have distinct URLs/provenance roots, so the existing
+commissioning policy can reach actionable outcomes instead of the single-source
+`needs_reporting` / `insufficient_independent_provenance` result.
+
+The HTTP test pins an independent synthetic trusted context for this run:
+tenant `t_api_fixture`, site `s_api_fixture`, profile revision `4`, the
+fixture's profile hash, `topic_identity`
+`cinderport:inner-harbour-berthing-fees:2027`, expected companion digest
+`sha256:6aede16e4613bb855c99fc374460c0ff14bb9f65724dbbede7454024e35f9490`,
+and the same handoff envelope digest. The trusted coverage snapshot is synthetic
+and supplied only by the resolver, never by the request:
+
+| Trusted coverage snapshot | HTTP decision | Reason |
+|---|---|---|
+| Complete, verified empty (`complete=True`, no items) | `new` | `new_topic_uncovered` |
+| Hypothetical same-key older-tariff fact (not a realistic prior snapshot) | `update_existing` | `update_existing_fact_differs` |
+| Realistic prior snapshot: same topic, older tariff under a distinct prior content-derived fact key | `update_existing` | `update_existing_missing_facts` |
+| Identical current statement under an unrelated fact key only | `update_existing` | `update_existing_missing_facts` |
+| Topic match with the accurate finding fact under the current finding key | `skip` | `skip_coverage_current` |
+| Absent (`coverage=None`) | `needs_reporting` | `unknown_coverage` |
+| Incomplete (`complete=False`) | `needs_reporting` | `unknown_coverage` |
+| Scope-mismatched snapshot | `needs_reporting` | `scope_mismatch` |
+
+For the realistic prior-snapshot and unrelated-key cases, the test also checks
+the underlying commissioning decision target directly: `target.canonical_id`
+is the matched coverage item and `target.revision` is preserved exactly (the
+synthetic prior revision is not replaced with a guessed or current revision).
+The HTTP response remains minimal and does not expose target details.
+
+The fixture's bounded uncertainty and advice stay non-fact material:
+`unresolvedQuestions` / `unresolved_questions` (the outer waiting-pontoon
+coverage question), `counterevidence` (the unadopted £61 proposal) and
+`businessImplications` (budget/confirm advice) remain separate adapter material
+and are never promoted to manifest facts, provenance fact values, observations
+or the HTTP response. The response remains the minimal decision object; the
+test also asserts unchanged SQLite row counts, unchanged artifact files and no
+network/research/writer/adapter calls.
+
+Current policy gaps observed and deliberately not changed in this slice:
+
+- Absent, incomplete or scope-mismatched coverage is a terminal policy
+  `needs_reporting` decision (`unknown_coverage`, `scope_mismatch`) returned with
+  HTTP `200`, not the route's explicit `hold` decision. A caller that needs to
+  distinguish "coverage unavailable/untrustworthy" from other editorial holds
+  must inspect `decision` and `reason`; no policy change is made here.
+- Policy fact keys are opaque and the adapter uses the content-derived finding
+  id as the required fact key. The same-key older-tariff row is explicitly a
+  hypothetical policy-only exercise to reach `update_existing_fact_differs`. A
+  realistic prior snapshot has the same canonical topic but keys its older
+  tariff by the prior finding's distinct content-derived key; current policy
+  still returns `update_existing`, with `update_existing_missing_facts`, and
+  preserves the matched target revision. This is a policy/adapter fact-key
+  limitation, not changed by this test/docs slice.
+- The policy matches opaque fact keys and exact canonical fact values; it does
+  not perform semantic statement matching or deduplication. The regression test
+  demonstrates that even a byte-identical current statement stored under an
+  unrelated fact key alone still yields `update_existing` /
+  `update_existing_missing_facts`, not `skip_coverage_current`. No speculative
+  semantic matching or runtime change is added here.
+
 ## Status codes
 
 | Status | Meaning |
