@@ -1,0 +1,187 @@
+{
+  "schemaVersion": "research-api-fixture/1",
+  "scenario": "findings",
+  "tenantId": "t_api_fixture",
+  "runId": "run_api_fixture_findings",
+  "requests": {
+    "legacy": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_api_fixture_findings?tenantId=t_api_fixture"
+    },
+    "companion": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_api_fixture_findings?tenantId=t_api_fixture&view=market-intelligence"
+    }
+  },
+  "legacy": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "research-run/1",
+      "kind": "research_result",
+      "runId": "run_api_fixture_findings",
+      "tenantId": "t_api_fixture",
+      "siteId": "s_api_fixture",
+      "purpose": "market",
+      "question": "What changed in Northport market-stall licence fees for independent traders in 2027, and what should they budget for?",
+      "status": "completed",
+      "startedAt": "2027-04-05T09:00:00.000Z",
+      "finishedAt": "2027-04-05T09:00:00.000Z",
+      "providers": [
+        {
+          "name": "deepseek",
+          "version": "market-analyst-turn.v1",
+          "calls": 5,
+          "model": "deepseek-v4.1-flash"
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "deepseek:95317cd4f3877c88",
+          "kind": "search",
+          "url": "https://northport.example/records/market-stall-licence-fee-order-2027",
+          "title": "Northport 2027 market-stall licence fee order for independent traders",
+          "publisher": "City of Northport",
+          "publishedAt": "2027-01-15T00:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:6d1e3f4c50b6d62764c7d0109b9db0f589c0988cbda58f2c0bdd0122ebd08ddf",
+          "language": null,
+          "query": null,
+          "excerpt": "Northport's 2027 market-stall licence fee order fixes the independent trader daily fee at £11 from 1 February 2027 for town-centre pitches and requires annual registration. The order states that seasonal traders using fewer than three market days a month must still register, but it does not publish a separate prorated registration amount. Earlier trade coverage had described a proposed £9 daily fee; the final order does not adopt that rate.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        }
+      ],
+      "findings": [
+        {
+          "findingId": "find:468c30155cc0221d",
+          "statement": "Northport's 2027 market-stall licence fee order sets the independent-trader daily fee at £11 from 1 February 2027 for town-centre pitches and requires annual registration.",
+          "sourceIds": [
+            "deepseek:95317cd4f3877c88"
+          ],
+          "observedAt": "2027-04-05T09:00:00.000Z"
+        }
+      ],
+      "gaps": [],
+      "coverage": {
+        "queries": 1,
+        "sourcesConsidered": 1,
+        "sourcesKept": 1,
+        "truncated": false
+      },
+      "cost": {
+        "costUsd": 0.1419,
+        "providerCalls": 5,
+        "wallSeconds": 0
+      },
+      "error": null
+    }
+  },
+  "companion": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "market-intelligence/1",
+      "kind": "market_intelligence",
+      "researchResultDigest": "sha256:fcc09027761c2974ce77aa82686a0a4afc08f2f25beea8c03ccc107fdac8bfa8",
+      "assignment": {
+        "identity": {
+          "tenantId": "t_api_fixture",
+          "siteId": "s_api_fixture",
+          "runId": "run_api_fixture_findings"
+        },
+        "question": "What changed in Northport market-stall licence fees for independent traders in 2027, and what should they budget for?",
+        "purpose": "market",
+        "profile": {
+          "revision": 4,
+          "hash": "sha256:a1c07953f5df8cab7a662e75146056db112353fd48c48898be85f3ef4ed427d9"
+        },
+        "scope": {
+          "market": "Northport",
+          "geography": "Northport town centre"
+        },
+        "queryConstraints": {
+          "market": "Northport",
+          "city": null,
+          "neighborhoods": [],
+          "topics": [
+            "market stall licence fees"
+          ],
+          "languages": [
+            "en"
+          ]
+        },
+        "time": {
+          "from": "2026-12-01T00:00:00.000Z",
+          "to": "2027-02-01T00:00:00.000Z",
+          "asOf": "2027-04-05T08:55:00.000Z"
+        }
+      },
+      "investigation": {
+        "id": "inv_2b4ba243e9fcfbe7",
+        "status": "report",
+        "outcome": "findings",
+        "stopReason": null,
+        "rounds": 3,
+        "unresolvedQuestions": [
+          "Whether Northport prorates the annual registration amount for seasonal traders using fewer than three market days a month remains unresolved."
+        ]
+      },
+      "report": {
+        "outcome": "findings",
+        "findings": [
+          {
+            "findingId": "mkt_find:1675a65bbf8056da5e50ec63",
+            "statement": "Northport's 2027 market-stall licence fee order sets the independent-trader daily fee at £11 from 1 February 2027 for town-centre pitches and requires annual registration.",
+            "whatChanged": "The City of Northport fixed an £11 town-centre daily market-stall fee from 1 February 2027 and added an annual registration requirement.",
+            "affectedSegments": [
+              "Independent market-stall traders in Northport town centre",
+              "Seasonal traders operating fewer than three market days a month"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_4817c55d6864db8b"
+            ]
+          }
+        ],
+        "whatChanged": [
+          "The 2027 order fixes the independent-trader daily fee at £11 from 1 February 2027."
+        ],
+        "affectedSegments": [
+          "Independent market-stall traders in Northport town centre",
+          "Seasonal traders operating fewer than three market days a month"
+        ],
+        "comparisonBaseline": null,
+        "businessImplications": [
+          "Independent traders should budget £11 per town-centre market day from 1 February 2027 and confirm annual registration timing before their first February market.",
+          "Seasonal traders should model annual registration as a fixed overhead because the order does not publish a prorated seasonal amount."
+        ],
+        "confidence": "medium",
+        "counterevidence": [
+          "Earlier trade coverage had described a proposed £9 daily fee, but the final order read here does not adopt that rate."
+        ],
+        "unresolvedConflicts": [],
+        "unresolvedQuestions": [
+          "Whether Northport prorates the annual registration amount for seasonal traders using fewer than three market days a month remains unresolved."
+        ],
+        "sourceRefs": [
+          "ev_4817c55d6864db8b"
+        ]
+      },
+      "readSources": [
+        {
+          "ref": "ev_4817c55d6864db8b",
+          "sourceId": "deepseek:95317cd4f3877c88",
+          "url": "https://northport.example/records/market-stall-licence-fee-order-2027",
+          "contentHash": "sha256:6d1e3f4c50b6d62764c7d0109b9db0f589c0988cbda58f2c0bdd0122ebd08ddf",
+          "excerptDigest": "sha256:6d1e3f4c50b6d62764c7d0109b9db0f589c0988cbda58f2c0bdd0122ebd08ddf",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 444
+          }
+        }
+      ]
+    }
+  }
+}

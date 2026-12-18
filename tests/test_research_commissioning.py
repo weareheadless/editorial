@@ -1,0 +1,1130 @@
+"""Offline Editorial adapter for authenticated provider research GET captures.
+
+Test data is copied verbatim from the shared evidence-provider commit
+``0708936201815fce64898565eff7425b30e179c5`` (``0708936``) at
+``fixtures/research-api/{findings,missing_companion,needs_research,no_material_change}.json``.
+The adapter is pure and unwired: these tests prove validation, fact/non-fact
+separation, outcome mapping and compatibility with the existing commissioning
+packet builder, with zero network, research, writer or adapter calls.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import socket
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from editorial import commissioning
+from editorial.models import Brief, Post, PostState
+from editorial.providers import research as research_module
+from editorial.providers import writer as writer_module
+from editorial.providers.commission import (
+    CoverageItem,
+    CoverageSnapshot,
+    Scope,
+)
+from editorial.providers.reporting_packet import (
+    ReportingPacketInputs,
+    build_reporting_packet,
+    canonical_json,
+    hash_manifest,
+)
+
+from editorial.adapters.filesystem import FilesystemAdapter
+from editorial.providers.research_commissioning import (
+    STATUS_CONSIDERATION,
+    STATUS_HOLD,
+    STATUS_SKIP,
+    build_research_commissioning_input,
+)
+
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "research_api"
+FIXTURE_SHA256 = {
+    "findings": "935d2be029de57b857d125c8496fbd40cb110f3960aa72a46f7198d010adab70",
+    "missing_companion": "4f8775a3691dd396db6b62d79de18535d69abfc84c6eb8f363d872b8fef1a850",
+    "needs_research": "cb051c36b9c5e3e56952812b50e0aeac6a1c707b615fd31d99c4f69989f55ec5",
+    "no_material_change": "9ea19eb0f8117daf5b3f8cb0514d5c9d9610d5fdf58368ecf219dab02190732f",
+}
+TENANT = "t_api_fixture"
+SITE = "s_api_fixture"
+PROFILE_REVISION = 4
+PROFILE_HASH = "sha256:a1c07953f5df8cab7a662e75146056db112353fd48c48898be85f3ef4ed427d9"
+PROFILE_ID = "p_northport_desk"
+TOPIC = "northport:market-stall-fees:2027"
+ASSIGNMENT_ID = "post_api_fixture"
+AS_OF = datetime(2027, 4, 5, 10, 0, tzinfo=timezone.utc)
+CONTEXT_EXPIRY = datetime(2027, 4, 6, 10, 0, tzinfo=timezone.utc)
+
+# Generated independently with the provider's JS canonicalization at commit
+# 0708936: digestResearchResult / digestMarketIntelligenceEnvelope (canonicalJson
+# over zod-parsed fixtures). Do not derive these from Python canonicalization.
+LEGACY_DIGESTS = {
+    "findings": "sha256:fcc09027761c2974ce77aa82686a0a4afc08f2f25beea8c03ccc107fdac8bfa8",
+    "missing_companion": "sha256:a0c8b8ec1ff83176b858cbe0af1fa7dbbeaaf6e47c8475b8126e4d790ef80c54",
+    "needs_research": "sha256:f46534fcec13fbfbd19452b8eb4e11dd40850495010897af5ebd10f0c1e4fb5b",
+    "no_material_change": "sha256:30ca9ca4b945f1b2ed813ca0089146caa78e759c8238584bb078535c9bf548c5",
+}
+COMPANION_DIGESTS = {
+    "findings": "sha256:8fedc9869fcd2797b5fbbf504405cd663d5f6a14ceef9428140e64a97be380ef",
+    "needs_research": "sha256:fdcb41958503572043cbfb17695444b0dbfa488cad0ff00e40bff85ad6b67671",
+    "no_material_change": "sha256:07e8a963c4f1877e6dd5a44ec5733a80b47fa0fc7d173d1859e22a0139cef16a",
+}
+# Independent JS digestResearchResult outputs for two deterministic legacy
+# mutations used only to keep paired digests consistent in negative tests.
+MUTATED_EDITED_STATEMENT_LEGACY_DIGEST = (
+    "sha256:524659184464b91afb94b7db5e13e1d80953c4934620b50ac42ce143485a1d65"
+)
+MUTATED_CONTENT_HASH_LEGACY_DIGEST = (
+    "sha256:0ee7129a2d674ac2af53cfd4b4ce18d3d65443dd1e5ef5be692b66267e7a694d"
+)
+
+
+@pytest.fixture(autouse=True)
+def deny_external(monkeypatch):
+    """Every forbidden side effect is recorded and raises immediately."""
+
+    calls: list[str] = []
+
+    def deny(label: str):
+        def _deny(*_args, **_kwargs):
+            calls.append(label)
+            raise AssertionError(f"forbidden external call: {label}")
+
+        return _deny
+
+    monkeypatch.setattr(socket.socket, "connect", deny("socket.connect"))
+    monkeypatch.setattr(socket.socket, "connect_ex", deny("socket.connect_ex"))
+    monkeypatch.setattr(socket, "create_connection", deny("socket.create_connection"))
+    monkeypatch.setattr(socket, "getaddrinfo", deny("socket.getaddrinfo"))
+    monkeypatch.setattr(research_module, "gather", deny("research.gather"))
+    monkeypatch.setattr(research_module, "_post_json", deny("research._post_json"))
+    monkeypatch.setattr(writer_module.OpenAIWriter, "_call", deny("writer._call"))
+    monkeypatch.setattr(writer_module.FakeWriter, "write", deny("fake_writer.write"))
+    monkeypatch.setattr(FilesystemAdapter, "publish", deny("adapter.publish"))
+    yield calls
+
+
+def load(name: str) -> dict:
+    return json.loads((FIXTURE_DIR / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def text_digest(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def base_kwargs(fixture: dict, **overrides) -> dict:
+    legacy = fixture.get("legacy")
+    body = legacy.get("body") if isinstance(legacy, dict) else None
+    scenario = fixture.get("scenario")
+    values = {
+        "tenant": fixture["tenantId"],
+        "site_id": body.get("siteId") if isinstance(body, dict) else SITE,
+        "run_id": fixture["runId"],
+        "profile_revision": PROFILE_REVISION,
+        "profile_hash": PROFILE_HASH,
+        "assignment_id": ASSIGNMENT_ID,
+        "purpose": "article",
+        "topic_identity": TOPIC,
+        "profile_id": PROFILE_ID,
+        "context_expiry": CONTEXT_EXPIRY,
+        "as_of": AS_OF,
+        "expected_companion_digest": COMPANION_DIGESTS.get(scenario),
+    }
+    values.update(overrides)
+    return values
+
+
+def invoke(fixture: dict, *, legacy=None, companion=None, **overrides):
+    return build_research_commissioning_input(
+        fixture["legacy"] if legacy is None else legacy,
+        fixture["companion"] if companion is None else companion,
+        **base_kwargs(fixture, **overrides),
+    )
+
+
+def empty_coverage() -> CoverageSnapshot:
+    return CoverageSnapshot(
+        snapshot_id="cov_api_1",
+        revision="cov_rev_1",
+        scope=Scope(TENANT, SITE),
+        items=(),
+        complete=True,
+    )
+
+
+def post_for(inputs: ReportingPacketInputs, question: str) -> Post:
+    brief = Brief.model_validate(
+        {
+            "tenant": TENANT,
+            "destination": {
+                "adapter": "filesystem",
+                "site_id": SITE,
+                "domain": "northport.example",
+            },
+            "deliverable": "article",
+            "locales": ["en"],
+            "target": {"mode": "new"},
+            "metadata": {"topic_identity": TOPIC},
+            "topic": {
+                "question": question,
+                "angle": "What the provider read says.",
+                "primary_keyword": "market stall licence fees",
+            },
+            "evidence": {"manifest_hash": inputs.expected.manifest_hash, "min_sources": 1},
+            "policy": {
+                "approval": "none",
+                "publish": False,
+                "min_words": 40,
+                "fact_check_rounds": 0,
+            },
+        }
+    )
+    return Post(
+        id=inputs.assignment_id,
+        tenant=TENANT,
+        state=PostState.QUEUED,
+        brief=brief,
+    )
+
+
+def assert_held(result, reason: str | None = None) -> None:
+    assert result.status == STATUS_HOLD
+    assert result.held is True
+    assert result.consideration is False
+    assert result.skipped is False
+    assert result.inputs is None
+    assert result.facts == ()
+    assert result.retryable is False
+    if reason is not None:
+        assert result.reason == reason
+
+
+# -- fixture provenance --------------------------------------------------------
+
+
+def test_vendor_captures_are_verbatim_from_commit_0708936():
+    for name, expected_hash in FIXTURE_SHA256.items():
+        raw = (FIXTURE_DIR / f"{name}.json").read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == expected_hash
+        fixture = json.loads(raw)
+        assert fixture["schemaVersion"] == "research-api-fixture/1"
+        assert fixture["scenario"] == name
+        assert fixture["tenantId"] == TENANT
+        assert fixture["requests"]["legacy"]["method"] == "GET"
+        assert fixture["requests"]["companion"]["method"] == "GET"
+        assert "view=market-intelligence" in fixture["requests"]["companion"]["path"]
+    readme = (FIXTURE_DIR / "README.md").read_text(encoding="utf-8")
+    assert "0708936201815fce64898565eff7425b30e179c5" in readme
+    assert "0708936" in __doc__
+
+
+# -- findings consideration input ---------------------------------------------
+
+
+def test_findings_build_validated_consideration_input_compatible_with_commissioning():
+    fixture = load("findings")
+    result = invoke(fixture)
+
+    assert result.status == STATUS_CONSIDERATION
+    assert result.consideration is True
+    assert result.held is False
+    assert result.skipped is False
+    assert result.reason == "findings_for_consideration"
+    assert result.missing_refs == ()
+    assert result.terminal is False
+    assert result.retryable is False
+
+    provenance = result.provenance
+    assert provenance is not None
+    assert provenance.tenant == TENANT
+    assert provenance.site_id == SITE
+    assert provenance.run_id == fixture["runId"]
+    assert provenance.profile_revision == PROFILE_REVISION
+    assert provenance.profile_hash == PROFILE_HASH
+    assert provenance.legacy_status == "completed"
+    assert provenance.legacy_digest == fixture["companion"]["body"]["researchResultDigest"]
+    assert provenance.legacy_digest == LEGACY_DIGESTS["findings"]
+    assert provenance.companion_digest == COMPANION_DIGESTS["findings"]
+    assert provenance.investigation_id == "inv_2b4ba243e9fcfbe7"
+    assert provenance.finding_ids == ("mkt_find:1675a65bbf8056da5e50ec63",)
+
+    assert len(result.facts) == 1
+    fact = result.facts[0]
+    companion = fixture["companion"]["body"]
+    report = companion["report"]
+    legacy_finding = fixture["legacy"]["body"]["findings"][0]
+    legacy_source = fixture["legacy"]["body"]["sources"][0]
+    assert fact.finding_id == report["findings"][0]["findingId"]
+    assert fact.legacy_finding_id == legacy_finding["findingId"]
+    assert fact.statement == report["findings"][0]["statement"]
+    assert fact.source_refs == ("ev_4817c55d6864db8b",)
+    assert fact.source_ids == ("deepseek:95317cd4f3877c88",)
+    assert fact.observed_at == legacy_finding["observedAt"]
+    assert len(fact.citations) == 1
+    citation = fact.citations[0]
+    assert citation.ref == "ev_4817c55d6864db8b"
+    assert citation.passage_id == citation.ref
+    assert citation.source_id == legacy_source["sourceId"]
+    assert citation.url == legacy_source["url"]
+    assert citation.content_hash == legacy_source["contentHash"]
+    assert citation.excerpt_digest == text_digest(legacy_source["excerpt"])
+    assert citation.excerpt_digest == companion["readSources"][0]["excerptDigest"]
+    assert citation.excerpt == legacy_source["excerpt"]
+    assert citation.quote_start == 0
+    assert citation.quote_end == len(legacy_source["excerpt"])
+    assert citation.selection_kind == "complete_document"
+    assert citation.selection_start == 0
+    assert citation.selection_end == len(legacy_source["excerpt"])
+
+    inputs = result.inputs
+    assert isinstance(inputs, ReportingPacketInputs)
+    assert inputs.assignment_id == ASSIGNMENT_ID
+    manifest = inputs.manifest
+    assert manifest["schemaVersion"] == "manifest/1"
+    assert manifest["id"].startswith("local_evidence_snapshot_")
+    assert manifest["tenantId"] == TENANT
+    assert manifest["siteId"] == SITE
+    assert manifest["purpose"] == "article"
+    assert manifest["hash"] == hash_manifest(manifest) == inputs.expected.manifest_hash
+    assert inputs.expected.manifest_id == manifest["id"]
+    assert inputs.expected.selected_run_ids == (fixture["runId"],)
+    assert manifest["pins"]["context"]["profileId"] == PROFILE_ID
+    assert manifest["pins"]["context"]["profileRevision"] == PROFILE_REVISION
+    assert manifest["pins"]["context"]["profileHash"] == PROFILE_HASH
+    assert manifest["createdAt"] == fixture["legacy"]["body"]["finishedAt"]
+    assert manifest["expiresAt"] == "2027-04-06T10:00:00Z"
+    assert manifest["pins"]["research"] == [
+        {
+            "runId": fixture["runId"],
+            "purpose": "market",
+            "status": "completed",
+            "finishedAt": fixture["legacy"]["body"]["finishedAt"],
+            "costUsd": fixture["legacy"]["body"]["cost"]["costUsd"],
+        }
+    ]
+    assert manifest["scope"] == {
+        "market": "Northport",
+        "city": None,
+        "topics": ["market stall licence fees"],
+        "languages": ["en"],
+        "window": {
+            "from": "2026-12-01T00:00:00.000Z",
+            "to": "2027-02-01T00:00:00.000Z",
+        },
+    }
+    assert manifest["business"] == {}
+    assert manifest["withdrawn"] == []
+    assert manifest["conflicts"] == []
+    assert manifest["gaps"] == []
+    assert len(manifest["passages"]) == 1
+    passage = manifest["passages"][0]
+    assert passage["passageId"] == citation.passage_id
+    assert passage["runId"] == fixture["runId"]
+    assert passage["sourceId"] == citation.source_id
+    assert passage["kind"] == "research"
+    assert passage["url"] == citation.url
+    assert passage["contentHash"] == citation.content_hash
+    assert passage["quote"] == citation.excerpt
+    assert passage["internalUseOnly"] is False
+
+    records = inputs.provenance.records[citation.passage_id]
+    assert len(records) == 1
+    assert records[0].fact.key == fact.finding_id
+    assert records[0].fact.value == fact.statement
+    assert records[0].fact.scope == ""
+    assert records[0].quote_start == 0
+    assert records[0].quote_end == len(citation.excerpt)
+    assert records[0].eligibility == "primary"
+    assert records[0].root == citation.url
+    assert records[0].authority is None
+    assert inputs.provenance.complete is True
+    assert inputs.provenance.manifest_hash == manifest["hash"]
+
+    assert inputs.request.reader_question == fixture["legacy"]["body"]["question"]
+    assert inputs.request.topic_identity == TOPIC
+    assert [(row.key, row.ownership) for row in inputs.request.required_facts] == [
+        (fact.finding_id, "external")
+    ]
+    assert inputs.request.evidence_snapshot_id == manifest["id"]
+
+    post = post_for(inputs, fixture["legacy"]["body"]["question"])
+    assert commissioning.validate_commission_inputs(post, inputs) is None
+
+    coverage_result = invoke(fixture, coverage=empty_coverage())
+    assert coverage_result.consideration
+    coverage_inputs = coverage_result.inputs
+    assert coverage_inputs is not None
+    assert commissioning.validate_commission_inputs(post, coverage_inputs) is None
+    packet = build_reporting_packet(
+        coverage_inputs.manifest,
+        expected=coverage_inputs.expected,
+        request=coverage_inputs.request,
+        provenance=coverage_inputs.provenance,
+    )
+    assert packet.hold is None
+    assert packet.decision is not None
+    assert [source.id for source in packet.sources] == [
+        "deepseek:95317cd4f3877c88"
+    ]
+    assert packet.sources[0].sha256 == legacy_source["contentHash"]
+    assert packet.sources[0].passages == [legacy_source["excerpt"]]
+    assert packet.sources[0].passage_ids == ["ev_4817c55d6864db8b"]
+
+
+def test_expected_companion_digest_matches_authenticated_capture():
+    fixture = load("findings")
+    result = invoke(
+        fixture, expected_companion_digest=COMPANION_DIGESTS["findings"]
+    )
+    assert result.status == STATUS_CONSIDERATION
+    assert result.provenance is not None
+    assert result.provenance.companion_digest == COMPANION_DIGESTS["findings"]
+
+
+@pytest.mark.parametrize("name", ["findings", "missing_companion", "needs_research", "no_material_change"])
+def test_ts_and_python_canonical_digest_parity_matches_pinned_js_digests(name):
+    """Parity proof against independent JS canonicalization at commit 0708936."""
+
+    fixture = load(name)
+    legacy_python_digest = (
+        "sha256:"
+        + hashlib.sha256(
+            canonical_json(fixture["legacy"]["body"]).encode("utf-8")
+        ).hexdigest()
+    )
+    assert legacy_python_digest == LEGACY_DIGESTS[name]
+
+    if name in COMPANION_DIGESTS:
+        companion_python_digest = (
+            "sha256:"
+            + hashlib.sha256(
+                canonical_json(fixture["companion"]["body"]).encode("utf-8")
+            ).hexdigest()
+        )
+        assert companion_python_digest == COMPANION_DIGESTS[name]
+        assert fixture["companion"]["body"]["researchResultDigest"] == LEGACY_DIGESTS[name]
+
+    result = invoke(fixture)
+    if name == "missing_companion":
+        assert result.reason == "companion_missing"
+        return
+    assert result.provenance is not None
+    assert result.provenance.legacy_digest == LEGACY_DIGESTS[name]
+    assert result.provenance.companion_digest == COMPANION_DIGESTS[name]
+    if name == "findings":
+        assert result.consideration is True
+    elif name == "no_material_change":
+        assert result.skipped is True
+    else:
+        assert result.reason == "needs_research"
+
+
+def test_findings_with_existing_coverage_remain_consideration_only():
+    fixture = load("findings")
+    report_fact_key = "mkt_find:1675a65bbf8056da5e50ec63"
+    coverage = CoverageSnapshot(
+        snapshot_id="cov_api_1",
+        revision="cov_rev_1",
+        scope=Scope(TENANT, SITE),
+        items=(
+            CoverageItem(
+                canonical_id="guide_northport_fees",
+                revision="r3",
+                topic_identity=TOPIC,
+                facts=(),
+                locales=("en",),
+            ),
+        ),
+        complete=True,
+    )
+    result = invoke(fixture, coverage=coverage)
+    assert result.consideration and result.inputs is not None
+    packet = build_reporting_packet(
+        result.inputs.manifest,
+        expected=result.inputs.expected,
+        request=result.inputs.request,
+        provenance=result.inputs.provenance,
+    )
+    # Existing policy decides an update/missing provenance; the adapter itself
+    # only supplies consideration material and never writes.
+    assert packet.decision is not None
+    assert result.inputs.request.required_facts[0].key == report_fact_key
+    assert packet.hold is None
+
+
+# -- explicit non-fact separation ---------------------------------------------
+
+
+def test_seasonal_prorating_stays_unknown_and_fixed_overhead_advice_is_not_fact():
+    fixture = load("findings")
+    result = invoke(fixture)
+    assert result.consideration and result.material is not None
+    material = result.material
+
+    assert (
+        "Whether Northport prorates the annual registration amount for seasonal "
+        "traders using fewer than three market days a month remains unresolved."
+    ) in result.unresolved_questions
+    assert any("prorates the annual registration amount" in item for item in result.uncertainty)
+    assert (
+        "Seasonal traders should model annual registration as a fixed overhead "
+        "because the order does not publish a prorated seasonal amount."
+    ) in result.implications
+    assert material.confidence == "medium"
+    assert result.facts[0].confidence == "medium"
+
+    # Facts are exactly the finding statement (citeable observation), never
+    # advice, uncertainty or counterevidence prose.
+    assert [fact.statement for fact in result.facts] == [
+        "Northport's 2027 market-stall licence fee order sets the "
+        "independent-trader daily fee at £11 from 1 February 2027 for "
+        "town-centre pitches and requires annual registration."
+    ]
+    for fact in result.facts:
+        lowered = f"{fact.statement} {fact.what_changed}".lower()
+        assert "fixed overhead" not in lowered
+        assert "should model" not in lowered
+        assert "prorat" not in lowered
+        assert "£9" not in fact.statement
+    assert any("proposed £9 daily fee" in item for item in result.counterevidence)
+    assert any("Earlier trade coverage" in item for item in result.counterevidence)
+    assert all("Earlier trade coverage" not in fact.statement for fact in result.facts)
+
+    inputs = result.inputs
+    assert inputs is not None
+    manifest_text = json.dumps(inputs.manifest, ensure_ascii=False).lower()
+    assert "fixed overhead" not in manifest_text
+    assert "seasonal traders should model" not in manifest_text
+    # The retained source excerpt still mentions the earlier £9 coverage and
+    # that no prorated amount is published; that is quoted evidence text, not a
+    # prorated fact or counterevidence promoted to a fact.
+    assert "does not publish a separate prorated registration amount" in manifest_text
+    assert "proposed £9 daily fee" in manifest_text
+    for entries in inputs.provenance.records.values():
+        for record in entries:
+            assert "fixed overhead" not in record.fact.value.lower()
+            assert "should model" not in record.fact.value.lower()
+            assert "prorat" not in record.fact.value.lower()
+            assert "£9" not in record.fact.value
+            assert record.fact.value == result.facts[0].statement
+
+    # Existing commissioning observations carry only the finding facts.
+    packet = build_reporting_packet(
+        inputs.manifest,
+        expected=inputs.expected,
+        request=inputs.request,
+        provenance=inputs.provenance,
+    )
+    assert packet.hold is None
+    assert packet.decision is not None
+    for fact in result.facts:
+        assert fact.finding_id not in result.implications
+        assert fact.statement not in result.implications
+
+
+# -- outcome mapping ----------------------------------------------------------
+
+
+def test_missing_companion_holds_without_legacy_fallback():
+    fixture = load("missing_companion")
+    result = invoke(fixture)
+    assert_held(result, "companion_missing")
+    assert result.missing_refs == ("companion",)
+    assert result.material is None
+    assert result.provenance is None
+    assert result.implications == ()
+    assert result.uncertainty == ()
+    assert result.counterevidence == ()
+
+
+def test_needs_research_holds_and_does_not_promote_findings_to_facts():
+    fixture = load("needs_research")
+    result = invoke(fixture)
+    assert_held(result, "needs_research")
+    assert result.missing_refs == ("investigation.outcome",)
+    assert result.provenance is not None
+    assert result.provenance.legacy_digest == (
+        fixture["companion"]["body"]["researchResultDigest"]
+    )
+    assert result.material is not None
+    assert result.material.outcome == "needs_research"
+    assert result.facts == ()
+    assert result.implications == (
+        "Alder Grove Veterinary should not finalize its dental radiograph "
+        "equipment budget until VetCare Connect publishes the reimbursement "
+        "table or confirms the amount in writing.",
+    )
+    assert any("dental radiograph reimbursement amount has not been published" in q for q in result.unresolved_questions)
+    assert any("$48" in item for item in result.counterevidence)
+    assert any(gap.field == "outcome_hold" for gap in result.material.gaps)
+
+
+def test_no_material_change_skips_change_led_and_holds_non_change_led():
+    fixture = load("no_material_change")
+    result = invoke(fixture)
+    assert result.status == STATUS_SKIP
+    assert result.skipped is True
+    assert result.reason == "no_material_change"
+    assert result.disposition == "skip"
+    assert result.terminal is True
+    assert result.retryable is False
+    assert result.inputs is None
+    assert result.facts == ()
+    assert result.material is not None
+    assert "$3,840" in (result.material.comparison_baseline or "")
+    assert any("8%" in item for item in result.counterevidence)
+    assert result.implications
+    assert result.provenance is not None
+    assert result.provenance.legacy_digest == (
+        fixture["companion"]["body"]["researchResultDigest"]
+    )
+
+    non_change = invoke(fixture, change_led=False)
+    assert_held(non_change, "no_material_change_not_change_led")
+    assert non_change.material is not None
+
+
+# -- malformed, mixed and foreign fail closed ---------------------------------
+
+
+def assert_malformed_case(result) -> None:
+    assert result.held is True
+    assert result.status == STATUS_HOLD
+    assert result.inputs is None
+    assert result.facts == ()
+    assert result.retryable is False
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda fx: fx["legacy"].update({"status": 500}),
+        lambda fx: fx["legacy"].update({"body": None}),
+        lambda fx: fx["legacy"].update({"body": "not-an-object"}),
+        lambda fx: fx["legacy"]["body"].pop("sources"),
+        lambda fx: fx["legacy"]["body"].update({"schemaVersion": "research-run/2"}),
+        lambda fx: fx["legacy"]["body"].update({"status": "bogus"}),
+        lambda fx: fx["legacy"]["body"]["sources"][0].update(
+            {"contentHash": "sha256:nothex"}
+        ),
+        lambda fx: fx["legacy"]["body"]["sources"][0].update(
+            {"fetchedAt": "not-a-time"}
+        ),
+        lambda fx: fx["legacy"]["body"]["findings"][0].update(
+            {"sourceIds": ["deepseek:missing"]}
+        ),
+        lambda fx: fx["legacy"].pop("body"),
+    ],
+)
+def test_malformed_legacy_or_response_fails_closed(mutate):
+    fixture = load("findings")
+    mutate(fixture)
+    assert_malformed_case(invoke(fixture))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda fx: fx["companion"].update({"body": []}),
+        lambda fx: fx["companion"].update({"body": None}),
+        lambda fx: fx["companion"].pop("body"),
+        lambda fx: fx["companion"]["body"].pop("assignment"),
+        lambda fx: fx["companion"]["body"].update(
+            {"schemaVersion": "market-intelligence/2"}
+        ),
+        lambda fx: fx["companion"]["body"]["readSources"][0]["selection"].update(
+            {"end": 0}
+        ),
+        lambda fx: fx["companion"]["body"]["readSources"][0]["selection"].update(
+            {"end": 10}
+        ),
+        lambda fx: fx["companion"]["body"]["report"]["findings"][0].update(
+            {"findingId": "mkt_find:tampered"}
+        ),
+        lambda fx: fx["companion"]["body"]["report"].update(
+            {"outcome": "no_material_change"}
+        ),
+        lambda fx: fx["companion"]["body"]["report"].update({"findings": []}),
+        lambda fx: fx["companion"]["body"]["report"]["findings"][0].update(
+            {"sourceRefs": ["ev_missing"]}
+        ),
+        lambda fx: fx["companion"]["body"]["report"].update(
+            {"unresolvedQuestions": ["changed"]}
+        ),
+        lambda fx: fx["companion"].update({"status": 500}),
+    ],
+)
+def test_malformed_companion_fails_closed(mutate):
+    fixture = load("findings")
+    mutate(fixture)
+    assert_malformed_case(invoke(fixture))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda fx: fx["companion"]["body"]["readSources"][0].update(
+            {"contentHash": "sha256:" + "0" * 64}
+        ),
+        lambda fx: fx["companion"]["body"]["readSources"][0].update(
+            {"url": "https://other.example/record"}
+        ),
+        lambda fx: fx["companion"]["body"]["readSources"][0].update(
+            {"excerptDigest": "sha256:" + "1" * 64}
+        ),
+        lambda fx: fx["companion"]["body"]["readSources"][0].update(
+            {"sourceId": "deepseek:0000000000000000"}
+        ),
+        lambda fx: fx["companion"]["body"]["readSources"][0].update(
+            {"ref": "ev_other"}
+        ),
+        lambda fx: fx["companion"]["body"]["readSources"].append(
+            copy.deepcopy(fx["companion"]["body"]["readSources"][0])
+        ),
+        lambda fx: fx["companion"]["body"]["report"].update(
+            {"sourceRefs": ["ev_missing"]}
+        ),
+        lambda fx: fx["companion"]["body"]["report"]["findings"][0].update(
+            {"sourceRefs": ["ev_missing"]}
+        ),
+    ],
+)
+def test_citation_binding_mismatches_fail_closed(mutate):
+    fixture = load("findings")
+    mutate(fixture)
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason in {
+        "citation_binding_mismatch",
+        "source_binding_mismatch",
+        "finding_id_mismatch",
+        "legacy_digest_mismatch",
+    }
+
+
+def test_mixed_legacy_and_companion_from_different_scenarios_fails_closed():
+    findings = load("findings")
+    other = load("needs_research")
+
+    # Pair findings companion with another valid run's legacy, aligned to the
+    # other run's identity so only the canonical pairing digest is wrong.
+    mixed = load("findings")
+    mixed["legacy"] = other["legacy"]
+    mixed["companion"]["body"]["assignment"]["identity"]["runId"] = other["runId"]
+    mixed["companion"]["body"]["assignment"]["question"] = other["legacy"]["body"][
+        "question"
+    ]
+    result = invoke(mixed, run_id=other["runId"])
+    assert_malformed_case(result)
+    assert result.reason == "legacy_digest_mismatch"
+
+    # Reverse: findings legacy with another companion aligned to findings
+    # identity/question so only the canonical pairing digest is wrong.
+    mixed2 = load("findings")
+    mixed2["companion"]["body"] = copy.deepcopy(other["companion"]["body"])
+    mixed2["companion"]["body"]["assignment"]["identity"]["runId"] = findings["runId"]
+    mixed2["companion"]["body"]["assignment"]["question"] = findings["legacy"][
+        "body"
+    ]["question"]
+    result2 = invoke(mixed2, run_id=findings["runId"])
+    assert_malformed_case(result2)
+    assert result2.reason == "legacy_digest_mismatch"
+
+    # Editing legacy after the digest was pinned fails canonical digest.
+    edited = load("findings")
+    edited["legacy"]["body"]["findings"][0]["statement"] += " Edited."
+    result3 = invoke(edited)
+    assert_malformed_case(result3)
+    assert result3.reason == "legacy_digest_mismatch"
+
+
+def test_legacy_finding_must_match_report_finding_even_with_recomputed_digest():
+    fixture = load("findings")
+    fixture["legacy"]["body"]["findings"][0]["statement"] += " Edited."
+    fixture["companion"]["body"]["researchResultDigest"] = (
+        MUTATED_EDITED_STATEMENT_LEGACY_DIGEST
+    )
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason == "legacy_findings_mismatch"
+
+
+def test_tampered_top_level_advice_is_caught_by_independent_companion_digest():
+    fixture = load("findings")
+    fixture["companion"]["body"]["report"]["businessImplications"] = [
+        "A self-consistent edit changed the advice."
+    ]
+    result = invoke(
+        fixture, expected_companion_digest=COMPANION_DIGESTS["findings"]
+    )
+    assert_malformed_case(result)
+    assert result.reason == "envelope_digest_mismatch"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"tenant": "t_other"}, "identity_mismatch"),
+        ({"site_id": "s_other"}, "identity_mismatch"),
+        ({"run_id": "run_other"}, "identity_mismatch"),
+        ({"profile_revision": 5}, "profile_mismatch"),
+        ({"profile_hash": "sha256:" + "a" * 64}, "profile_mismatch"),
+        ({"expected_question": "A different assignment question?"}, "assignment_mismatch"),
+        ({"purpose": "market"}, "unsupported_purpose"),
+        ({"assignment_id": ""}, "invalid_assignment_id"),
+        ({"topic_identity": " "}, "invalid_topic_identity"),
+    ],
+)
+def test_foreign_expectation_fails_closed(overrides, reason):
+    result = invoke(load("findings"), **overrides)
+    assert_malformed_case(result)
+    assert result.reason == reason
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda body: body["assignment"]["identity"].update({"tenantId": "t_foreign"}),
+        lambda body: body["assignment"]["identity"].update({"siteId": "s_foreign"}),
+        lambda body: body["assignment"]["identity"].update(
+            {"runId": "run_foreign"}
+        ),
+        lambda body: body["assignment"]["profile"].update({"revision": 5}),
+        lambda body: body["assignment"]["profile"].update(
+            {"hash": "sha256:" + "b" * 64}
+        ),
+        lambda body: body["assignment"].update({"question": "A foreign question?"}),
+        lambda body: body["assignment"].update({"purpose": "article"}),
+        lambda body: body["assignment"]["queryConstraints"].update(
+            {"languages": []}
+        ),
+    ],
+)
+def test_foreign_or_malformed_assignment_fails_closed(mutate):
+    fixture = load("findings")
+    mutate(fixture["companion"]["body"])
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason in {
+        "identity_mismatch",
+        "profile_mismatch",
+        "assignment_mismatch",
+        "manifest_scope",
+        "envelope_digest_mismatch",
+    }
+
+
+def test_foreign_tenant_pair_from_another_run_fails_closed():
+    findings = load("findings")
+    other = load("no_material_change")
+    result = build_research_commissioning_input(
+        other["legacy"],
+        other["companion"],
+        **base_kwargs(findings),
+    )
+    assert_malformed_case(result)
+    assert result.reason == "identity_mismatch"
+
+
+def test_malformed_needs_research_and_no_material_change_fail_closed_too():
+    fixture = load("needs_research")
+    fixture["companion"]["body"]["report"]["findings"][0]["findingId"] = (
+        "mkt_find:tampered"
+    )
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason == "finding_id_mismatch"
+
+    no_change = load("no_material_change")
+    no_change["companion"]["body"]["report"]["comparisonBaseline"] = "   "
+    result2 = invoke(no_change)
+    assert_malformed_case(result2)
+    assert result2.reason == "outcome_invalid"
+
+
+ACTIONABLE_CONTEXT_FAILURES = [
+    ({"profile_id": ""}, "missing_profile_id"),
+    ({"profile_id": "bad profile!"}, "invalid_profile_id"),
+    ({"context_expiry": None}, "missing_context_expiry"),
+    ({"context_expiry": "not-a-time"}, "invalid_context_expiry"),
+    (
+        {"context_expiry": datetime(2027, 4, 5, 9, 30, tzinfo=timezone.utc)},
+        "context_expired",
+    ),
+    (
+        {"context_expiry": datetime(2027, 4, 5, 8, 0, tzinfo=timezone.utc)},
+        "invalid_context_expiry",
+    ),
+    ({"as_of": None}, "missing_trusted_as_of"),
+    ({"as_of": "not-a-time"}, "invalid_trusted_as_of"),
+    (
+        {"as_of": datetime(2027, 4, 5, 8, 0, tzinfo=timezone.utc)},
+        "future_dated_evidence",
+    ),
+]
+
+
+@pytest.mark.parametrize(("overrides", "reason"), ACTIONABLE_CONTEXT_FAILURES)
+def test_consideration_requires_caller_context_pins_and_freshness(overrides, reason):
+    result = invoke(load("findings"), **overrides)
+    assert_malformed_case(result)
+    assert result.reason == reason
+
+
+@pytest.mark.parametrize(("overrides", "reason"), ACTIONABLE_CONTEXT_FAILURES)
+def test_no_material_change_shared_context_guard_blocks_terminal_skip(
+    overrides, reason
+):
+    result = invoke(load("no_material_change"), **overrides)
+    assert_malformed_case(result)
+    assert result.reason == reason
+    assert result.skipped is False
+    assert result.terminal is False
+    assert result.disposition == ""
+
+
+def test_needs_research_and_missing_companion_keep_their_reasons_with_bad_context():
+    expired = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    for scenario, reason in (
+        ("needs_research", "needs_research"),
+        ("missing_companion", "companion_missing"),
+    ):
+        result = invoke(
+            load(scenario),
+            profile_id="",
+            context_expiry=expired,
+            as_of=expired,
+            expected_companion_digest=None,
+        )
+        assert_held(result, reason)
+        assert result.provenance is None or result.material is not None
+
+
+def test_context_accepts_explicit_timestamp_strings_for_consideration():
+    result = invoke(
+        load("findings"),
+        as_of="2027-04-05T10:00:00Z",
+        context_expiry="2027-04-06T10:00:00Z",
+    )
+    assert result.consideration is True
+    assert result.inputs is not None
+    assert result.inputs.manifest["expiresAt"] == "2027-04-06T10:00:00Z"
+
+
+def test_independent_envelope_digest_required_for_actionable_outcomes_and_unavailable_holds_stay_clear():
+    findings = invoke(load("findings"), expected_companion_digest=None)
+    assert_malformed_case(findings)
+    assert findings.reason == "missing_envelope_digest"
+    assert findings.missing_refs == ("expected_companion_digest",)
+
+    blank = invoke(load("findings"), expected_companion_digest="  ")
+    assert_malformed_case(blank)
+    assert blank.reason == "missing_envelope_digest"
+
+    no_change = invoke(load("no_material_change"), expected_companion_digest=None)
+    assert_malformed_case(no_change)
+    assert no_change.reason == "missing_envelope_digest"
+    assert no_change.disposition == ""
+    assert no_change.terminal is False
+
+    # Unavailable holds stay explicit even when consideration-only pins are
+    # absent; they are not misreported as malformed consideration inputs.
+    missing = invoke(
+        load("missing_companion"),
+        profile_id="",
+        context_expiry=None,
+        as_of=None,
+        expected_companion_digest=None,
+    )
+    assert_held(missing, "companion_missing")
+    needs = invoke(
+        load("needs_research"),
+        profile_id="",
+        context_expiry=None,
+        as_of=None,
+        expected_companion_digest=None,
+    )
+    assert_held(needs, "needs_research")
+
+
+def test_self_consistent_assignment_scope_and_time_edits_fail_closed():
+    scope_edits = [
+        lambda body: body["assignment"]["scope"].update({"market": "Elsewhere"}),
+        lambda body: body["assignment"]["scope"].update({"geography": "Elsewhere"}),
+        lambda body: body["assignment"]["queryConstraints"].update(
+            {"topics": ["different topic"]}
+        ),
+        lambda body: body["assignment"]["time"].update(
+            {"from": "2027-01-01T00:00:00.000Z", "to": "2027-03-01T00:00:00.000Z"}
+        ),
+        lambda body: body["assignment"]["time"].update(
+            {"asOf": "2027-04-05T09:30:00.000Z"}
+        ),
+    ]
+    for mutate in scope_edits:
+        fixture = load("findings")
+        mutate(fixture["companion"]["body"])
+        result = invoke(fixture)
+        assert_malformed_case(result)
+        assert result.reason == "envelope_digest_mismatch"
+
+    malformed_time = load("findings")
+    malformed_time["companion"]["body"]["assignment"]["time"]["from"] = "not-a-time"
+    result = invoke(malformed_time)
+    assert_malformed_case(result)
+    assert result.reason == "invalid_assignment"
+
+
+def test_exact_market_purpose_is_required():
+    fixture = load("findings")
+    fixture["legacy"]["body"]["purpose"] = "article"
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason == "unsupported_research_purpose"
+
+    assignment = load("findings")
+    assignment["companion"]["body"]["assignment"]["purpose"] = "article"
+    result2 = invoke(assignment)
+    assert_malformed_case(result2)
+    assert result2.reason in {
+        "unsupported_research_purpose",
+        "assignment_mismatch",
+        "envelope_digest_mismatch",
+    }
+
+
+def test_no_material_change_rejects_affirmative_findings_in_legacy_or_report():
+    fixture = load("no_material_change")
+    fixture["legacy"]["body"]["findings"].append(
+        {
+            "findingId": "find:affirmative",
+            "statement": "An affirmative change appeared.",
+            "sourceIds": ["deepseek:734c98ceeb080a34"],
+            "observedAt": "2027-04-05T09:00:00.000Z",
+        }
+    )
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason == "no_material_change_with_findings"
+
+    report_findings = load("no_material_change")
+    report_findings["companion"]["body"]["report"]["findings"].append(
+        {
+            "findingId": "mkt_find:affirmative",
+            "statement": "An affirmative change appeared.",
+            "whatChanged": "A change.",
+            "affectedSegments": ["Some segment"],
+            "confidence": "medium",
+            "sourceRefs": ["ev_c2ddb04b71cf2c05"],
+        }
+    )
+    result2 = invoke(report_findings)
+    assert_malformed_case(result2)
+    assert result2.reason == "no_material_change_with_findings"
+
+
+def test_exact_statement_and_source_multiset_correspondence():
+    duplicate_ref = load("findings")
+    duplicate_ref["companion"]["body"]["report"]["findings"][0][
+        "sourceRefs"
+    ] = ["ev_4817c55d6864db8b", "ev_4817c55d6864db8b"]
+    result = invoke(duplicate_ref)
+    assert_malformed_case(result)
+    assert result.reason == "legacy_findings_mismatch"
+
+    duplicate_finding = load("findings")
+    extra = copy.deepcopy(
+        duplicate_finding["companion"]["body"]["report"]["findings"][0]
+    )
+    duplicate_finding["companion"]["body"]["report"]["findings"].append(extra)
+    result2 = invoke(duplicate_finding)
+    assert_malformed_case(result2)
+    assert result2.reason == "legacy_findings_mismatch"
+
+
+def test_complete_document_hash_equality_is_enforced():
+    fixture = load("findings")
+    changed_hash = "sha256:" + "a" * 64
+    fixture["legacy"]["body"]["sources"][0]["contentHash"] = changed_hash
+    fixture["companion"]["body"]["readSources"][0]["contentHash"] = changed_hash
+    # Legacy digest changes with the legacy source hash; update the paired
+    # digest so the citation check is the one that catches the mismatch.
+    fixture["companion"]["body"]["researchResultDigest"] = (
+        MUTATED_CONTENT_HASH_LEGACY_DIGEST
+    )
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason == "complete_document_hash_mismatch"
+
+
+def test_malformed_error_companion_fails_closed():
+    fixture = load("missing_companion")
+    fixture["companion"]["body"]["error"]["code"] = "FORBIDDEN"
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason == "companion_invalid"
+
+
+def test_wrong_non_200_companion_and_invalid_error_schema_fail_closed():
+    fixture = load("findings")
+    fixture["companion"] = {
+        "status": 500,
+        "body": {
+            "schemaVersion": "error/1",
+            "error": {"code": "INTERNAL", "message": "err", "retryable": True},
+        },
+    }
+    result = invoke(fixture)
+    assert_malformed_case(result)
+    assert result.reason == "companion_unavailable"
+
+    fixture2 = load("missing_companion")
+    fixture2["companion"]["body"].pop("error")
+    result2 = invoke(fixture2)
+    assert_malformed_case(result2)
+    assert result2.reason == "companion_invalid"
+
+
+def test_invalid_response_container_types_fail_closed():
+    fixture = load("findings")
+    cases = [
+        build_research_commissioning_input(
+            "not-a-response", fixture["companion"], **base_kwargs(fixture)
+        ),
+        build_research_commissioning_input(
+            fixture["legacy"], None, **base_kwargs(fixture)
+        ),
+        invoke(fixture, legacy={"status": True, "body": {}}),
+    ]
+    for result in cases:
+        assert_malformed_case(result)
+        assert result.reason == "invalid_response_pair"
+
+
+def test_all_cases_make_zero_writer_research_adapter_or_network_calls(deny_external):
+    results = {}
+    for name in FIXTURE_SHA256:
+        results[name] = invoke(load(name))
+    assert results["findings"].consideration
+    assert results["missing_companion"].reason == "companion_missing"
+    assert results["needs_research"].reason == "needs_research"
+    assert results["no_material_change"].skipped
+
+    # Compatibility build on every findings variant also stays pure.
+    fixture = load("findings")
+    for mutation in (
+        lambda fx: fx["legacy"].update({"status": 500}),
+        lambda fx: fx["companion"]["body"]["readSources"][0].update(
+            {"excerptDigest": "sha256:" + "2" * 64}
+        ),
+    ):
+        changed = load("findings")
+        mutation(changed)
+        invoke(changed)
+    invoke(fixture, coverage=empty_coverage())
+    assert deny_external == []

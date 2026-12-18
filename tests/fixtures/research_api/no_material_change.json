@@ -1,0 +1,163 @@
+{
+  "schemaVersion": "research-api-fixture/1",
+  "scenario": "no_material_change",
+  "tenantId": "t_api_fixture",
+  "runId": "run_api_fixture_no_material_change",
+  "requests": {
+    "legacy": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_api_fixture_no_material_change?tenantId=t_api_fixture"
+    },
+    "companion": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_api_fixture_no_material_change?tenantId=t_api_fixture&view=market-intelligence"
+    }
+  },
+  "legacy": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "research-run/1",
+      "kind": "research_result",
+      "runId": "run_api_fixture_no_material_change",
+      "tenantId": "t_api_fixture",
+      "siteId": "s_api_fixture",
+      "purpose": "market",
+      "question": "Did Wren Mutual change commercial liability premiums for print shops at the 2027 renewal?",
+      "status": "completed_with_gaps",
+      "startedAt": "2027-04-05T09:00:00.000Z",
+      "finishedAt": "2027-04-05T09:00:00.000Z",
+      "providers": [
+        {
+          "name": "deepseek",
+          "version": "market-analyst-turn.v1",
+          "calls": 5,
+          "model": "deepseek-v4.1-flash"
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "deepseek:734c98ceeb080a34",
+          "kind": "search",
+          "url": "https://wrenmutual.example/records/commercial-liability-declaration-2027",
+          "title": "Wren Mutual commercial liability policy declaration 2027 for print shops",
+          "publisher": "Wren Mutual Insurance",
+          "publishedAt": "2027-03-10T09:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:481600160cc7c4cfd9f7c401e60323b8bdbfdd1eaeff4c7fc530daac0f7f2714",
+          "language": null,
+          "query": null,
+          "excerpt": "Wren Mutual's commercial liability policy declaration for Quill Press Printworks confirms the 2027 renewal repeats the 2026 annual premium of $3,840 at $1.20 per $100 payroll with $2 million limits. The declaration lists no premium change for the renewal. National trade coverage had cited an 8% premium rise for print shops, but this declaration does not apply that increase to this policy.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        }
+      ],
+      "findings": [],
+      "gaps": [
+        {
+          "field": "topic_1",
+          "why": "No evidence found for requested topic: commercial liability insurance premiums"
+        }
+      ],
+      "coverage": {
+        "queries": 1,
+        "sourcesConsidered": 1,
+        "sourcesKept": 1,
+        "truncated": false
+      },
+      "cost": {
+        "costUsd": 0.1419,
+        "providerCalls": 5,
+        "wallSeconds": 0
+      },
+      "error": null
+    }
+  },
+  "companion": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "market-intelligence/1",
+      "kind": "market_intelligence",
+      "researchResultDigest": "sha256:30ca9ca4b945f1b2ed813ca0089146caa78e759c8238584bb078535c9bf548c5",
+      "assignment": {
+        "identity": {
+          "tenantId": "t_api_fixture",
+          "siteId": "s_api_fixture",
+          "runId": "run_api_fixture_no_material_change"
+        },
+        "question": "Did Wren Mutual change commercial liability premiums for print shops at the 2027 renewal?",
+        "purpose": "market",
+        "profile": {
+          "revision": 4,
+          "hash": "sha256:a1c07953f5df8cab7a662e75146056db112353fd48c48898be85f3ef4ed427d9"
+        },
+        "scope": {
+          "market": "Westmere",
+          "geography": "Westmere"
+        },
+        "queryConstraints": {
+          "market": "Westmere",
+          "city": null,
+          "neighborhoods": [],
+          "topics": [
+            "commercial liability insurance premiums"
+          ],
+          "languages": [
+            "en"
+          ]
+        },
+        "time": {
+          "from": "2026-01-01T00:00:00.000Z",
+          "to": "2027-03-31T00:00:00.000Z",
+          "asOf": "2027-04-05T08:55:00.000Z"
+        }
+      },
+      "investigation": {
+        "id": "inv_6ca6aa7f9574f052",
+        "status": "report",
+        "outcome": "no_material_change",
+        "stopReason": null,
+        "rounds": 3,
+        "unresolvedQuestions": []
+      },
+      "report": {
+        "outcome": "no_material_change",
+        "findings": [],
+        "whatChanged": [
+          "No material change: the 2027 Wren Mutual declaration repeats the 2026 annual premium and payroll rate."
+        ],
+        "affectedSegments": [
+          "Commercial print shops insured by Wren Mutual in Westmere"
+        ],
+        "comparisonBaseline": "The 2026 Wren Mutual declaration listed the same $3,840 annual premium at $1.20 per $100 payroll with $2 million limits.",
+        "businessImplications": [
+          "Quill Press Printworks can keep the existing $3,840 premium assumption in its spring budget while confirming payroll and limits remain unchanged."
+        ],
+        "confidence": "high",
+        "counterevidence": [
+          "National trade coverage had cited an 8% premium rise for print shops, but the Wren Mutual declaration read here does not apply that increase to this policy."
+        ],
+        "unresolvedConflicts": [],
+        "unresolvedQuestions": [],
+        "sourceRefs": [
+          "ev_c2ddb04b71cf2c05"
+        ]
+      },
+      "readSources": [
+        {
+          "ref": "ev_c2ddb04b71cf2c05",
+          "sourceId": "deepseek:734c98ceeb080a34",
+          "url": "https://wrenmutual.example/records/commercial-liability-declaration-2027",
+          "contentHash": "sha256:481600160cc7c4cfd9f7c401e60323b8bdbfdd1eaeff4c7fc530daac0f7f2714",
+          "excerptDigest": "sha256:481600160cc7c4cfd9f7c401e60323b8bdbfdd1eaeff4c7fc530daac0f7f2714",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 391
+          }
+        }
+      ]
+    }
+  }
+}

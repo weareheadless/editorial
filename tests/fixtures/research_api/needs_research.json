@@ -1,0 +1,191 @@
+{
+  "schemaVersion": "research-api-fixture/1",
+  "scenario": "needs_research",
+  "tenantId": "t_api_fixture",
+  "runId": "run_api_fixture_needs_research",
+  "requests": {
+    "legacy": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_api_fixture_needs_research?tenantId=t_api_fixture"
+    },
+    "companion": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_api_fixture_needs_research?tenantId=t_api_fixture&view=market-intelligence"
+    }
+  },
+  "legacy": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "research-run/1",
+      "kind": "research_result",
+      "runId": "run_api_fixture_needs_research",
+      "tenantId": "t_api_fixture",
+      "siteId": "s_api_fixture",
+      "purpose": "market",
+      "question": "What reimbursement amount will the revised VetCare Connect schedule pay Alder Grove Veterinary for dental radiographs from April 2027?",
+      "status": "completed_with_gaps",
+      "startedAt": "2027-04-05T09:00:00.000Z",
+      "finishedAt": "2027-04-05T09:00:00.000Z",
+      "providers": [
+        {
+          "name": "deepseek",
+          "version": "market-analyst-turn.v1",
+          "calls": 5,
+          "model": "deepseek-v4.1-flash"
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "deepseek:a81bc24074daf0c1",
+          "kind": "search",
+          "url": "https://vetcareconnect.example/records/dental-radiograph-payment-schedule-faq",
+          "title": "VetCare Connect revised dental radiograph payment schedule FAQ",
+          "publisher": "VetCare Connect",
+          "publishedAt": "2027-03-20T12:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:f1980da9dc0acd80b039f84f2a34f5b36880f700ee2dd97c7c96827f6f0ed3fe",
+          "language": null,
+          "query": null,
+          "excerpt": "VetCare Connect's FAQ says the revised dental radiograph payment schedule takes effect in April 2027 but does not yet publish the reimbursement table or confirm whether existing rates continue. An earlier trade summary described a rumoured $48 per radiograph amount that this FAQ does not confirm, so the applicable amount for Alder Grove Veterinary remains unverified.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        }
+      ],
+      "findings": [
+        {
+          "findingId": "find:6bc793d17124aca8",
+          "statement": "VetCare Connect's FAQ confirms the revised dental radiograph payment schedule takes effect in April 2027 without publishing the reimbursement table.",
+          "sourceIds": [
+            "deepseek:a81bc24074daf0c1"
+          ],
+          "observedAt": "2027-04-05T09:00:00.000Z"
+        }
+      ],
+      "gaps": [
+        {
+          "field": "outcome_hold",
+          "why": "Investigation outcome is needs_research; actionable findings are held. Unresolved questions: The revised schedule's dental radiograph reimbursement amount has not been published. Unresolved conflicts: Earlier trade coverage implied a $48 radiograph amount that the published FAQ does not confirm."
+        }
+      ],
+      "coverage": {
+        "queries": 1,
+        "sourcesConsidered": 1,
+        "sourcesKept": 1,
+        "truncated": false
+      },
+      "cost": {
+        "costUsd": 0.1419,
+        "providerCalls": 5,
+        "wallSeconds": 0
+      },
+      "error": null
+    }
+  },
+  "companion": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "market-intelligence/1",
+      "kind": "market_intelligence",
+      "researchResultDigest": "sha256:f46534fcec13fbfbd19452b8eb4e11dd40850495010897af5ebd10f0c1e4fb5b",
+      "assignment": {
+        "identity": {
+          "tenantId": "t_api_fixture",
+          "siteId": "s_api_fixture",
+          "runId": "run_api_fixture_needs_research"
+        },
+        "question": "What reimbursement amount will the revised VetCare Connect schedule pay Alder Grove Veterinary for dental radiographs from April 2027?",
+        "purpose": "market",
+        "profile": {
+          "revision": 4,
+          "hash": "sha256:a1c07953f5df8cab7a662e75146056db112353fd48c48898be85f3ef4ed427d9"
+        },
+        "scope": {
+          "market": "Mapleford",
+          "geography": "Mapleford"
+        },
+        "queryConstraints": {
+          "market": "Mapleford",
+          "city": null,
+          "neighborhoods": [],
+          "topics": [
+            "dental radiograph reimbursement schedule"
+          ],
+          "languages": [
+            "en"
+          ]
+        },
+        "time": {
+          "from": null,
+          "to": null,
+          "asOf": "2027-04-05T08:55:00.000Z"
+        }
+      },
+      "investigation": {
+        "id": "inv_18c5d957629b5f35",
+        "status": "report",
+        "outcome": "needs_research",
+        "stopReason": null,
+        "rounds": 3,
+        "unresolvedQuestions": [
+          "The revised schedule's dental radiograph reimbursement amount has not been published."
+        ]
+      },
+      "report": {
+        "outcome": "needs_research",
+        "findings": [
+          {
+            "findingId": "mkt_find:05c8a3c6692778a3cc9039ae",
+            "statement": "VetCare Connect's FAQ confirms the revised dental radiograph payment schedule takes effect in April 2027 without publishing the reimbursement table.",
+            "whatChanged": "VetCare Connect moved the dental radiograph payment schedule to an April 2027 effective date while leaving the reimbursement amount unpublished.",
+            "affectedSegments": [
+              "Independent veterinary practices in Mapleford planning dental radiograph equipment"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_acb77b69fdf81d73"
+            ]
+          }
+        ],
+        "whatChanged": [
+          "The April 2027 effective date is published, but the reimbursement amount remains unavailable."
+        ],
+        "affectedSegments": [
+          "Independent veterinary practices in Mapleford planning dental radiograph equipment"
+        ],
+        "comparisonBaseline": null,
+        "businessImplications": [
+          "Alder Grove Veterinary should not finalize its dental radiograph equipment budget until VetCare Connect publishes the reimbursement table or confirms the amount in writing."
+        ],
+        "confidence": "low",
+        "counterevidence": [
+          "An earlier trade summary described a rumoured $48 per radiograph figure that the published FAQ does not confirm."
+        ],
+        "unresolvedConflicts": [
+          "Earlier trade coverage implied a $48 radiograph amount that the published FAQ does not confirm."
+        ],
+        "unresolvedQuestions": [
+          "The revised schedule's dental radiograph reimbursement amount has not been published."
+        ],
+        "sourceRefs": [
+          "ev_acb77b69fdf81d73"
+        ]
+      },
+      "readSources": [
+        {
+          "ref": "ev_acb77b69fdf81d73",
+          "sourceId": "deepseek:a81bc24074daf0c1",
+          "url": "https://vetcareconnect.example/records/dental-radiograph-payment-schedule-faq",
+          "contentHash": "sha256:f1980da9dc0acd80b039f84f2a34f5b36880f700ee2dd97c7c96827f6f0ed3fe",
+          "excerptDigest": "sha256:f1980da9dc0acd80b039f84f2a34f5b36880f700ee2dd97c7c96827f6f0ed3fe",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 369
+          }
+        }
+      ]
+    }
+  }
+}
