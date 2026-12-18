@@ -631,7 +631,7 @@ class BoundedReviewRequestAdapter:
         from editorial.providers import extraction as _extraction
         from editorial.providers import llm
 
-        if stage not in {"extraction", "review"}:
+        if stage not in {"extraction", "review", "document_set_coverage"}:
             raise ReplayBlocked("review adapter stage invalid")
         validated_transport = require_replay_model_transport(transport)
         try:
@@ -695,6 +695,11 @@ class BoundedReviewRequestAdapter:
         if self.stage == "extraction":
             _extraction._validate_request(provider_request)
             system = _EXTRACTION_SYSTEM_PROMPT
+        elif self.stage == "document_set_coverage":
+            from editorial.providers import document_set_coverage
+
+            document_set_coverage.validate_document_set_coverage_request(provider_request)
+            system = document_set_coverage.SYSTEM_PROMPT
         else:
             _validate_review_adapter_request(provider_request)
             system = _CLAIM_REVIEW_SYSTEM_PROMPT
@@ -763,6 +768,17 @@ def build_bounded_claim_review_adapter(
 ) -> BoundedReviewRequestAdapter:
     return BoundedReviewRequestAdapter(
         transport, stage="review", pin=pin, temperature=temperature
+    )
+
+
+def build_bounded_document_set_coverage_adapter(
+    transport: Any, *, pin: Mapping[str, Any], temperature: float = 0.0
+) -> BoundedReviewRequestAdapter:
+    return BoundedReviewRequestAdapter(
+        transport,
+        stage="document_set_coverage",
+        pin=pin,
+        temperature=temperature,
     )
 
 
@@ -916,7 +932,11 @@ def validate_review_replay_prerequisites(
                 "aggregate budget stages must be writer, extraction and review"
             )
     snapshot = budget.snapshot()
-    if set(snapshot["allocations"]) != set(transports):
+    stage_names = set(transports)
+    extra_stages = set(snapshot["allocations"]) - stage_names
+    if extra_stages - {"document_set_coverage"} or not stage_names.issubset(
+        set(snapshot["allocations"])
+    ):
         raise ReplayBlocked(
             "aggregate ceiling must preallocate writer, extraction and review"
         )

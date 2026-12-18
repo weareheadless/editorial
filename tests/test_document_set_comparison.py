@@ -12,7 +12,9 @@ import hashlib
 import json
 from pathlib import Path
 
+from tests import dec7_replay
 from tests import document_set_comparison as dsc
+from tests.dec7_bounded_transport import BoundedSingleUseTransport, read_record_events
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = ROOT / "tests" / "fixtures" / "research_api" / "findings_independent_provenance.json"
@@ -167,7 +169,7 @@ def _config(
             },
             "priorDocument": {
                 "expectedSha256": _sha(prior.read_bytes()),
-                "canonicalUrl": "https://northwind.example.test/post/prior-document",
+                "canonicalUrl": "https://prior-docs.example.test/post/prior-document",
                 "bodyContainer": {"tag": "div", "class": "body"},
             },
         },
@@ -205,6 +207,49 @@ def _setup_success(tmp_path: Path, *, prior_html: str | None = None, profile: Pa
     config_path.write_text(json.dumps(config), encoding="utf-8")
     paired_path = _write_paired(tmp_path, fixture)
     return config_path, corpus, prior, paired_path, config, fixture
+
+
+def _bounded_coverage_eval(tmp_path: Path, prepared: dict, builder):
+    """Run one scripted offline bounded checker call through real assessment."""
+    calls: list[dict] = []
+
+    def inner(model_request):
+        calls.append(copy.deepcopy(model_request))
+        provider_request = json.loads(model_request["user"])
+        rows = builder(provider_request)
+        payload = {
+            "version": provider_request["version"],
+            "digest": provider_request["digest"],
+            "assessments": rows,
+        }
+        return {
+            "model": "beta-text-1",
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": json.dumps(payload)},
+                }
+            ],
+            "usage": {"prompt_tokens": 300, "completion_tokens": 100, "total_tokens": 400},
+        }
+
+    transport = BoundedSingleUseTransport(
+        inner=inner,
+        run_record_path=tmp_path / "coverage-record.jsonl",
+        pinned_model="beta-text-1",
+        input_token_counter=lambda _canonical: 1000,
+        max_output_tokens=200,
+        input_rate_units_per_token=1,
+        output_rate_units_per_token=3,
+        approved_ceiling_units=10000,
+    )
+    adapter = dec7_replay.build_bounded_document_set_coverage_adapter(
+        transport, pin=prepared["config"]["_plan"]["pin"]
+    )
+    report, evaluated = dsc.evaluate_prepared_document_set_coverage(
+        prepared, coverage_transport=adapter
+    )
+    return report, evaluated, transport, calls
 
 
 def test_run1_failed_research_pair_stops_cleanly_with_no_decision_or_writer(tmp_path):
@@ -282,6 +327,9 @@ def test_successful_capture_returns_genuine_needs_reporting_without_forced_draft
     )
     assert report["status"] == "no_draft"
     assert report["blockers"] == []
+    plan = report["model_plan"]
+    assert plan["total_stage_ceilings_units"] <= plan["aggregate_ceiling_units"]
+    assert plan["stages"]["document_set_coverage"]["ceiling_units"] == plan["stages"]["review"]["ceiling_units"]
     assessment = report["assessment"]
     assert assessment["disposition"] == "needs_reporting"
     assert assessment["reason"] == "unknown_coverage"
@@ -395,6 +443,347 @@ def test_literal_and_paraphrase_prior_bodies_do_not_override_real_decision(tmp_p
         assert result["refusal_reason"] == "unknown_coverage"
         assert result["artifact_revision"] is None
         assert result["model_calls"] == 0
+
+
+def test_offline_paraphrase_coverage_yields_real_skip_through_bounded_checker(tmp_path):
+    paraphrase = (
+        "A previous briefing said cargo barges will pay higher daily berthing "
+        "rates at Cinderport from May 2027 and the weekly waste charge will stop."
+    )
+    config_path, corpus, prior_path, paired_path, config, fixture = _setup_success(
+        tmp_path,
+        prior_html=(
+            '<html><body><div class="body"><p>'
+            + paraphrase
+            + "</p></div></body></html>"
+        ),
+    )
+    report, prepared = dsc._prepare(
+        config_path=config_path,
+        corpus_dir=corpus,
+        prior_document=prior_path,
+        paired_path=paired_path,
+    )
+    assert prepared is not None
+    assert report["assessment"]["disposition"] == "needs_reporting"
+
+    def builder(request):
+        assert len(request["required_findings"]) == 1
+        assert len(request["prior_documents"]) == 1
+        finding = request["required_findings"][0]
+        document = request["prior_documents"][0]
+        return [
+            {
+                "finding_id": finding["id"],
+                "document_id": document["id"],
+                "judgment": "covered",
+                "reason": "The prior briefing states the same fee rise and waste-charge withdrawal.",
+                "prior_excerpts": [paraphrase],
+                "actionable_difference": "",
+            }
+        ]
+
+    report, evaluated, transport, calls = _bounded_coverage_eval(
+        tmp_path, prepared, builder
+    )
+    assert report["blockers"] == []
+    assert report["status"] == "no_draft"
+    assert report["assessment"]["disposition"] == "skip"
+    assert report["assessment"]["reason"] == "skip_coverage_current"
+    assert report["assessment"]["target"] is None
+    assert report["assessment"]["decision_source"] == (
+        "editorial.providers.commission.decide_commission"
+    )
+    assert report["assessment"]["decision_override"] is False
+    boundary = report["assessment"]["coverage_boundary"]
+    assert boundary["coverage_snapshot_complete"] is False
+    assert boundary["site_history_complete"] is False
+    assert boundary["document_set_assessment_bound"] is True
+    assert boundary["coverage_basis"] == "explicit_scoped_document_set_assessment"
+    summary = report["document_set_coverage_assessment"]
+    assert summary["complete"] is True
+    assert summary["bound"] is True
+    assert summary["verified_prior_excerpt_count"] == 1
+    assert summary["coverage_complete_flag"] is False
+    assert summary["site_history_complete"] is False
+    assert summary["provenance_gate"]["all_required_facts_satisfied"] is True
+    assert summary["provenance_gate"]["facts"][0]["root_count"] == 2
+    assert report["review_inputs"]["required_points"] == []
+    assert report["review_inputs"]["required_points_source"] == "not_needed_no_draft"
+    assert evaluated is not None
+    assert transport.call_count == 1
+    events = read_record_events(tmp_path / "coverage-record.jsonl")
+    assert [event["state"] for event in events] == ["reserved", "settled"]
+    assert len(calls) == 1
+    assert calls[0]["payload"]["response_format"] == {"type": "json_object"}
+    prompt_text = calls[0]["system"] + "\n" + calls[0]["user"]
+    reference = config["referenceArticle"]
+    for value in (reference["url"], reference["slug"], reference["domain"], reference["path"]):
+        assert value not in prompt_text
+    # Real decide_commission reached skip through the bound assessment, no draft.
+    terminal = dsc.run_prepared_draft(evaluated, tmp_path / "work-skip")
+    assert terminal["refusal_decision"] == "skip"
+    assert terminal["artifact_revision"] is None
+    assert terminal["model_calls"] == 0
+
+
+def test_offline_useful_change_coverage_yields_real_update_through_bounded_checker(tmp_path):
+    config_path, corpus, prior_path, paired_path, _config, fixture = _setup_success(tmp_path)
+    report, prepared = dsc._prepare(
+        config_path=config_path,
+        corpus_dir=corpus,
+        prior_document=prior_path,
+        paired_path=paired_path,
+    )
+    assert prepared is not None
+
+    def builder(request):
+        finding = request["required_findings"][0]
+        document = request["prior_documents"][0]
+        return [
+            {
+                "finding_id": finding["id"],
+                "document_id": document["id"],
+                "judgment": "materially_new",
+                "reason": "The supplied prior body does not state the May 2027 fee change.",
+                "prior_excerpts": [],
+                "actionable_difference": (
+                    "Update the guide with the £56 daily rate and removal of the £12 waste charge."
+                ),
+            }
+        ]
+
+    report, evaluated, transport, _calls = _bounded_coverage_eval(
+        tmp_path, prepared, builder
+    )
+    assert report["blockers"] == []
+    assert report["status"] == "ready"
+    assert report["assessment"]["disposition"] == "update_existing"
+    assert report["assessment"]["reason"] == "update_existing_missing_facts"
+    assert report["assessment"]["target"]["canonical_id"] == report["assembly"]["target_id"]
+    assert report["assessment"]["target"]["revision"] == report["assembly"]["target_revision"]
+    boundary = report["assessment"]["coverage_boundary"]
+    assert boundary["coverage_snapshot_complete"] is False
+    assert boundary["document_set_assessment_bound"] is True
+    summary = report["document_set_coverage_assessment"]
+    assert summary["complete"] is True and summary["bound"] is True
+    assert summary["judgments"][0]["judgment"] == "materially_new"
+    assert summary["provenance_gate"]["all_required_facts_satisfied"] is True
+    assert report["review_inputs"]["required_points_source"] == "derived_from_validated_findings"
+    assert len(report["review_inputs"]["required_points"]) == 1
+    assert transport.call_count == 1
+    assert evaluated is not None
+
+
+def test_offline_uncertain_conflicting_and_missing_coverage_hold_needs_reporting(tmp_path):
+    prior_statement = "Prior coverage says the berthing fee stays at £48 through 2027."
+    cases = {
+        "uncertain": lambda req, finding, document: {
+            "finding_id": finding["id"],
+            "document_id": document["id"],
+            "judgment": "uncertain",
+            "reason": "The prior document does not make the fee change clear.",
+            "prior_excerpts": [],
+            "actionable_difference": "",
+        },
+        "conflicting": lambda req, finding, document: {
+            "finding_id": finding["id"],
+            "document_id": document["id"],
+            "judgment": "conflicting",
+            "reason": "The prior document states the old fee stays in place.",
+            "prior_excerpts": [prior_statement],
+            "actionable_difference": "",
+        },
+    }
+    for name, row_builder in cases.items():
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        profile = _profile_file(case_dir)
+        prior_html = (
+            '<html><body><div class="body"><p>'
+            + (prior_statement if name == "conflicting" else "Unclear prior note.")
+            + "</p></div></body></html>"
+        )
+        config_path, corpus, prior_path, paired_path, _config, _fixture = _setup_success(
+            case_dir, profile=profile, prior_html=prior_html
+        )
+        report, prepared = dsc._prepare(
+            config_path=config_path,
+            corpus_dir=corpus,
+            prior_document=prior_path,
+            paired_path=paired_path,
+        )
+        assert prepared is not None
+
+        def builder(request, row_builder=row_builder):
+            finding = request["required_findings"][0]
+            document = request["prior_documents"][0]
+            return [row_builder(request, finding, document)]
+
+        report, evaluated, transport, _calls = _bounded_coverage_eval(
+            case_dir, prepared, builder
+        )
+        assert report["status"] == "no_draft", name
+        assert report["assessment"]["disposition"] == "needs_reporting", name
+        assert report["assessment"]["reason"] == "document_set_assessment_inconclusive", name
+        assert report["assessment"]["decision_override"] is False
+        assert report["assessment"]["coverage_boundary"]["coverage_snapshot_complete"] is False
+        assert report["assessment"]["coverage_boundary"]["document_set_assessment_bound"] is True
+        summary = report["document_set_coverage_assessment"]
+        assert summary["complete"] is True and summary["bound"] is True, name
+        assert summary["judgments"][0]["judgment"] == name, name
+        assert transport.call_count == 1, name
+        assert report["review_inputs"]["required_points"] == [], name
+        assert evaluated is not None
+        terminal = dsc.run_prepared_draft(evaluated, case_dir / "work")
+        assert terminal["refusal_decision"] == "needs_reporting", name
+        assert terminal["model_calls"] == 0, name
+
+    # Missing pair and fabricated excerpt both fail closed before binding.
+    for name, builder in (
+        ("missing", lambda request: []),
+        (
+            "fabricated",
+            lambda request: [
+                {
+                    "finding_id": request["required_findings"][0]["id"],
+                    "document_id": request["prior_documents"][0]["id"],
+                    "judgment": "covered",
+                    "reason": "Claims coverage from an invented quote.",
+                    "prior_excerpts": ["This sentence is not in the supplied prior body."],
+                    "actionable_difference": "",
+                }
+            ],
+        ),
+    ):
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        profile = _profile_file(case_dir)
+        config_path, corpus, prior_path, paired_path, _config, _fixture = _setup_success(
+            case_dir,
+            profile=profile,
+            prior_html='<html><body><div class="body"><p>Supplied prior body.</p></div></body></html>',
+        )
+        report, prepared = dsc._prepare(
+            config_path=config_path,
+            corpus_dir=corpus,
+            prior_document=prior_path,
+            paired_path=paired_path,
+        )
+        assert prepared is not None
+        report, evaluated, transport, _calls = _bounded_coverage_eval(
+            case_dir, prepared, builder
+        )
+        assert report["status"] == "no_draft", name
+        assert report["assessment"]["disposition"] == "needs_reporting", name
+        assert report["assessment"]["reason"] == "unknown_coverage", name
+        assert report["document_set_coverage_assessment"]["complete"] is False, name
+        assert report["document_set_coverage_assessment"]["bound"] is False, name
+        assert report["assessment"]["coverage_boundary"]["document_set_assessment_bound"] is False
+        assert transport.call_count == 1
+        assert evaluated is not None
+
+
+def test_document_set_coverage_request_assesses_every_finding_against_every_prior_body():
+    from editorial.providers import document_set_coverage as coverage
+
+    pin = {
+        "writer": {"model": "writer-one", "family": "writerfamily"},
+        "checker": {"model": "checker-one", "family": "checkerfamily"},
+    }
+    request = coverage.build_document_set_coverage_request(
+        tenant_id="t_generic",
+        site_id="s_generic",
+        topic_identity="topic_generic",
+        document_set_id="docs_generic",
+        required_findings=[
+            {"id": "fact_a", "statement": "Requirement A is stated."},
+            {"id": "fact_b", "statement": "Requirement B changed."},
+        ],
+        prior_documents=[
+            {
+                "id": "doc_1",
+                "canonical_id": "canonical_1",
+                "revision": "rev_1",
+                "sha256": "sha256:" + hashlib.sha256(b"Shared paragraph for doc one.").hexdigest(),
+                "text": "Shared paragraph for doc one.",
+            },
+            {
+                "id": "doc_2",
+                "canonical_id": "canonical_2",
+                "revision": "rev_2",
+                "sha256": "sha256:" + hashlib.sha256(b"Shared paragraph for doc two.").hexdigest(),
+                "text": "Shared paragraph for doc two.",
+            },
+        ],
+    )
+    rows = {
+        ("fact_a", "doc_1"): {
+            "judgment": "covered",
+            "reason": "Doc one states requirement A.",
+            "prior_excerpts": ["Shared paragraph for doc one."],
+            "actionable_difference": "",
+        },
+        ("fact_a", "doc_2"): {
+            "judgment": "materially_new",
+            "reason": "Doc two does not state requirement A.",
+            "prior_excerpts": [],
+            "actionable_difference": "Add requirement A.",
+        },
+        ("fact_b", "doc_1"): {
+            "judgment": "materially_new",
+            "reason": "Doc one predates the change.",
+            "prior_excerpts": [],
+            "actionable_difference": "Update requirement B.",
+        },
+        ("fact_b", "doc_2"): {
+            "judgment": "uncertain",
+            "reason": "Doc two is ambiguous.",
+            "prior_excerpts": [],
+            "actionable_difference": "",
+        },
+    }
+
+    def make_transport(selected):
+        def transport(req):
+            assessments = [
+                {
+                    "finding_id": key[0],
+                    "document_id": key[1],
+                    "judgment": row["judgment"],
+                    "reason": row["reason"],
+                    "prior_excerpts": row["prior_excerpts"],
+                    "actionable_difference": row["actionable_difference"],
+                }
+                for key, row in selected.items()
+            ]
+            raw = json.dumps(
+                {
+                    "version": req["version"],
+                    "digest": req["digest"],
+                    "assessments": assessments,
+                }
+            )
+            return {
+                "raw": raw,
+                "routing": {"checker": dict(pin["checker"]), "finish": "complete"},
+            }
+
+        return transport
+
+    complete = coverage.assess_document_set_coverage(
+        request, make_transport(rows), pin=pin
+    )
+    assert complete["complete"] is True
+    assert len(complete["assessments"]) == 4
+    assert {(row["finding_id"], row["document_id"]) for row in complete["assessments"]} == set(rows)
+    missing = dict(rows)
+    missing.pop(("fact_b", "doc_2"))
+    incomplete = coverage.assess_document_set_coverage(
+        request, make_transport(missing), pin=pin
+    )
+    assert incomplete["complete"] is False
+    assert incomplete["blockers"][0]["code"] == "incomplete_assessment"
 
 
 def test_preflight_rejects_site_history_completeness_and_prior_inside_corpus(tmp_path):

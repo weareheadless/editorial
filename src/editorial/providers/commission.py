@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime, timezone
@@ -91,6 +92,51 @@ class CoverageItem:
     adapters: tuple[str, ...] = ()
 
 
+DOCUMENT_SET_JUDGMENTS = frozenset(
+    {"covered", "materially_new", "uncertain", "conflicting"}
+)
+
+
+@dataclass(frozen=True)
+class DocumentSetScope:
+    """Explicit supplied-document-set scope; never site-history completeness."""
+
+    tenant: str
+    site: str
+    topic_identity: str
+    document_set_id: str
+
+
+@dataclass(frozen=True)
+class DocumentSetDocumentBinding:
+    document_id: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class DocumentSetJudgment:
+    fact_key: str
+    document_id: str
+    document_sha256: str
+    judgment: str
+    reason: str
+    prior_excerpts: tuple[str, ...] = ()
+    actionable_difference: str = ""
+
+
+@dataclass(frozen=True)
+class DocumentSetAssessment:
+    """Explicitly bound scoped assessment of required facts vs supplied documents."""
+
+    scope: DocumentSetScope
+    input_digest: str
+    coverage_snapshot_id: str
+    coverage_snapshot_revision: str
+    prior_documents: tuple[DocumentSetDocumentBinding, ...]
+    judgments: tuple[DocumentSetJudgment, ...]
+    exhaustive: bool = False
+
+
 @dataclass(frozen=True)
 class CoverageSnapshot:
     snapshot_id: str
@@ -98,6 +144,7 @@ class CoverageSnapshot:
     scope: Scope
     items: tuple[CoverageItem, ...]
     complete: bool = False
+    document_set_assessment: DocumentSetAssessment | None = None
 
 
 @dataclass(frozen=True)
@@ -200,7 +247,15 @@ def _canonical(value: Any) -> Any:
     if isinstance(value, datetime):
         return _aware(value).isoformat()
     if is_dataclass(value) and not isinstance(value, type):
-        return {field.name: _canonical(getattr(value, field.name)) for field in fields(value)}
+        encoded: dict[str, Any] = {}
+        for field in fields(value):
+            item = getattr(value, field.name)
+            # Preserve pre-existing digests when the optional document-set
+            # assessment binding is absent.
+            if field.name == "document_set_assessment" and item is None:
+                continue
+            encoded[field.name] = _canonical(item)
+        return encoded
     if isinstance(value, (list, tuple)):
         return [_canonical(item) for item in value]
     if isinstance(value, dict):
@@ -238,6 +293,122 @@ class _Coverage:
     revision: str
     topic_identity: str
     facts: tuple[tuple[str, str, str, str], ...]
+
+
+_SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _document_set_assessment_problem(
+    request: CommissionRequest,
+    coverage: CoverageSnapshot,
+    required: dict[str, RequiredFact],
+) -> tuple[str, tuple[str, ...]] | None:
+    """Validate an explicitly bound supplied-document-set assessment.
+
+    This authorizes only the bounded document-set coverage gate; it never sets
+    or implies site-history completeness. Every required fact must have one
+    judgment per supplied document, with scoped identity, exact input digest,
+    snapshot/revision binding, and required verified-evidence fields.
+    """
+    assessment = coverage.document_set_assessment
+    if not isinstance(assessment, DocumentSetAssessment):
+        return "unknown_coverage", ("coverage.complete",)
+    scope = assessment.scope
+    if not isinstance(scope, DocumentSetScope):
+        return "document_set_assessment_mismatch", ("document_set.scope",)
+    scope_refs: list[str] = []
+    if not isinstance(scope.tenant, str) or not scope.tenant.strip() or scope.tenant != request.scope.tenant:
+        scope_refs.append("document_set.scope.tenant")
+    if not isinstance(scope.site, str) or not scope.site.strip() or scope.site != request.scope.site:
+        scope_refs.append("document_set.scope.site")
+    if not isinstance(scope.topic_identity, str) or not scope.topic_identity.strip() or scope.topic_identity != request.topic_identity:
+        scope_refs.append("document_set.scope.topic_identity")
+    if not isinstance(scope.document_set_id, str) or not scope.document_set_id.strip():
+        scope_refs.append("document_set.scope.document_set_id")
+    if scope_refs:
+        return "document_set_assessment_mismatch", tuple(sorted(scope_refs))
+    if not isinstance(assessment.input_digest, str) or not _SHA256.match(assessment.input_digest):
+        return "document_set_assessment_mismatch", ("document_set.input_digest",)
+    if (
+        assessment.coverage_snapshot_id != coverage.snapshot_id
+        or assessment.coverage_snapshot_revision != coverage.revision
+    ):
+        return "document_set_assessment_mismatch", (
+            "document_set.coverage_snapshot_id",
+            "document_set.coverage_snapshot_revision",
+        )
+    if assessment.exhaustive is not True:
+        return "document_set_assessment_incomplete", ("document_set.exhaustive",)
+
+    documents = assessment.prior_documents
+    if not isinstance(documents, tuple) or not documents:
+        return "document_set_assessment_incomplete", ("document_set.prior_documents",)
+    docs_by_id: dict[str, str] = {}
+    for index, document in enumerate(documents):
+        if not isinstance(document, DocumentSetDocumentBinding):
+            return "document_set_assessment_mismatch", (f"document_set.prior_documents[{index}]",)
+        if (
+            not isinstance(document.document_id, str)
+            or not document.document_id.strip()
+            or not isinstance(document.sha256, str)
+            or not _SHA256.match(document.sha256)
+        ):
+            return "document_set_assessment_mismatch", (f"document_set.prior_documents[{index}]",)
+        if document.document_id in docs_by_id:
+            return "document_set_assessment_mismatch", (f"document_set.prior_documents[{index}]",)
+        docs_by_id[document.document_id] = document.sha256
+
+    required_keys = set(required)
+    expected_pairs = {
+        (fact_key, document_id, sha)
+        for fact_key in required_keys
+        for document_id, sha in docs_by_id.items()
+    }
+    judgments = assessment.judgments
+    if not isinstance(judgments, tuple):
+        return "document_set_assessment_mismatch", ("document_set.judgments",)
+    seen_pairs: set[tuple[str, str, str]] = set()
+    inconclusive: set[str] = set()
+    for index, judgment in enumerate(judgments):
+        ref = f"document_set.judgments[{index}]"
+        if not isinstance(judgment, DocumentSetJudgment):
+            return "document_set_assessment_mismatch", (ref,)
+        if (
+            not isinstance(judgment.fact_key, str)
+            or judgment.fact_key not in required_keys
+            or judgment.judgment not in DOCUMENT_SET_JUDGMENTS
+            or not isinstance(judgment.document_id, str)
+            or judgment.document_id not in docs_by_id
+            or judgment.document_sha256 != docs_by_id.get(judgment.document_id)
+            or not isinstance(judgment.reason, str)
+            or not judgment.reason.strip()
+        ):
+            return "document_set_assessment_mismatch", (f"{ref}",)
+        pair = (judgment.fact_key, judgment.document_id, judgment.document_sha256)
+        if pair in seen_pairs:
+            return "document_set_assessment_mismatch", (f"{ref}",)
+        seen_pairs.add(pair)
+        excerpts = judgment.prior_excerpts
+        if not isinstance(excerpts, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in excerpts
+        ):
+            return "document_set_assessment_mismatch", (f"{ref}.prior_excerpts",)
+        if judgment.judgment in {"covered", "conflicting"} and not excerpts:
+            return "document_set_assessment_mismatch", (f"{ref}.prior_excerpts",)
+        if not isinstance(judgment.actionable_difference, str):
+            return "document_set_assessment_mismatch", (f"{ref}.actionable_difference",)
+        if judgment.judgment == "materially_new":
+            if not judgment.actionable_difference.strip():
+                return "document_set_assessment_mismatch", (f"{ref}.actionable_difference",)
+        elif judgment.actionable_difference.strip():
+            return "document_set_assessment_mismatch", (f"{ref}.actionable_difference",)
+        if judgment.judgment in {"uncertain", "conflicting"}:
+            inconclusive.add(f"fact:{judgment.fact_key}")
+    if seen_pairs != expected_pairs:
+        return "document_set_assessment_incomplete", ("document_set.judgments",)
+    if inconclusive:
+        return "document_set_assessment_inconclusive", tuple(sorted(inconclusive))
+    return None
 
 
 def decide_commission(request: CommissionRequest) -> CommissionDecision:
@@ -304,7 +475,9 @@ def decide_commission(request: CommissionRequest) -> CommissionDecision:
 
     if coverage is None:
         return _fail(digest, "unknown_coverage", ("coverage",))
-    if not coverage.complete:
+    if not coverage.complete and not isinstance(
+        coverage.document_set_assessment, DocumentSetAssessment
+    ):
         return _fail(digest, "unknown_coverage", ("coverage.complete",))
     if (
         _blank(coverage.snapshot_id)
@@ -363,6 +536,12 @@ def decide_commission(request: CommissionRequest) -> CommissionDecision:
         if old is not None and old != req:
             return _fail(digest, "contradictory_requirements", (f"fact:{req.key}",))
         required[req.key] = req
+
+    if not coverage.complete:
+        problem = _document_set_assessment_problem(request, coverage, required)
+        if problem is not None:
+            reason, refs = problem
+            return _fail(digest, reason, refs)
 
     items: dict[str, _Coverage] = {}
     for row in coverage.items:
@@ -517,6 +696,11 @@ __all__ = [
     "Authority",
     "CoverageItem",
     "CoverageSnapshot",
+    "DOCUMENT_SET_JUDGMENTS",
+    "DocumentSetAssessment",
+    "DocumentSetDocumentBinding",
+    "DocumentSetJudgment",
+    "DocumentSetScope",
     "FactAssertion",
     "MIN_INDEPENDENT_ROOTS",
     "OWNERSHIP_EXTERNAL",

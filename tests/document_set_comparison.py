@@ -10,8 +10,11 @@ bounded transports in ``tests.dec7_replay``/``tests.dec7_bounded_transport``.
 
 Preflight is offline: sockets/DNS and model calls are denied, no Store, writer,
 artifact, receipt or work directory is created, and no env credential is read.
-A live run is a separate explicit operation supplied by the host with a
-canonical gateway URL, a token resolved by the host, and a streaming callable.
+Opt-in isolated evaluation may perform one bounded checker call through
+``editorial.providers.document_set_coverage`` using the existing bounded
+checker rate/transport; no assessment is made unless explicitly invoked. A
+live run is a separate explicit operation supplied by the host with a canonical
+gateway URL, a token resolved by the host, and a streaming callable.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import argparse
 import asyncio
 import copy
 import hashlib
+from dataclasses import replace
 import html as html_lib
 import json
 import os
@@ -320,6 +324,7 @@ def _build_plan(raw_models: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
         ("writer", writer),
         ("extraction", checker),
         ("review", checker),
+        ("document_set_coverage", checker),
     ):
         ceiling = (
             context_bound * endpoint_conf["input_rate_units_per_token"]
@@ -896,6 +901,7 @@ def validate_prior_document(
     summary["body_sha256"] = _sha256_bytes(body_html.encode("utf-8"))
     summary["body_text_sha256"] = _sha256_bytes(body_text.encode("utf-8"))
     summary["body_chars"] = len(body_text)
+    summary["body_text"] = body_text
     expected_body = prior_conf.get("expectedBodyTextSha256")
     if expected_body is not None and summary["body_text_sha256"] != _normalize_sha256(expected_body):
         blockers.append(
@@ -1499,6 +1505,235 @@ def _preflight_commands(paths: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def _record_decision(
+    *,
+    report: dict[str, Any],
+    config: Mapping[str, Any],
+    assembly: Mapping[str, Any],
+    prior: Mapping[str, Any] | None,
+    context: Any,
+    inputs: Any,
+    findings: Sequence[Any],
+    post: Any,
+    brief: Any,
+    packet: Any,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Apply one genuine reporting-packet decision to the report/probe."""
+    from editorial import commissioning
+
+    if packet.hold is not None:
+        report["blockers"].append(
+            _issue(
+                "reporting_packet_hold",
+                "commissioning",
+                f"real reporting packet held: {packet.hold.reason}",
+                packet.hold.missing_refs,
+            )
+        )
+        return None
+    decision = packet.decision
+    if decision is None:
+        report["blockers"].append(
+            _issue("invalid_commission_decision", "commissioning", "packet returned no decision")
+        )
+        return None
+    target = None
+    if decision.disposition == "update_existing":
+        target, target_problem = commissioning.resolve_commission_target(
+            decision, inputs.request
+        )
+        if target_problem is not None:
+            report["blockers"].append(
+                _issue(
+                    "invalid_commission_target",
+                    "drafting",
+                    f"commissioned target unresolved: {target_problem}",
+                    ("decision.target",),
+                )
+            )
+            return None
+    if commissioning.commission_target_conflict(post, inputs.request, decision, target):
+        report["blockers"].append(
+            _issue(
+                "target_conflict",
+                "drafting",
+                "brief target conflicts with commission decision target",
+                ("brief.target",),
+            )
+        )
+        return None
+
+    terminal = decision.disposition in {"skip", "needs_reporting"}
+    required_points: list[dict[str, str]] = []
+    if not terminal:
+        derived_points, points_blockers = _required_points_from_findings(findings)
+        if points_blockers or derived_points is None:
+            report["blockers"].extend(points_blockers)
+            return None
+        required_points = derived_points
+    request_coverage = inputs.request.coverage
+    coverage_item_facts_count = (
+        sum(len(item.facts) for item in request_coverage.items)
+        if request_coverage is not None
+        else 0
+    )
+    required_fact_keys = [fact.key for fact in inputs.request.required_facts]
+    document_set_bound = bool(
+        request_coverage is not None
+        and getattr(request_coverage, "document_set_assessment", None) is not None
+    )
+    assessment = {
+        "disposition": decision.disposition,
+        "reason": decision.reason,
+        "missing_refs": list(decision.missing_refs),
+        "target": (
+            {"canonical_id": target["canonical_id"], "revision": target["revision"]}
+            if target is not None
+            else None
+        ),
+        "terminal": terminal,
+        "decision_source": "editorial.providers.commission.decide_commission",
+        "decision_override": False,
+        "coverage_boundary": {
+            "kind": "supplied_document_set_only",
+            "site_history_complete": False,
+            "coverage_snapshot_complete": bool(
+                request_coverage is not None and request_coverage.complete
+            ),
+            "coverage_snapshot_id": (
+                request_coverage.snapshot_id if request_coverage is not None else None
+            ),
+            "document_set_assessment_bound": document_set_bound,
+            "coverage_basis": (
+                "explicit_scoped_document_set_assessment"
+                if document_set_bound
+                else "none"
+            ),
+            "coverage_item_facts_count": coverage_item_facts_count,
+            "prior_document_body_text_sha256": (prior or {}).get("body_text_sha256"),
+            "prior_document_body_chars": (prior or {}).get("body_chars"),
+            "prior_body_text_used_by_decision": False,
+            "coverage_keys_fabricated": 0,
+            "owner_claims_added": 0,
+        },
+        "minimum_real_decision_input": {
+            "decision_engine": "editorial.providers.commission.decide_commission",
+            "coverage_required": {
+                "complete": True,
+                "scope": {
+                    "tenant": inputs.request.scope.tenant,
+                    "site": inputs.request.scope.site,
+                },
+                "snapshot_id": inputs.request.coverage_snapshot_id,
+                "revision": "<non-empty supplied coverage snapshot revision>",
+                "items": [
+                    {
+                        "canonical_id": assembly["target_id"],
+                        "revision": assembly["target_revision"],
+                        "topic_identity": inputs.request.topic_identity,
+                        "facts": [
+                            {
+                                "key": key,
+                                "value": "<exact canonical value evidenced in the supplied document set>",
+                                "scope": "",
+                                "qualification": "",
+                            }
+                            for key in required_fact_keys
+                        ],
+                    }
+                ],
+            },
+            "document_set_assessment_option": {
+                "requires": [
+                    "explicit supplied_document_set scope matching tenant/site/topic",
+                    "exact input digest over all required findings and prior document bodies",
+                    "exhaustive verified checker judgment for every finding x prior document",
+                    "exact verified prior excerpts for covered/conflicting judgments",
+                    "actionable_difference for materially_new judgments",
+                ],
+                "uncertain_or_conflicting_result": "needs_reporting",
+            },
+            "required_fact_keys": required_fact_keys,
+            "required_fact_ownership": sorted(
+                {fact.ownership for fact in inputs.request.required_facts}
+            ),
+            "decision_effects": {
+                "target_facts_match_required_values": "skip",
+                "target_facts_missing_or_differ": "update_existing",
+                "no_coverage_item_with_topic_identity": "new",
+            },
+            "observations_source": (
+                "already supplied by the validated capture manifest; each required "
+                "external fact needs fresh primary observations with matching fact "
+                "scope and identical canonical value from at least two distinct "
+                "provenance roots, unless the required fact pins a matching "
+                "controlling authority"
+            ),
+            "not_supplied_by_harness": [
+                "coverage.complete=true",
+                "unverified coverage facts",
+                "semantic extraction or paraphrase matching outside the bounded assessment",
+            ],
+        },
+    }
+    drafting = {
+        "required": not terminal,
+        "ready": (not terminal) and bool(required_points),
+        "outcome": "no_draft" if terminal else "draft",
+        "target": assessment["target"],
+        "blockers": [],
+    }
+    report["commissioning"] = {
+        "adapter_status": "consideration",
+        "adapter_reason": "",
+        "manifest_hash": inputs.manifest["hash"],
+        "packet_digest": packet.packet_digest,
+        "source_count": len(packet.sources),
+        "passage_count": len(packet.selected_passage_ids),
+        "finding_count": len(findings),
+        "brief": {
+            "tenant": brief.tenant,
+            "destination": brief.destination.model_dump(mode="json"),
+            "locales": list(brief.locales),
+            "voice": brief.voice,
+            "deliverable": brief.deliverable,
+            "target_mode": brief.target.mode,
+            "manifest_hash": brief.evidence.manifest_hash,
+            "metadata": copy.deepcopy(brief.metadata),
+            "reference_article_metadata_in_brief": False,
+        },
+    }
+    report["assessment"] = assessment
+    report["drafting"] = drafting
+    report["readiness"]["commissioning_contract_ok"] = True
+    report["review_inputs"]["required_points"] = copy.deepcopy(required_points)
+    report["review_inputs"]["required_points_source"] = (
+        "derived_from_validated_findings" if required_points else "not_needed_no_draft"
+    )
+    report["readiness"]["review_inputs_ready"] = not terminal and bool(required_points)
+    report["status"] = "no_draft" if terminal else "ready"
+    probe = {
+        "blockers": [],
+        "summary": report["commissioning"],
+        "context": context,
+        "inputs": inputs,
+        "packet": packet,
+        "post": post,
+        "assessment": assessment,
+        "drafting": drafting,
+    }
+    prepared = {
+        "config": config,
+        "assembly": assembly,
+        "probe": probe,
+        "required_points": required_points,
+        "findings": findings,
+        "material": None,
+        "report": report,
+    }
+    return prepared
+
+
 def _prepare(
     *,
     config_path: str | Path,
@@ -1538,6 +1773,7 @@ def _prepare(
         "commissioning": None,
         "assessment": None,
         "drafting": None,
+        "document_set_coverage_assessment": None,
         "api_contract": None,
         "review_inputs": {
             "pin_source": "operator_config",
@@ -1647,6 +1883,7 @@ def _prepare(
         prior, prior_blockers = validate_prior_document(
             prior_path, config, corpus_dir=corpus_path
         )
+        prior_body_text = prior.pop("body_text", "") if isinstance(prior, dict) else ""
         report["prior_document"] = prior
         if prior_blockers:
             report["blockers"].extend(prior_blockers)
@@ -1842,179 +2079,247 @@ def _prepare(
             request=inputs.request,
             provenance=inputs.provenance,
         )
-        if packet.hold is not None:
-            report["blockers"].append(
-                _issue("reporting_packet_hold", "commissioning", f"real reporting packet held: {packet.hold.reason}", packet.hold.missing_refs)
-            )
-            return report, None
-        decision = packet.decision
-        if decision is None:
-            report["blockers"].append(
-                _issue("invalid_commission_decision", "commissioning", "packet returned no decision")
-            )
-            return report, None
-        target = None
-        if decision.disposition == "update_existing":
-            target, target_problem = commissioning.resolve_commission_target(decision, inputs.request)
-            if target_problem is not None:
-                report["blockers"].append(
-                    _issue("invalid_commission_target", "drafting", f"bounded prior document target unresolved: {target_problem}", ("decision.target",))
-                )
-                return report, None
-        if commissioning.commission_target_conflict(post, inputs.request, decision, target):
-            report["blockers"].append(
-                _issue("target_conflict", "drafting", "brief target conflicts with bounded prior document decision target", ("brief.target",))
-            )
-            return report, None
-
-        terminal = decision.disposition in {"skip", "needs_reporting"}
-        required_points: list[dict[str, str]] = []
-        if not terminal:
-            derived_points, points_blockers = _required_points_from_findings(findings)
-            if points_blockers or derived_points is None:
-                report["blockers"].extend(points_blockers)
-                return report, None
-            required_points = derived_points
-        request_coverage = inputs.request.coverage
-        coverage_item_facts_count = sum(
-            len(item.facts) for item in request_coverage.items
-        ) if request_coverage is not None else 0
-        required_fact_keys = [fact.key for fact in inputs.request.required_facts]
-        assessment = {
-            "disposition": decision.disposition,
-            "reason": decision.reason,
-            "missing_refs": list(decision.missing_refs),
-            "target": (
-                {"canonical_id": target["canonical_id"], "revision": target["revision"]}
-                if target is not None
-                else None
-            ),
-            "terminal": terminal,
-            "decision_source": "editorial.providers.commission.decide_commission",
-            "decision_override": False,
-            "coverage_boundary": {
-                "kind": "supplied_prior_document_only",
-                "site_history_complete": False,
-                "coverage_snapshot_complete": bool(
-                    request_coverage is not None and request_coverage.complete
-                ),
-                "coverage_snapshot_id": (
-                    request_coverage.snapshot_id if request_coverage is not None else None
-                ),
-                "coverage_item_facts_count": coverage_item_facts_count,
-                "prior_document_body_text_sha256": (prior or {}).get("body_text_sha256"),
-                "prior_document_body_chars": (prior or {}).get("body_chars"),
-                "prior_body_text_used_by_decision": False,
-                "coverage_keys_fabricated": 0,
-                "owner_claims_added": 0,
-            },
-            "minimum_real_decision_input": {
-                "decision_engine": "editorial.providers.commission.decide_commission",
-                "coverage_required": {
-                    "complete": True,
-                    "scope": {
-                        "tenant": inputs.request.scope.tenant,
-                        "site": inputs.request.scope.site,
-                    },
-                    "snapshot_id": inputs.request.coverage_snapshot_id,
-                    "revision": "<non-empty supplied coverage snapshot revision>",
-                    "items": [
-                        {
-                            "canonical_id": assembly["target_id"],
-                            "revision": assembly["target_revision"],
-                            "topic_identity": inputs.request.topic_identity,
-                            "facts": [
-                                {
-                                    "key": key,
-                                    "value": "<exact canonical value evidenced in the supplied document set>",
-                                    "scope": "",
-                                    "qualification": "",
-                                }
-                                for key in required_fact_keys
-                            ],
-                        }
-                    ],
-                },
-                "required_fact_keys": required_fact_keys,
-                "required_fact_ownership": sorted(
-                    {fact.ownership for fact in inputs.request.required_facts}
-                ),
-                "decision_effects": {
-                    "target_facts_match_required_values": "skip",
-                    "target_facts_missing_or_differ": "update_existing",
-                    "no_coverage_item_with_topic_identity": "new",
-                },
-                "observations_source": (
-                    "already supplied by the validated capture manifest; each required "
-                    "external fact needs fresh primary observations with matching fact "
-                    "scope and identical canonical value from at least two distinct "
-                    "provenance roots, unless the required fact pins a matching "
-                    "controlling authority"
-                ),
-                "not_supplied_by_harness": [
-                    "coverage.complete=true",
-                    "structured coverage facts for the supplied prior document",
-                    "semantic extraction or paraphrase matching of prose prior body",
-                ],
-            },
-        }
-        drafting = {
-            "required": not terminal,
-            "ready": (not terminal) and bool(required_points),
-            "outcome": "no_draft" if terminal else "draft",
-            "target": assessment["target"],
-            "blockers": [],
-        }
-        report["commissioning"] = {
-            "adapter_status": result.status,
-            "adapter_reason": result.reason,
-            "manifest_hash": manifest_hash,
-            "packet_digest": packet.packet_digest,
-            "source_count": len(packet.sources),
-            "passage_count": len(packet.selected_passage_ids),
-            "finding_count": len(findings),
-            "brief": {
-                "tenant": brief.tenant,
-                "destination": brief.destination.model_dump(mode="json"),
-                "locales": list(brief.locales),
-                "voice": brief.voice,
-                "deliverable": brief.deliverable,
-                "target_mode": brief.target.mode,
-                "manifest_hash": brief.evidence.manifest_hash,
-                "metadata": copy.deepcopy(brief.metadata),
-                "reference_article_metadata_in_brief": False,
-            },
-        }
-        report["assessment"] = assessment
-        report["drafting"] = drafting
-        report["readiness"]["commissioning_contract_ok"] = True
-        report["review_inputs"]["required_points"] = copy.deepcopy(required_points)
-        report["review_inputs"]["required_points_source"] = (
-            "derived_from_validated_findings" if required_points else "not_needed_no_draft"
+        prepared_core = _record_decision(
+            report=report,
+            config=config,
+            assembly=assembly,
+            prior=prior,
+            context=context,
+            inputs=inputs,
+            findings=findings,
+            post=post,
+            brief=brief,
+            packet=packet,
         )
-        report["readiness"]["review_inputs_ready"] = not terminal and bool(required_points)
-        report["status"] = "no_draft" if terminal else "ready"
-
-        probe = {
-            "blockers": [],
-            "summary": report["commissioning"],
-            "context": context,
-            "inputs": inputs,
-            "packet": packet,
-            "post": post,
-            "assessment": assessment,
-            "drafting": drafting,
-        }
-        prepared = {
-            "config": config,
-            "assembly": assembly,
-            "probe": probe,
-            "required_points": required_points,
-            "findings": findings,
-            "material": result.material,
-            "report": report,
-        }
+        if prepared_core is None:
+            return report, None
+        prepared_core["material"] = result.material
+        prepared_core["required_findings"] = [
+            {"id": fact.key, "statement": finding.statement}
+            for fact, finding in zip(inputs.request.required_facts, findings)
+        ]
+        prepared_core["prior_document_bodies"] = [
+            {
+                "id": assembly["target_id"],
+                "canonical_id": config["priorDocument"].get("canonicalUrl")
+                or assembly["target_id"],
+                "revision": assembly["target_revision"],
+                "sha256": "sha256:" + str((prior or {}).get("body_text_sha256", "")),
+                "text": prior_body_text,
+            }
+        ]
+        return report, prepared_core
         return report, prepared
+
+
+def _provenance_gate_summary(inputs: Any) -> dict[str, Any]:
+    from editorial.providers.commission import MIN_INDEPENDENT_ROOTS, OWNERSHIP_EXTERNAL
+
+    roots_by_key: dict[str, set[str]] = {}
+    for records in inputs.provenance.records.values():
+        for record in records:
+            roots_by_key.setdefault(record.fact.key, set()).add(record.root)
+    facts: list[dict[str, Any]] = []
+    for required in inputs.request.required_facts:
+        roots = sorted(roots_by_key.get(required.key, set()))
+        if required.ownership == OWNERSHIP_EXTERNAL:
+            if required.controlling_authority is not None:
+                satisfied = True
+                basis = "controlling_authority"
+            else:
+                satisfied = len(roots) >= MIN_INDEPENDENT_ROOTS
+                basis = "independent_provenance_roots"
+        else:
+            satisfied = True
+            basis = "owner_observation"
+        facts.append(
+            {
+                "fact_key": required.key,
+                "ownership": required.ownership,
+                "controlling_authority": (
+                    {
+                        "scope": required.controlling_authority.scope,
+                        "identity": required.controlling_authority.identity,
+                    }
+                    if required.controlling_authority is not None
+                    else None
+                ),
+                "provenance_roots": roots,
+                "root_count": len(roots),
+                "satisfies_gate": satisfied,
+                "gate_basis": basis,
+            }
+        )
+    return {
+        "minimum_independent_roots": MIN_INDEPENDENT_ROOTS,
+        "all_required_facts_satisfied": all(row["satisfies_gate"] for row in facts),
+        "facts": facts,
+    }
+
+
+def _document_set_assessment_summary(
+    *,
+    request: Mapping[str, Any],
+    result: Mapping[str, Any],
+    bound: bool,
+    bind_error: Mapping[str, Any] | None,
+    inputs: Any,
+) -> dict[str, Any]:
+    assessments = list(result.get("assessments") or [])
+    excerpt_count = sum(
+        len(row.get("prior_excerpts") or [])
+        for row in assessments
+        if isinstance(row, Mapping)
+    )
+    return {
+        "engine": "editorial.providers.document_set_coverage",
+        "request_version": request.get("version"),
+        "request_digest": request.get("digest"),
+        "scope": copy.deepcopy(request.get("scope")),
+        "result_version": result.get("version"),
+        "complete": result.get("complete") is True,
+        "blockers": copy.deepcopy(result.get("blockers") or []),
+        "identity": copy.deepcopy(result.get("identity")),
+        "judgments": copy.deepcopy(assessments),
+        "verified_prior_excerpt_count": excerpt_count,
+        "bound": bound,
+        "bind_error": copy.deepcopy(dict(bind_error)) if bind_error else None,
+        "coverage_complete_flag": False,
+        "site_history_complete": False,
+        "provenance_gate": _provenance_gate_summary(inputs),
+    }
+
+
+def evaluate_prepared_document_set_coverage(
+    prepared: Mapping[str, Any],
+    *,
+    coverage_transport: Callable[[dict[str, Any]], dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Opt-in isolated evaluation: one bounded checker call, then real decision.
+
+    The transport accepts the exact ``document-set-coverage/1`` provider
+    request and returns the bounded model envelope. No transport is constructed
+    or called by preflight. A complete verified assessment binds into the
+    supplied coverage snapshot with ``complete=False``; the real
+    :func:`reporting_packet.build_reporting_packet` /
+    :func:`commission.decide_commission` path then decides. An incomplete or
+    fabricated assessment binds nothing and leaves genuine ``needs_reporting``.
+    """
+    from editorial import commissioning
+    from editorial.providers import document_set_coverage as _coverage
+    from editorial.providers import reporting_packet
+
+    report = prepared["report"]
+    config = prepared["config"]
+    assembly = prepared["assembly"]
+    probe = prepared["probe"]
+    inputs = probe["inputs"]
+    context = probe["context"]
+    findings = list(prepared["findings"])
+    base_coverage = inputs.request.coverage
+    pin = config["_plan"]["pin"]
+
+    if base_coverage is None:
+        report["blockers"].append(
+            _issue(
+                "document_set_coverage_unavailable",
+                "document_set_coverage",
+                "trusted supplied-document coverage snapshot is unavailable",
+            )
+        )
+        return report, None
+
+    try:
+        request = _coverage.build_document_set_coverage_request(
+            tenant_id=context.scope.tenant,
+            site_id=context.scope.site,
+            topic_identity=context.topic_identity,
+            document_set_id=base_coverage.snapshot_id,
+            required_findings=prepared["required_findings"],
+            prior_documents=prepared["prior_document_bodies"],
+        )
+    except Exception as exc:  # noqa: BLE001 - fail closed without provider detail
+        report["blockers"].append(
+            _issue(
+                "document_set_coverage_request_invalid",
+                "document_set_coverage",
+                f"assessment request could not be built: {getattr(exc, 'code', type(exc).__name__)}",
+            )
+        )
+        return report, None
+
+    result = _coverage.assess_document_set_coverage(
+        request, coverage_transport, pin=pin
+    )
+    bound_coverage = None
+    bind_error = None
+    if result.get("complete") is True:
+        try:
+            bound_coverage = _coverage.bind_document_set_coverage(
+                base_coverage,
+                request=request,
+                result=result,
+                target_canonical_id=assembly["target_id"],
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            bind_error = {
+                "code": str(getattr(exc, "code", type(exc).__name__)),
+                "detail": str(getattr(exc, "detail", ""))[:300],
+            }
+    summary = _document_set_assessment_summary(
+        request=request,
+        result=result,
+        bound=bound_coverage is not None,
+        bind_error=bind_error,
+        inputs=inputs,
+    )
+    report["document_set_coverage_assessment"] = summary
+    if bound_coverage is None:
+        # The existing genuine needs_reporting/unknown_coverage decision stands.
+        return report, dict(prepared)
+
+    new_request = replace(inputs.request, coverage=bound_coverage)
+    new_inputs = replace(inputs, request=new_request)
+    post = probe["post"]
+    input_problem = commissioning.validate_commission_inputs(post, new_inputs)
+    if input_problem is not None:
+        report["blockers"].append(
+            _issue(
+                "commission_inputs_refused",
+                "commissioning",
+                f"bound document-set coverage inputs were refused: {input_problem[0]}",
+                input_problem[1],
+            )
+        )
+        return report, None
+    packet = reporting_packet.build_reporting_packet(
+        new_inputs.manifest,
+        expected=new_inputs.expected,
+        request=new_inputs.request,
+        provenance=new_inputs.provenance,
+    )
+    new_prepared = _record_decision(
+        report=report,
+        config=config,
+        assembly=assembly,
+        prior=report.get("prior_document") or {},
+        context=context,
+        inputs=new_inputs,
+        findings=findings,
+        post=post,
+        brief=post.brief,
+        packet=packet,
+    )
+    if new_prepared is None:
+        report["document_set_coverage_assessment"] = summary
+        return report, None
+    new_prepared["material"] = prepared.get("material")
+    new_prepared["required_findings"] = copy.deepcopy(prepared.get("required_findings"))
+    new_prepared["prior_document_bodies"] = copy.deepcopy(
+        prepared.get("prior_document_bodies")
+    )
+    report["document_set_coverage_assessment"] = summary
+    return report, new_prepared
 
 
 def preflight(
@@ -2044,7 +2349,7 @@ def build_gateway_transports(
     gateway_token: str,
     gateway_stream: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Construct the three real bounded single-use transports for a live run."""
+    """Construct the four bounded single-use transports for a live run."""
     import httpx
 
     plan = config["_plan"]
@@ -2099,11 +2404,25 @@ def build_gateway_transports(
         budget_stage="review",
         **common,
     )
+    coverage_transport = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=work / "document_set_coverage.jsonl",
+        requested_model=plan["checker"]["model"],
+        input_rate_units_per_token=plan["stages"]["document_set_coverage"]["input_rate_units_per_token"],
+        output_rate_units_per_token=plan["stages"]["document_set_coverage"]["output_rate_units_per_token"],
+        approved_ceiling_units=plan["stages"]["document_set_coverage"]["ceiling_units"],
+        budget_stage="document_set_coverage",
+        **common,
+    )
+    coverage_assessment = dec7_replay.build_bounded_document_set_coverage_adapter(
+        coverage_transport, pin=plan["pin"]
+    )
     return {
         "budget": budget,
         "writer": writer,
         "extraction": extraction,
         "review": review,
+        "coverage_transport": coverage_transport,
+        "coverage_assessment": coverage_assessment,
         "approved_model_metadata": plan["approved_model_metadata"],
         "pin": plan["pin"],
     }
@@ -2191,12 +2510,15 @@ def _run_prepared_comparison(
         return result
     if prepared is None:
         raise HarnessBlocked("prepared comparison state unavailable")
-    if report["status"] == "no_draft":
-        result["status"] = "no_draft"
-        result["model_calls"] = 0
-        result["result"] = run_prepared_draft(prepared, work_dir, model_transport=None)
-        return result
-    if include_review:
+    transports: dict[str, Any] | None = None
+    if (
+        report["status"] == "no_draft"
+        and report.get("assessment")
+        and report["assessment"].get("disposition") == "needs_reporting"
+        and report["assessment"].get("reason") == "unknown_coverage"
+    ):
+        # Opt-in isolated evaluation: one bounded checker call before deciding;
+        # no live call is made when preflight is held (for example run 1).
         transports = build_gateway_transports(
             config=prepared["config"],
             work_dir=work_dir,
@@ -2204,6 +2526,50 @@ def _run_prepared_comparison(
             gateway_token=gateway_token,
             gateway_stream=gateway_stream,
         )
+        updated_report, updated_prepared = evaluate_prepared_document_set_coverage(
+            prepared, coverage_transport=transports["coverage_assessment"]
+        )
+        report = updated_report
+        prepared = updated_prepared
+        result = {
+            "schema": RUN_SCHEMA,
+            "boundary": report["boundary"],
+            "model_plan": report["model_plan"],
+            "assessment": report["assessment"],
+            "drafting": report["drafting"],
+            "document_set_coverage_assessment": report.get(
+                "document_set_coverage_assessment"
+            ),
+            "review_inputs": {
+                "required_points": copy.deepcopy(
+                    report["review_inputs"]["required_points"]
+                ),
+                "required_points_source": report["review_inputs"][
+                    "required_points_source"
+                ],
+                "claim_review_only": True,
+            },
+            "published": False,
+        }
+    if prepared is None:
+        result["status"] = "no_draft"
+        result["model_calls"] = 0
+        result["result"] = None
+        return result
+    if report["status"] == "no_draft":
+        result["status"] = "no_draft"
+        result["model_calls"] = 0
+        result["result"] = run_prepared_draft(prepared, work_dir, model_transport=None)
+        return result
+    if include_review:
+        if transports is None:
+            transports = build_gateway_transports(
+                config=prepared["config"],
+                work_dir=work_dir,
+                gateway_url=gateway_url,
+                gateway_token=gateway_token,
+                gateway_stream=gateway_stream,
+            )
         draft = run_prepared_draft(
             prepared,
             work_dir,
@@ -2249,6 +2615,8 @@ def run_document_set_comparison(
         gateway_stream=gateway_stream,
         include_review=include_review,
     )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
