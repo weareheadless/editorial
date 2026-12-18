@@ -87,23 +87,19 @@ def _extraction_response(request: dict, assertive: dict) -> dict:
             spec = assertive[path]
             if isinstance(spec, tuple):
                 spec = [spec]
-            assertions = [{"kind": kind, "text": literal} for kind, literal in spec]
+            assertions = [{"text": literal} for _kind, literal in spec]
             segments = [
                 {
-                    "start": 0,
-                    "end": len(text),
-                    "literal": text,
                     "classification": "assertive",
+                    "text": text,
                     "assertions": assertions,
                 }
             ]
         else:
             segments = [
                 {
-                    "start": 0,
-                    "end": len(text),
-                    "literal": text,
                     "classification": "nonassertive",
+                    "text": text,
                     "reason": "label or navigation",
                 }
             ]
@@ -168,24 +164,23 @@ def _passage_text(sources, source_id: str, passage_id: str) -> str:
 
 def _cite(sources, source_id: str, passage_id: str, needle: str) -> dict:
     text = _passage_text(sources, source_id, passage_id)
-    start = text.index(needle)
+    assert needle in text
     return {
         "source_id": source_id,
         "passage_id": passage_id,
-        "start": start,
-        "end": start + len(needle),
         "literal": needle,
     }
 
 
 def _span(text: str, needle: str) -> dict:
-    start = text.index(needle)
-    return {"start": start, "end": start + len(needle), "literal": needle}
+    assert needle in text
+    return {"literal": needle}
 
 
 def _copy_span(request: dict, path: str, needle: str) -> dict:
     surface = next(surface for surface in request["surfaces"] if surface["path"] == path)
-    return {"path": path, **_span(_text(surface), needle)}
+    assert needle in _text(surface)
+    return {"path": path, "literal": needle}
 
 
 def _assertion_review(
@@ -441,12 +436,12 @@ def test_supported_control_is_facts_complete_bound_and_compact():
     assert point["verdict"] == "present"
     assert point["reason"] == "required_point_present"
     assert point["evidence"]
-    span = _span(BODY, "pending inspection")
+    start = BODY.index("pending inspection")
     assert point["copy"] == [
         {
             "path": "/body_markdown",
-            "start": span["start"],
-            "end": span["end"],
+            "start": start,
+            "end": start + len("pending inspection"),
         }
     ]
 
@@ -647,7 +642,7 @@ def _positive_point_specs_for_typed(request, sources, typed_body):
     )
     copy = {
         "path": "/document/body_markdown",
-        **_span(_text(body_surface), "pending inspection"),
+        "literal": "pending inspection",
     }
     return {
         point["id"]: _point_review(

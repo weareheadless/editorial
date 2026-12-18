@@ -39,29 +39,33 @@ Every assertion review carries an explicit reasoned verdict
 (``supported``, ``contradicted`` or ``unresolved``), an explicit reasoned
 assessment for ``scope``, ``certainty`` and ``inference``, and citations. Every
 required point review carries an explicit reasoned verdict (``present`` or
-``omitted``), source citations and finished-copy spans. Citation matches prove
-only that the cited literal occurs at those Unicode code-point offsets in that
-retained passage: they never by themselves prove that the passage entails the
-assertion. A ``supported`` verdict must not carry a broader/different scope,
-stronger/different certainty or unsupported inference; supported and contradicted
-verdicts and present required points need at least one validated citation. A
-``present`` required point also needs exact finished-copy spans (path, offsets
-and literal) in the reader-visible surfaces; ``omitted`` has none and may cite
-the source alone.
+``omitted``), source citations and finished-copy spans. The checker never
+returns offsets: a citation is ``source_id``, ``passage_id`` and an exact
+``literal`` found in that passage, and a copy span is ``path`` and an exact
+``literal`` found in that finished surface; code derives and stores the
+Unicode code-point start/end offsets. Citation matches prove only that the cited
+literal occurs in that retained passage: they never by themselves prove that
+the passage entails the assertion. A ``supported`` verdict must not carry a
+broader/different scope, stronger/different certainty or unsupported inference;
+supported and contradicted verdicts and present required points need at least
+one validated citation. A ``present`` required point also needs exact
+finished-copy spans in the reader-visible surfaces; ``omitted`` has none and may
+cite the source alone.
 
-Assertions extracted with kind ``calculation`` must carry a structured
-calculation matching :mod:`editorial.providers.calculations`; it is checked with
+An assertion review that carries a structured ``calculation`` matching
+:mod:`editorial.providers.calculations` is checked with
 ``check_calculation`` and every grounding span must lie inside one of the actual
 cited source literals (not merely the same source/passage id), at numeric token
 boundaries in the retained passage. Result-bearing operations require an exact
 ``result_span`` in the finished surface within the extracted assertion text
-whose literal matches the calculation result amount, sign and unit/currency at
-numeric token boundaries (blocking clipped prefixes, decimals, grouping,
-currency/units and negative signs). Directional comparisons require exact,
+whose exact ``literal`` matches the calculation result amount, sign and
+unit/currency at numeric token boundaries (blocking clipped prefixes, decimals,
+grouping, currency/units and negative signs). Directional comparisons require
 ordered, disjoint ``left_span`` -> ``relation_span`` -> ``right_span`` prose
-spans on the same assertion surface: operands are parsed with the existing
-literal validator at token boundaries, the relation phrase is mapped
-independently of the reviewer, and the connector prose must not contain
+spans on the same assertion surface, each carrying an exact ``literal`` found
+inside the assertion text; code derives their offsets. Operands are parsed with
+the existing literal validator at token boundaries, the relation phrase is
+mapped independently of the reviewer, and the connector prose must not contain
 negation, another comparator or ambiguous modifiers. Unsupported or ambiguous
 prose relations/operands cannot be supported or contradicted; they may be left
 explicitly unresolved. A ``supported`` calculation verdict also requires a
@@ -113,9 +117,9 @@ _SUPPORTED_INFERENCE = frozenset({"directly_stated", "supported_inference", "not
 
 _RESPONSE_KEYS = frozenset({"version", "digest", "assertions", "required_points"})
 _DIMENSION_KEYS = frozenset({"status", "reason"})
-_CITATION_KEYS = frozenset({"source_id", "passage_id", "start", "end", "literal"})
-_SPAN_KEYS = frozenset({"start", "end", "literal"})
-_COPY_SPAN_KEYS = frozenset({"path", "start", "end", "literal"})
+_CITATION_KEYS = frozenset({"source_id", "passage_id", "literal"})
+_SPAN_KEYS = frozenset({"literal"})
+_COPY_SPAN_KEYS = frozenset({"path", "literal"})
 _ASSERTION_REVIEW_KEYS = frozenset(
     {"id", "verdict", "reason", "scope", "certainty", "inference", "citations"}
 )
@@ -462,7 +466,6 @@ def _build_review_request(
             "path": assertion["path"],
             "start": assertion["start"],
             "end": assertion["end"],
-            "kind": assertion["kind"],
             "text": assertion["text"],
         }
         for index, assertion in enumerate(extraction_result["assertions"])
@@ -524,8 +527,6 @@ def _parse_citations(
         passage_id = _extraction._require_string(
             item["passage_id"], path, f"{label}.passage_id"
         )
-        start = _extraction._require_int(item["start"], path, f"{label}.start")
-        end = _extraction._require_int(item["end"], path, f"{label}.end")
         literal = _extraction._require_string(
             item["literal"], path, f"{label}.literal"
         )
@@ -541,18 +542,16 @@ def _parse_citations(
                 "unknown_passage", "citation names an unknown passage", path
             )
         text = passages[passage_id]
-        if start < 0 or end <= start or end > len(text):
-            raise ClaimReviewError(
-                "offset_out_of_range", "citation offsets are outside the passage", path
-            )
         if not literal or not literal.strip():
             raise ClaimReviewError("empty_literal", "citation literal must be non-empty", path)
-        if text[start:end] != literal:
+        start = text.find(literal)
+        if start < 0:
             raise ClaimReviewError(
                 "literal_mismatch",
-                "citation literal does not match the passage at those offsets",
+                "citation literal does not occur in the passage",
                 path,
             )
+        end = start + len(literal)
         result.append(
             {
                 "source_id": source_id,
@@ -574,28 +573,28 @@ def _parse_finished_span(
     label: str,
 ) -> dict[str, Any]:
     _extraction._exact(raw, _SPAN_KEYS, path, label)
-    start = _extraction._require_int(raw["start"], path, f"{label}.start")
-    end = _extraction._require_int(raw["end"], path, f"{label}.end")
     literal = _extraction._require_string(raw["literal"], path, f"{label}.literal")
-    if (
-        end <= start
-        or end > len(surface_text)
-        or not any(low <= start and end <= high for low, high in assertion_ranges)
-    ):
+    if not literal or not literal.strip():
+        raise ClaimReviewError("empty_span_literal", f"{label} literal must be non-empty", path)
+    any_occurrence = False
+    position = surface_text.find(literal)
+    while position >= 0:
+        any_occurrence = True
+        end = position + len(literal)
+        if any(low <= position and end <= high for low, high in assertion_ranges):
+            return {"start": position, "end": end, "literal": literal}
+        position = surface_text.find(literal, position + 1)
+    if any_occurrence:
         raise ClaimReviewError(
             "prose_span_outside_assertion",
             f"{label} must lie within the extracted assertion range",
             path,
         )
-    if not literal or not literal.strip():
-        raise ClaimReviewError("empty_span_literal", f"{label} literal must be non-empty", path)
-    if surface_text[start:end] != literal:
-        raise ClaimReviewError(
-            "prose_span_mismatch",
-            f"{label} literal does not match the finished surface at those offsets",
-            path,
-        )
-    return {"start": start, "end": end, "literal": literal}
+    raise ClaimReviewError(
+        "prose_span_mismatch",
+        f"{label} literal does not occur in the finished surface",
+        path,
+    )
 
 
 def _parse_copy_spans(
@@ -615,26 +614,21 @@ def _parse_copy_spans(
                 "unknown_surface", "copy span names an unknown finished surface", path
             )
         text = surface_texts[surface_path]
-        start = _extraction._require_int(item["start"], path, f"{label}.start")
-        end = _extraction._require_int(item["end"], path, f"{label}.end")
         literal = _extraction._require_string(item["literal"], path, f"{label}.literal")
-        if start < 0 or end <= start or end > len(text):
-            raise ClaimReviewError(
-                "copy_span_out_of_range", "copy span offsets are outside the surface", path
-            )
         if not literal or not literal.strip():
             raise ClaimReviewError("empty_span_literal", "copy span literal must be non-empty", path)
-        if text[start:end] != literal:
+        start = text.find(literal)
+        if start < 0:
             raise ClaimReviewError(
                 "copy_span_mismatch",
-                "copy span literal does not match the finished surface at those offsets",
+                "copy span literal does not occur in the finished surface",
                 path,
             )
         result.append(
             {
                 "path": surface_path,
                 "start": start,
-                "end": end,
+                "end": start + len(literal),
                 "literal": literal,
             }
         )
@@ -1112,14 +1106,14 @@ def _parse_assertion_review(
             "duplicate_assertion", "assertion was reviewed more than once", path
         )
     assertion = expected_assertions[assertion_id]
-    kind = assertion["kind"]
+    has_calculation = "calculation" in raw
     calculation_candidate = raw.get("calculation")
     operation = None
-    if kind == "calculation" and type(calculation_candidate) is dict:
+    if has_calculation and type(calculation_candidate) is dict:
         candidate_operation = calculation_candidate.get("operation")
         if type(candidate_operation) is str:
             operation = candidate_operation
-    if kind != "calculation":
+    if not has_calculation:
         expected_keys = _ASSERTION_REVIEW_KEYS
     elif operation == "compare":
         expected_keys = _ASSERTION_REVIEW_COMPARE_KEYS
@@ -1178,7 +1172,7 @@ def _parse_assertion_review(
         "inference": inference,
         "citations": citations,
     }
-    if kind == "calculation":
+    if has_calculation:
         calculation = raw["calculation"]
         if type(calculation) is not dict:
             raise ClaimReviewError(

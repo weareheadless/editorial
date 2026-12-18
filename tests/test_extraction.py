@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -59,23 +60,19 @@ def _response(
                 spec = [spec]
             if isinstance(spec, str):
                 spec = [("fact", spec)]
-            assertions = [{"kind": kind, "text": literal} for kind, literal in spec]
+            assertions = [{"text": literal} for _kind, literal in spec]
             segments = [
                 {
-                    "start": 0,
-                    "end": len(text),
-                    "literal": text,
                     "classification": "assertive",
+                    "text": text,
                     "assertions": assertions,
                 }
             ]
         else:
             segments = [
                 {
-                    "start": 0,
-                    "end": len(text),
-                    "literal": text,
                     "classification": "nonassertive",
+                    "text": text,
                     "reason": reasons.get(path, "label or navigation"),
                 }
             ]
@@ -284,7 +281,7 @@ def test_genuine_q0_examples_complete_with_offline_transport(
         assert surface["value"] == original["value"]
         assert surface.get("slot") == original.get("slot")
     assertion = next(item for item in result["assertions"] if item["path"] == expected_path)
-    assert assertion["kind"] == expected_kind
+    assert set(assertion) == {"path", "start", "end", "text"}
     assert assertion["text"] == expected_text
     assert result["nonassertive_spans"]
     for forbidden in (
@@ -305,20 +302,16 @@ def test_spanish_multi_segment_offsets_nonassertive_reason_and_atomic_assertions
     request = extraction.build_extraction_request(artifact)
     segments = [
         {
-            "start": 0,
-            "end": len(heading),
-            "literal": heading,
             "classification": "nonassertive",
+            "text": heading,
             "reason": "section heading",
         },
         {
-            "start": len(heading),
-            "end": len(body),
-            "literal": sentence,
             "classification": "assertive",
+            "text": sentence,
             "assertions": [
-                {"kind": "attribution", "text": sentence},
-                {"kind": "fact", "text": "está en disputa"},
+                {"text": sentence},
+                {"text": "está en disputa"},
             ],
         },
     ]
@@ -331,8 +324,12 @@ def test_spanish_multi_segment_offsets_nonassertive_reason_and_atomic_assertions
         "assertive",
     ]
     assert body_entry["segments"][0]["reason"] == "section heading"
+    assert body_entry["segments"][0]["start"] == 0
+    assert body_entry["segments"][0]["end"] == len(heading)
+    assert body_entry["segments"][1]["start"] == len(heading)
+    assert body_entry["segments"][1]["end"] == len(body)
     assert len(body_entry["segments"][1]["assertions"]) == 2
-    assert {item["kind"] for item in result["assertions"]} == {"attribution", "fact"}
+    assert {item["text"] for item in result["assertions"]} == {sentence, "está en disputa"}
 
 
 def test_unicode_code_point_offsets_and_factual_premises_are_separate():
@@ -344,20 +341,16 @@ def test_unicode_code_point_offsets_and_factual_premises_are_separate():
         overrides={
             "/title": [
                 {
-                    "start": 0,
-                    "end": 2,
-                    "literal": "A😀",
                     "classification": "assertive",
+                    "text": "A😀",
                     "assertions": [
-                        {"kind": "fact", "text": "A😀"},
-                        {"kind": "opinion", "text": "A😀"},
+                        {"text": "A😀"},
+                        {"text": "A😀"},
                     ],
                 },
                 {
-                    "start": 2,
-                    "end": 3,
-                    "literal": "B",
                     "classification": "nonassertive",
+                    "text": "B",
                     "reason": "label",
                 },
             ]
@@ -369,7 +362,7 @@ def test_unicode_code_point_offsets_and_factual_premises_are_separate():
     title_entry = next(s for s in result["surfaces"] if s["path"] == "/title")
     assert [seg["start"] for seg in title_entry["segments"]] == [0, 2]
     assert [seg["end"] for seg in title_entry["segments"]] == [2, 3]
-    assert [a["kind"] for a in result["assertions"]] == ["fact", "opinion"]
+    assert [a["text"] for a in result["assertions"]] == ["A😀", "A😀"]
     assert result["nonassertive_spans"][0]["reason"] == "label"
 
 
@@ -442,17 +435,21 @@ def test_strict_parse_rejects_coercion_extra_duplicate_and_malformed():
     segment["truth"] = "supported"
     _expect_error("extra_key", _raw(extra_segment), request)
 
-    coerce_start = copy.deepcopy(valid)
-    coerce_start["surfaces"][0]["segments"][0]["start"] = "0"
-    _expect_error("wrong_type", _raw(coerce_start), request)
+    offsets_rejected = copy.deepcopy(valid)
+    offsets_rejected["surfaces"][0]["segments"][0]["start"] = 0
+    _expect_error("extra_key", _raw(offsets_rejected), request)
 
-    coerce_bool = copy.deepcopy(valid)
-    coerce_bool["surfaces"][0]["segments"][0]["start"] = True
-    _expect_error("wrong_type", _raw(coerce_bool), request)
+    legacy_literal_rejected = copy.deepcopy(valid)
+    legacy_literal_rejected["surfaces"][0]["segments"][0]["literal"] = "A title"
+    _expect_error("extra_key", _raw(legacy_literal_rejected), request)
 
-    coerce_literal = copy.deepcopy(valid)
-    coerce_literal["surfaces"][0]["segments"][0]["literal"] = 7
-    _expect_error("wrong_type", _raw(coerce_literal), request)
+    coerce_text = copy.deepcopy(valid)
+    coerce_text["surfaces"][0]["segments"][0]["text"] = 7
+    _expect_error("wrong_type", _raw(coerce_text), request)
+
+    coerce_additions = copy.deepcopy(valid)
+    coerce_additions["surfaces"][0]["segments"][0]["start"] = True
+    _expect_error("extra_key", _raw(coerce_additions), request)
 
 
 def test_strict_parse_rejects_digest_version_unknown_shapes_and_boundaries():
@@ -474,10 +471,8 @@ def test_strict_parse_rejects_digest_version_unknown_shapes_and_boundaries():
             "path": "/not/a/surface",
             "segments": [
                 {
-                    "start": 0,
-                    "end": 1,
-                    "literal": "x",
                     "classification": "nonassertive",
+                    "text": "x",
                     "reason": "unknown",
                 }
             ],
@@ -699,7 +694,7 @@ def test_transport_envelope_rejects_writer_metadata_and_extra_keys():
     assert result["blockers"][0]["code"] == "extra_key"
 
 
-def test_strict_parse_rejects_segmentation_gaps_overlaps_literals_and_kinds():
+def test_strict_parse_rejects_segmentation_gaps_overlaps_literals_and_shapes():
     artifact = _article()
     request = extraction.build_extraction_request(artifact)
     valid = _response(request)
@@ -714,81 +709,107 @@ def test_strict_parse_rejects_segmentation_gaps_overlaps_literals_and_kinds():
         return _raw(response)
 
     head = {
-        "start": 0,
-        "end": 4,
-        "literal": "Body",
         "classification": "nonassertive",
+        "text": "Body",
         "reason": "label",
     }
-    _expect_error("unchecked_span", with_segments([head]), request)
+    # A whitespace-only gap is allowed; code derives offsets from the cursor.
     rest = {
-        "start": 5,
-        "end": len(body),
-        "literal": body[5:],
         "classification": "nonassertive",
+        "text": "sentence.",
         "reason": "rest",
     }
-    _expect_error("unchecked_span", with_segments([head, rest]), request)
+    parsed = extraction.parse_extraction_response(
+        with_segments([head, rest]), request, pin=PIN, routing=ROUTING
+    )
+    assert parsed["complete"] is True
+    body_entry = next(s for s in parsed["surfaces"] if s["path"] == target_path)
+    assert [(s["start"], s["end"]) for s in body_entry["segments"]] == [(0, 4), (5, 14)]
+
+    # A non-whitespace gap is a hard unchecked-span failure.
+    gap_rest = {
+        "classification": "nonassertive",
+        "text": "entence.",
+        "reason": "rest",
+    }
+    _expect_error("unchecked_span", with_segments([head, gap_rest]), request)
+
+    # Segments that do not cover the trailing non-whitespace text fail closed.
+    _expect_error("unchecked_span", with_segments([head]), request)
+
     overlap = {
-        "start": 3,
-        "end": len(body),
-        "literal": body[3:],
         "classification": "nonassertive",
-        "reason": "overlap",
+        "text": body,
+        "reason": "all",
     }
-    _expect_error("overlap", with_segments([head, overlap]), request)
-    oob = {
-        "start": 0,
-        "end": len(body) + 1,
-        "literal": body,
-        "classification": "nonassertive",
-        "reason": "oob",
-    }
-    _expect_error("offset_out_of_range", with_segments([oob]), request)
+    _expect_error("overlap", with_segments([overlap, rest]), request)
+    _expect_error("overlap", with_segments([overlap, overlap]), request)
+
     mismatch = {
-        "start": 0,
-        "end": len(body),
-        "literal": "Body sentence!",
         "classification": "nonassertive",
+        "text": "Body sentence!",
         "reason": "wrong",
     }
     _expect_error("literal_mismatch", with_segments([mismatch]), request)
 
-    missing_reason = {
-        "start": 0,
-        "end": len(body),
-        "literal": body,
+    fabricated = {
         "classification": "nonassertive",
+        "text": "Fabricated sentence not in the surface.",
+        "reason": "wrong",
+    }
+    _expect_error("literal_mismatch", with_segments([fabricated]), request)
+
+    missing_reason = {
+        "classification": "nonassertive",
+        "text": body,
     }
     _expect_error("missing_key", with_segments([missing_reason]), request)
     empty_reason = {**missing_reason, "reason": "   "}
     _expect_error("invalid_reason", with_segments([empty_reason]), request)
 
     bad_classification = {
-        "start": 0,
-        "end": len(body),
-        "literal": body,
         "classification": "maybe",
+        "text": body,
         "reason": "x",
     }
     _expect_error("invalid_classification", with_segments([bad_classification]), request)
 
+    alias_type = {
+        "type": "nonassertive",
+        "text": body,
+        "reason": "x",
+    }
+    _expect_error("invalid_classification", with_segments([alias_type]), request)
+
+    extra_segment_key = {**head, "literal": "Body"}
+    _expect_error("extra_key", with_segments([overlap, extra_segment_key]), request)
+
+    empty_text = {
+        "classification": "nonassertive",
+        "text": "",
+        "reason": "x",
+    }
+    _expect_error("invalid_segment", with_segments([empty_text]), request)
+
     assertive = {
-        "start": 0,
-        "end": len(body),
-        "literal": body,
         "classification": "assertive",
+        "text": body,
         "assertions": [],
     }
     _expect_error("invalid_assertions", with_segments([assertive]), request)
-    bad_kind = {
-        **assertive,
-        "assertions": [{"kind": "rumour", "text": "Body"}],
+    missing_text = {
+        "classification": "assertive",
+        "assertions": [{"text": "Body"}],
     }
-    _expect_error("invalid_assertion_kind", with_segments([bad_kind]), request)
+    _expect_error("missing_key", with_segments([missing_text]), request)
+    kind_key = {
+        **assertive,
+        "assertions": [{"kind": "fact", "text": "Body"}],
+    }
+    _expect_error("extra_key", with_segments([kind_key]), request)
     wrong_literal = {
         **assertive,
-        "assertions": [{"kind": "fact", "text": "Not in segment"}],
+        "assertions": [{"text": "Not in segment"}],
     }
     _expect_error("assertion_literal_mismatch", with_segments([wrong_literal]), request)
 
@@ -796,7 +817,6 @@ def test_strict_parse_rejects_segmentation_gaps_overlaps_literals_and_kinds():
         **assertive,
         "assertions": [
             {
-                "kind": "opinion",
                 "text": "Body",
                 "premises": ["Body"],
             }
@@ -826,10 +846,8 @@ def test_fail_closed_extract_blocks_omitted_field_and_partial_body():
         if surface["path"] == body_path:
             surface["segments"] = [
                 {
-                    "start": 0,
-                    "end": len("## Contribución\n\n"),
-                    "literal": "## Contribución\n\n",
                     "classification": "nonassertive",
+                    "text": "## Contribución\n\n",
                     "reason": "heading only",
                 }
             ]
@@ -869,10 +887,8 @@ def test_transport_failures_are_generic_and_never_echo_credentials():
             "path": f"/{sentinel}",
             "segments": [
                 {
-                    "start": 0,
-                    "end": 1,
-                    "literal": "x",
                     "classification": "nonassertive",
+                    "text": "x",
                     "reason": "x",
                 }
             ],
@@ -930,3 +946,103 @@ def test_zero_assertions_is_not_approval_and_no_truth_or_reviewability_fields():
         for segment in surface["segments"]
         for forbidden in ("truth", "verdict", "approved", "reviewable", "verified")
     )
+
+def test_saved_run3b_response_validates_after_renaming_type_and_reaches_review_input():
+    from editorial.providers import claim_review
+
+    capture = json.loads(
+        (Path(__file__).parent / "fixtures" / "run3b_extraction_capture.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    artifact = Artifact.model_validate(capture["artifact"])
+    request = extraction.build_extraction_request(artifact)
+    saved = capture["response"]
+
+    # The saved live response used the undeclared key "type" and failed closed.
+    saved_result = extraction.extract_artifact(
+        artifact, _transport(saved), pin=PIN
+    )
+    assert saved_result["complete"] is False
+    assert saved_result["blockers"][0]["code"] == "invalid_classification"
+
+    # Rename only type -> classification in each segment; nothing else changes.
+    renamed = copy.deepcopy(saved)
+    for surface in renamed["surfaces"]:
+        for segment in surface["segments"]:
+            segment["classification"] = segment.pop("type")
+    result = extraction.extract_artifact(
+        artifact, _transport(renamed), pin=PIN
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    assert result["digest"] == request["digest"]
+    assert len(result["surfaces"]) == 30
+    assert len(result["assertions"]) == 84
+    assert all("start" in assertion and "end" in assertion for assertion in result["assertions"])
+    assert all("kind" not in assertion for assertion in result["assertions"])
+    for stored_surface in result["surfaces"]:
+        assert stored_surface["segments"]
+        for segment in stored_surface["segments"]:
+            assert "text" not in segment
+            assert set(segment) <= {
+                "start",
+                "end",
+                "literal",
+                "classification",
+                "assertions",
+                "reason",
+            }
+
+    captured: list[dict] = []
+
+    def review_transport(review_request):
+        captured.append(copy.deepcopy(review_request))
+        response = {
+            "version": review_request["version"],
+            "digest": review_request["digest"],
+            "assertions": [
+                {
+                    "id": assertion["id"],
+                    "verdict": "unresolved",
+                    "reason": "Offline regression transport only.",
+                    "scope": {"status": "not_applicable", "reason": "Offline."},
+                    "certainty": {"status": "not_applicable", "reason": "Offline."},
+                    "inference": {"status": "not_applicable", "reason": "Offline."},
+                    "citations": [],
+                }
+                for assertion in review_request["assertions"]
+            ],
+            "required_points": [
+                {
+                    "id": point["id"],
+                    "verdict": "omitted",
+                    "reason": "Offline regression transport only.",
+                    "citations": [],
+                    "copy_spans": [],
+                }
+                for point in review_request["required_points"]
+            ],
+        }
+        return {"raw": json.dumps(response), "routing": copy.deepcopy(ROUTING)}
+
+    reviewed = claim_review.review_artifact(
+        artifact,
+        artifact.sources,
+        pin=PIN,
+        extraction_transport=_transport(renamed),
+        review_transport=review_transport,
+        required_points=[{"id": "p0", "description": "State a material point."}],
+    )
+    assert len(captured) == 1
+    review_request = captured[0]
+    assert review_request["version"] == "claim-review/1"
+    assert len(review_request["surfaces"]) == 30
+    assert len(review_request["assertions"]) == 84
+    assert all(
+        set(assertion) == {"id", "path", "start", "end", "text"}
+        for assertion in review_request["assertions"]
+    )
+    assert reviewed["complete"] is True
+    assert reviewed["blockers"] == []
+    assert len(reviewed["assertion_reviews"]) == 84

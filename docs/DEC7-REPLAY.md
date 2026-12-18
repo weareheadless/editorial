@@ -298,7 +298,17 @@ service DB/files.
     {type:json_object}},model}` request per call; no writer prompt/claims,
     reporting analysis, original body, baseline or author notes enter the
     context, and extraction and review each get their own system prompt and
-    single-use transport;
+    single-use transport. Both system prompts state the exact response JSON
+    keys with a short neutral skeleton. Extraction returns ordered segments
+    with exact `classification`, `text` and `assertions`/`reason` keys only;
+    code matches each segment text sequentially, allows only whitespace gaps,
+    rejects aliases/extra keys (including `type`, `start`, `end`, `literal`
+    and `kind`), and computes stored offsets. Review returns exact verdict,
+    dimension, citation and copy-span keys; citations use `source_id`,
+    `passage_id` and an exact `literal`, copy spans use `path` and `literal`,
+    and calculation prose spans use only `literal`. Code locates each literal
+    and computes stored offsets; nothing asks the model to count characters or
+    return positions;
   - its transport must be bound to the explicit pin's checker model and family
     (`gateway_model(route, pin.checker.model) == pinned_model` exactly for a
     gateway route selected from the fixed OpenCode → CommandCode → OpenRouter
@@ -507,8 +517,9 @@ The tests also prove:
   spans, current bindings and captured review input digest, and the held draft
   is unchanged and still publication-disabled;
 - review failures stay held with no retry or fallback: malformed extraction
-  JSON produces a failed report and never calls the review transport; a shifted
-  review citation fails the evidence binding; an ambiguous review gateway
+  JSON produces a failed report and never calls the review transport; a review
+  citation whose literal is absent from the named passage fails the evidence
+  binding; an ambiguous review gateway
   stream failure records `reserved` then `ambiguous`, uses one HTTP attempt,
   returns a failed report while leaving the held draft untouched, and refuses
   reuse/restart; invalid/same-family/same-model pins, empty/duplicate required

@@ -13,11 +13,15 @@ families, aliases, same model or same family (even with different model names)
 are rejected.
 
 The raw response is parsed strictly (no duplicate/extra keys, no coercion, no
-truncation, no stale digest, no incomplete finish). Every nonempty surface must
-be segmented exactly once from offset 0 to its full Unicode code-point length,
-with exact literals and no gaps or overlaps. Nonassertive spans carry an
-explicit classification and reason; assertive segments may carry multiple
-atomic assertions, with factual premises listed separately.
+truncation, no stale digest, no incomplete finish). For each nonempty surface
+the checker returns ordered segments with exact keys ``classification``,
+``text`` and either ``assertions`` (assertive) or ``reason`` (nonassertive).
+The checker supplies no offsets: code matches each segment ``text`` exactly and
+sequentially from a cursor, permits only whitespace gaps between segments and
+requires the segments to cover every non-whitespace part of the surface.
+Offsets and literals are stored in the result, computed by code. Nonassertive
+spans carry an explicit classification and reason; assertive segments may carry
+multiple atomic assertions whose texts are exact literals inside the segment.
 
 An extraction result is inventory coverage only. It never states truth,
 support, approval or reviewability, and zero assertions is not approval.
@@ -34,20 +38,12 @@ from ..quality_surfaces import inventory_artifact
 
 REQUEST_VERSION = "extraction/1"
 RESULT_VERSION = "extraction-result/1"
-ASSERTION_KINDS = frozenset(
-    {"fact", "calculation", "attribution", "opinion", "prediction"}
-)
-
 _REQUEST_KEYS = frozenset({"version", "digest", "locale", "deliverable", "surfaces"})
 _RESPONSE_KEYS = frozenset({"version", "digest", "surfaces"})
 _SURFACE_KEYS = frozenset({"path", "segments"})
-_ASSERTIVE_KEYS = frozenset(
-    {"start", "end", "literal", "classification", "assertions"}
-)
-_NONASSERTIVE_KEYS = frozenset(
-    {"start", "end", "literal", "classification", "reason"}
-)
-_ASSERTION_KEYS = frozenset({"kind", "text"})
+_ASSERTIVE_KEYS = frozenset({"classification", "text", "assertions"})
+_NONASSERTIVE_KEYS = frozenset({"classification", "text", "reason"})
+_ASSERTION_KEYS = frozenset({"text"})
 _ENVELOPE_KEYS = frozenset({"raw", "routing"})
 _ROUTING_KEYS = frozenset({"checker", "finish"})
 _ENDPOINT_KEYS = frozenset({"model", "family"})
@@ -321,23 +317,29 @@ def _validate_segments(
             )
         expected = _ASSERTIVE_KEYS if classification == "assertive" else _NONASSERTIVE_KEYS
         segment = _exact(raw_segment, expected, path, label)
-        start = _require_int(segment["start"], path, f"{label}.start")
-        end = _require_int(segment["end"], path, f"{label}.end")
-        if start < 0 or end <= start:
-            raise ExtractionError("invalid_offset", f"{label} has invalid offsets", path)
-        if end > len(text):
-            raise ExtractionError("offset_out_of_range", f"{label} ends after surface", path)
-        if start < cursor:
-            raise ExtractionError("overlap", f"{label} overlaps a previous span", path)
-        if start > cursor:
-            raise ExtractionError("unchecked_span", "surface has an unchecked gap", path)
-        literal = _require_string(segment["literal"], path, f"{label}.literal")
-        if text[start:end] != literal:
+        segment_text = _require_string(segment["text"], path, f"{label}.text")
+        if not segment_text:
+            raise ExtractionError(
+                "invalid_segment", f"{label} text must be non-empty", path
+            )
+        start = text.find(segment_text, cursor)
+        if start < 0:
+            if text.find(segment_text) >= 0:
+                raise ExtractionError(
+                    "overlap", f"{label} overlaps a previous span", path
+                )
             raise ExtractionError(
                 "literal_mismatch",
-                f"{label} literal does not match its surface offsets",
+                f"{label} text does not occur in the surface",
                 path,
             )
+        if text[cursor:start].strip():
+            raise ExtractionError(
+                "unchecked_span",
+                "surface has an unchecked non-whitespace gap",
+                path,
+            )
+        end = start + len(segment_text)
         if classification == "assertive":
             assertions = segment["assertions"]
             if type(assertions) is not list or not assertions:
@@ -350,28 +352,21 @@ def _validate_segments(
             for a_index, assertion in enumerate(assertions):
                 assertion_label = f"{label}.assertions[{a_index}]"
                 item = _exact(assertion, _ASSERTION_KEYS, path, assertion_label)
-                kind = _require_string(item["kind"], path, f"{assertion_label}.kind")
-                if kind not in ASSERTION_KINDS:
-                    raise ExtractionError(
-                        "invalid_assertion_kind",
-                        f"{assertion_label} has unknown kind",
-                        path,
-                    )
                 assertion_text = _require_string(
                     item["text"], path, f"{assertion_label}.text"
                 )
-                if not assertion_text or assertion_text not in literal:
+                if not assertion_text or assertion_text not in segment_text:
                     raise ExtractionError(
                         "assertion_literal_mismatch",
                         f"{assertion_label} text is not an exact literal in the segment",
                         path,
                     )
-                parsed_assertions.append({"kind": kind, "text": assertion_text})
+                parsed_assertions.append({"text": assertion_text})
             result.append(
                 {
                     "start": start,
                     "end": end,
-                    "literal": literal,
+                    "literal": segment_text,
                     "classification": "assertive",
                     "assertions": parsed_assertions,
                 }
@@ -386,13 +381,13 @@ def _validate_segments(
                 {
                     "start": start,
                     "end": end,
-                    "literal": literal,
+                    "literal": segment_text,
                     "classification": "nonassertive",
                     "reason": reason,
                 }
             )
         cursor = end
-    if cursor != len(text):
+    if text[cursor:].strip():
         raise ExtractionError("unchecked_span", "surface has an unchecked trailing span", path)
     return result
 
@@ -460,7 +455,6 @@ def _parse_payload(
                             "path": path,
                             "start": segment["start"],
                             "end": segment["end"],
-                            "kind": assertion["kind"],
                             "text": assertion["text"],
                         }
                     )

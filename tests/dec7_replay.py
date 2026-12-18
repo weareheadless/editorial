@@ -552,13 +552,24 @@ _EXTRACTION_SYSTEM_PROMPT = (
     "The user message is one exact extraction/1 request JSON object. Use only "
     "that JSON request; do not use prior conversation, writer context, "
     "baseline, author notes or outside knowledge.\n"
-    "Return only one JSON object matching the extraction/1 response contract: "
-    "exactly version, digest and surfaces. Segment every request surface "
-    "exactly once from offset 0 to its full Unicode code-point length with "
-    "exact literals and no gaps or overlaps. Assertive segments carry at least "
-    "one assertion whose text is an exact literal in the segment; nonassertive "
-    "segments carry a nonblank reason. Do not add keys, approval, truth or "
-    "publication verdicts."
+    "Return only one JSON object with exactly these keys: "
+    '{"version":"extraction/1","digest":"<request digest>","surfaces":'
+    '[{"path":"<request surface path>","segments":'
+    '[{"classification":"assertive","text":"<exact surface text>",'
+    '"assertions":[{"text":"<exact literal inside the segment>"}]},'
+    '{"classification":"nonassertive","text":"<exact surface text>",'
+    '"reason":"<why the segment states no claim>"}]}]}'
+    "\nAnswer every request surface path exactly once, in request order. Use "
+    "only the classification values assertive and nonassertive. Segments must "
+    "be ordered as they appear in the surface; their exact text is matched "
+    "sequentially and must cover every non-whitespace part of the surface, so "
+    "any gap between segments may contain only whitespace. An assertive "
+    "segment carries at least one assertion object with only the text key, "
+    "and each assertion text must be an exact literal inside its segment. A "
+    "nonassertive segment carries a nonblank reason. Do not return offsets, "
+    "start, end, literal, kind, type or any other key; code computes segment "
+    "positions from the exact text. Do not add approval, truth or publication "
+    "verdicts."
 )
 _CLAIM_REVIEW_SYSTEM_PROMPT = (
     "You are the independent claim review checker for "
@@ -566,15 +577,43 @@ _CLAIM_REVIEW_SYSTEM_PROMPT = (
     "The user message is one exact claim-review/1 request JSON object. Use "
     "only that JSON request; do not use prior conversation, writer context, "
     "baseline, author notes or outside knowledge.\n"
-    "Return only one JSON object matching the claim-review/1 response contract: "
-    "exactly version, digest, assertions and required_points, with exactly one "
-    "review for every request assertion id and required point id and no "
-    "unknown keys or ids. Follow the request's citation, offset, copy-span and "
-    "calculation protocol. For a required point with attribution_required true, "
-    "judge it present only when the finished copy states the claim with in-text "
-    "attribution to the named publisher/origin and never as the writer's own "
-    "assertion; otherwise return omitted or contradicted. Do not add approval, "
-    "truth or publication verdicts."
+    "Return only one JSON object with exactly these keys: "
+    '{"version":"claim-review/1","digest":"<request digest>","assertions":'
+    '[{"id":"<request assertion id>",'
+    '"verdict":"supported|contradicted|unresolved","reason":"<reason>",'
+    '"scope":{"status":"<status>","reason":"<reason>"},'
+    '"certainty":{"status":"<status>","reason":"<reason>"},'
+    '"inference":{"status":"<status>","reason":"<reason>"},'
+    '"citations":[{"source_id":"<source id>","passage_id":"<passage id>",'
+    '"literal":"<exact literal in that passage>"}]}],'
+    '"required_points":[{"id":"<request point id>",'
+    '"verdict":"present|omitted","reason":"<reason>",'
+    '"citations":[{"source_id":"<source id>","passage_id":"<passage id>",'
+    '"literal":"<exact literal in that passage>"}],'
+    '"copy_spans":[{"path":"<finished surface path>",'
+    '"literal":"<exact literal in that surface>"}]}]}'
+    "\nReturn exactly one assertion review for every request assertion id and "
+    "exactly one required point review for every request required point id, "
+    "with no unknown keys or ids. Scope status is one of matches, narrower, "
+    "broader, different, not_applicable. Certainty status is one of matches, "
+    "stronger_than_source, weaker_than_source, different, not_applicable. "
+    "Inference status is one of directly_stated, supported_inference, "
+    "unsupported_inference, not_applicable. A supported or contradicted "
+    "assertion review and a present required point need at least one citation. "
+    "A present required point also needs at least one copy span; an omitted "
+    "required point returns an empty copy_spans list. Citations and copy spans carry exact "
+    "literals copied from the named passage or finished surface. Do not return "
+    "start, end, offsets or any other key: code locates each literal and "
+    "computes its position. If an assertion involves an arithmetic "
+    "calculation, add a calculation object matching the calculation protocol "
+    "plus result_span for difference or percentage_change, or left_span, "
+    "relation_span and right_span for compare; each span object has only the "
+    'key literal and its value is an exact literal within the assertion text. '
+    "For a required point with attribution_required true, judge it present "
+    "only when the finished copy states the claim with in-text attribution to "
+    "the named publisher/origin and never as the writer's own assertion; "
+    "otherwise return omitted. Do not add approval, truth or publication "
+    "verdicts."
 )
 _REVIEW_REQUEST_KEYS = frozenset(
     {

@@ -79,23 +79,19 @@ def _extraction_response(request: dict, assertive: dict) -> dict:
                 spec = [("fact", spec)]
             elif isinstance(spec, tuple):
                 spec = [spec]
-            assertions = [{"kind": kind, "text": literal} for kind, literal in spec]
+            assertions = [{"text": literal} for _kind, literal in spec]
             segments = [
                 {
-                    "start": 0,
-                    "end": len(text),
-                    "literal": text,
                     "classification": "assertive",
+                    "text": text,
                     "assertions": assertions,
                 }
             ]
         else:
             segments = [
                 {
-                    "start": 0,
-                    "end": len(text),
-                    "literal": text,
                     "classification": "nonassertive",
+                    "text": text,
                     "reason": "label or navigation",
                 }
             ]
@@ -176,17 +172,10 @@ def _cite(
     occurrence: int = 0,
 ) -> dict:
     text = _texts(sources)[source_id][passage_id]
-    start = -1
-    pos = 0
-    for _ in range(occurrence + 1):
-        start = text.find(needle, pos)
-        assert start >= 0, (needle, text)
-        pos = start + 1
+    assert needle in text, (needle, text)
     return {
         "source_id": source_id,
         "passage_id": passage_id,
-        "start": start,
-        "end": start + len(needle),
         "literal": needle,
     }
 
@@ -242,9 +231,8 @@ def _point_review(
 
 
 def _span_in_text(text: str, needle: str) -> dict:
-    start = text.find(needle)
-    assert start >= 0, (needle, text)
-    return {"start": start, "end": start + len(needle), "literal": needle}
+    assert needle in text, (needle, text)
+    return {"literal": needle}
 
 
 def _surface_text(request: dict, path: str) -> str:
@@ -444,7 +432,7 @@ def test_genuine_positive_review_and_compact_request_without_writer_claims():
         f"a{index}" for index in range(len(request["assertions"]))
     ]
     assert all(
-        set(item) == {"id", "path", "start", "end", "kind", "text"}
+        set(item) == {"id", "path", "start", "end", "text"}
         for item in request["assertions"]
     )
     assert {item["text"] for item in request["assertions"]} == {
@@ -471,6 +459,28 @@ def test_genuine_positive_review_and_compact_request_without_writer_claims():
     assert all(item["verdict"] == "supported" for item in result["assertion_reviews"])
     assert result["required_point_reviews"][0]["id"] == "caveat"
     assert result["required_point_reviews"][0]["verdict"] == "present"
+    citation = result["required_point_reviews"][0]["citations"][0]
+    citation_start = COUNCIL_PASSAGE.index("pending inspection")
+    assert citation == {
+        "source_id": "src_council",
+        "passage_id": "p_council",
+        "start": citation_start,
+        "end": citation_start + len("pending inspection"),
+        "literal": "pending inspection",
+    }
+    copy_span = result["required_point_reviews"][0]["copy_spans"][0]
+    copy_start = BODY.index("pending inspection")
+    assert copy_span == {
+        "path": "/body_markdown",
+        "start": copy_start,
+        "end": copy_start + len("pending inspection"),
+        "literal": "pending inspection",
+    }
+    first_review = result["assertion_reviews"][0]
+    first_needle = "The pool may reopen in June"
+    first_start = COUNCIL_PASSAGE.index(first_needle)
+    assert first_review["citations"][0]["start"] == first_start
+    assert first_review["citations"][0]["end"] == first_start + len(first_needle)
     for forbidden in (
         "approved",
         "approval",
@@ -724,7 +734,7 @@ def test_bad_citation_offsets_literal_sources_and_missing_evidence_fail_closed()
 
     cases = [
         ("literal_mismatch", mutate_literal),
-        ("offset_out_of_range", mutate_offsets),
+        ("extra_key", mutate_offsets),
         ("empty_literal", mutate_empty_literal),
         ("unknown_source", mutate_unknown_source),
         ("unknown_passage", mutate_unknown_passage),
@@ -881,11 +891,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
     )
     _assert_incomplete(result, "calculation_result_mismatch")
 
-    forged_span = {
-        "start": span_5000["start"],
-        "end": span_5000["end"],
-        "literal": "MXN 5,350",
-    }
+    forged_span = {"literal": "MXN 5,350"}
     substituted_forged = _assertion_review(
         "supported",
         citations=[decree_cite, fee_cite],
@@ -904,11 +910,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
     )
     _assert_incomplete(result, "prose_span_mismatch")
 
-    outside = {
-        "start": 0,
-        "end": len(CALC_BODY) + 1,
-        "literal": CALC_BODY,
-    }
+    outside = {"literal": CALC_BODY}
     outside_review = _assertion_review(
         "supported",
         citations=[decree_cite, fee_cite],
@@ -1005,11 +1007,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
         meta_title="Meta title",
         meta_description="Meta description.",
     )
-    prefix_span = {
-        "start": prefix_body.index("MXN 5,350"),
-        "end": prefix_body.index("MXN 5,350") + len("MXN 5,350"),
-        "literal": "MXN 5,350",
-    }
+    prefix_span = {"literal": "MXN 5,350"}
     prefix_review = _assertion_review(
         "supported",
         citations=[decree_cite, fee_cite],
@@ -1515,14 +1513,14 @@ def test_strict_response_protocol_rejections():
     )
     add("wrong version", "invalid_version", lambda r: r.update({"version": "claim-review/0"}))
     add(
-        "coerced citation start",
-        "wrong_type",
-        lambda r: r["assertions"][1]["citations"][0].update({"start": "0"}),
+        "citation offset rejected",
+        "extra_key",
+        lambda r: r["assertions"][1]["citations"][0].update({"start": 0}),
     )
     add(
-        "bool citation start",
-        "wrong_type",
-        lambda r: r["assertions"][1]["citations"][0].update({"start": True}),
+        "bool citation offset rejected",
+        "extra_key",
+        lambda r: r["assertions"][1]["citations"][0].update({"end": True}),
     )
     add(
         "wrong citation literal type",
@@ -1605,8 +1603,8 @@ def test_strict_response_protocol_rejections():
         ),
     )
     add(
-        "copy span offset out of range",
-        "copy_span_out_of_range",
+        "copy span offset rejected",
+        "extra_key",
         lambda r: r["required_points"][0]["copy_spans"][0].update(
             {"end": 10_000}
         ),

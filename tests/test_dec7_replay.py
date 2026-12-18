@@ -2430,39 +2430,31 @@ def _extraction_response_for_replay(request: dict, quote: str) -> dict:
             if start > 0:
                 segments.append(
                     {
-                        "start": 0,
-                        "end": start,
-                        "literal": text[:start],
                         "classification": "nonassertive",
+                        "text": text[:start],
                         "reason": "replay context outside the claim",
                     }
                 )
             segments.append(
                 {
-                    "start": start,
-                    "end": end,
-                    "literal": quote,
                     "classification": "assertive",
-                    "assertions": [{"kind": "fact", "text": quote}],
+                    "text": quote,
+                    "assertions": [{"text": quote}],
                 }
             )
             if end < len(text):
                 segments.append(
                     {
-                        "start": end,
-                        "end": len(text),
-                        "literal": text[end:],
                         "classification": "nonassertive",
+                        "text": text[end:],
                         "reason": "replay status text",
                     }
                 )
         else:
             segments = [
                 {
-                    "start": 0,
-                    "end": len(text),
-                    "literal": text,
                     "classification": "nonassertive",
+                    "text": text,
                     "reason": "metadata or navigation",
                 }
             ]
@@ -2484,8 +2476,6 @@ def _review_response_for_replay(request: dict, quote: str) -> dict:
                 citation = {
                     "source_id": source["id"],
                     "passage_id": passage["passage_id"],
-                    "start": start,
-                    "end": start + len(quote),
                     "literal": quote,
                 }
                 break
@@ -2498,7 +2488,7 @@ def _review_response_for_replay(request: dict, quote: str) -> dict:
         if surface["path"] == "/body_markdown"
     )
     body_text = _surface_text(body)
-    copy_start = body_text.index(quote)
+    assert quote in body_text
     assertion_reviews = []
     for assertion in request["assertions"]:
         assert assertion["text"] == quote
@@ -2533,8 +2523,6 @@ def _review_response_for_replay(request: dict, quote: str) -> dict:
                 "copy_spans": [
                     {
                         "path": "/body_markdown",
-                        "start": copy_start,
-                        "end": copy_start + len(quote),
                         "literal": quote,
                     }
                 ],
@@ -3048,7 +3036,7 @@ def test_review_replay_bad_citation_response_fails_closed_held(tmp_path):
             return stream_holder["base"](index, body, call)
         request = json.loads(body["messages"][1]["content"])
         response = _review_response_for_replay(request, stream_holder["quote"])
-        response["assertions"][0]["citations"][0]["end"] -= 1
+        response["assertions"][0]["citations"][0]["literal"] += " shifted"
         return _gateway_response_for_payload(
             response, model=stream_holder["checker_response_model"]
         )
@@ -3512,3 +3500,46 @@ def test_preflight_stays_blocked_even_with_synthetic_complete_review_inputs(tmp_
     assert paths["interface_gaps"]
     assert "replay_adapter" in paths
     assert report["cost_limits"]["monetary"]["enforced"] is False
+
+def test_checker_prompts_state_exact_response_shapes_without_model_offsets():
+    from tests import dec7_replay
+
+    extraction_prompt = dec7_replay._EXTRACTION_SYSTEM_PROMPT
+    for needle in (
+        '"version":"extraction/1"',
+        '"digest"',
+        '"surfaces"',
+        '"path"',
+        '"segments"',
+        '"classification":"assertive"',
+        '"classification":"nonassertive"',
+        '"text"',
+        '"assertions"',
+        '"reason"',
+        "Do not return offsets",
+        "type",
+    ):
+        assert needle in extraction_prompt
+    assert "offset 0 to its full Unicode code-point length" not in extraction_prompt
+
+    review_prompt = dec7_replay._CLAIM_REVIEW_SYSTEM_PROMPT
+    for needle in (
+        '"version":"claim-review/1"',
+        '"digest"',
+        '"assertions"',
+        '"required_points"',
+        '"verdict"',
+        '"scope"',
+        '"certainty"',
+        '"inference"',
+        '"citations"',
+        '"source_id"',
+        '"passage_id"',
+        '"literal"',
+        '"copy_spans"',
+        "result_span",
+        "relation_span",
+        "Do not return start, end, offsets",
+        "attribution_required true",
+    ):
+        assert needle in review_prompt
