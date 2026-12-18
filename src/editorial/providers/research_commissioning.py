@@ -23,6 +23,19 @@ This module is deliberately isolated and pure:
     legacy finding observations, stable finding ids and exact read-ref binding;
   * no-change outcomes against affirmative legacy/report findings.
 
+The provider ``findingId`` hashes confidence, audience segments and source ids
+as well as the statement, so refreshed evidence can change it while the
+statement is unchanged. For commissioning fact comparison only, the adapter
+uses a versioned stable Editorial comparison key derived from the exact UTF-8
+statement within the already validated tenant/site/topic scope (no
+normalization, case folding, whitespace collapsing or fuzzy matching). Original
+provider finding ids stay on ``ResearchMaterial`` findings and
+``ResearchProvenance.finding_ids``. Existing aligned legacy ``mkt_find:<24hex>``
+keys are preserved, and an unambiguous prior legacy assertion in the same
+validated coverage target with identical exact statement, empty scope and empty
+qualification may be selected as the comparison key; unrelated arbitrary keys
+never match. Coverage snapshots are read only and never mutated or rewritten.
+
 The adapter builds the same raw ``ReportingPacketInputs`` shape the existing
 ``commissioning.validate_commission_inputs`` /
 ``reporting_packet.build_reporting_packet`` path already consumes. For
@@ -63,6 +76,7 @@ from .commission import (
     DISPOSITION_SKIP,
     OWNERSHIP_EXTERNAL,
     CommissionRequest,
+    CoverageItem,
     CoverageSnapshot,
     FactAssertion,
     RequiredFact,
@@ -110,6 +124,10 @@ _EXCERPT_CHAR_LIMIT = 2000
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _LOCALE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+_LEGACY_FINDING_KEY = re.compile(r"mkt_find:[0-9a-f]{24}")
+
+EDITORIAL_COMPARISON_KEY_VERSION = "editorial-fact/1"
+_EDITORIAL_COMPARISON_KEY_PREFIX = "editorial_fact:v1:"
 
 _LEGACY_KEYS = frozenset(
     {
@@ -408,6 +426,167 @@ def _stable_finding_id(
         }
     )
     return "mkt_find:" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:24]
+
+
+def editorial_comparison_key(
+    *,
+    tenant: str,
+    site_id: str,
+    topic_identity: str,
+    statement: str,
+) -> str:
+    """Versioned Editorial fact key from exact statement within scoped topic.
+
+    The provider ``findingId`` also hashes confidence, audience segments and
+    source ids, so a metadata refresh can change it without changing the
+    statement. This Editorial comparison key depends only on the exact UTF-8
+    statement and the already validated tenant/site/topic scope: no
+    normalization, case folding, whitespace collapsing or fuzzy matching.
+    Original provider finding ids stay on material and provenance results; this
+    key is only used for commissioning fact comparison.
+    """
+
+    if not all(
+        isinstance(value, str)
+        for value in (tenant, site_id, topic_identity, statement)
+    ):
+        raise TypeError("comparison key inputs must be strings")
+    body = canonical_json(
+        {
+            "version": EDITORIAL_COMPARISON_KEY_VERSION,
+            "tenant": tenant,
+            "siteId": site_id,
+            "topicIdentity": topic_identity,
+            "statement": statement,
+        }
+    )
+    return _EDITORIAL_COMPARISON_KEY_PREFIX + hashlib.sha256(
+        body.encode("utf-8")
+    ).hexdigest()
+
+
+def _legacy_finding_key(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and _LEGACY_FINDING_KEY.fullmatch(value) is not None
+    )
+
+
+def _validated_target_coverage_item(
+    coverage: CoverageSnapshot | None,
+    *,
+    scope: Scope,
+    topic_identity: str,
+    explicit_target_canonical_id: str,
+    explicit_target_revision: str,
+    resolved_coverage_snapshot_id: str,
+) -> CoverageItem | None:
+    """Resolve only the exact coverage target the universal policy would use.
+
+    Returns ``None`` for absent, incomplete, out-of-scope, snapshot-mismatched,
+    explicit-target-invalid or ambiguous-topic coverage. In those cases the
+    adapter falls back to the stable Editorial key and leaves policy fail-closed
+    checks untouched. The snapshot and its items are only read, never mutated.
+    """
+
+    if not isinstance(coverage, CoverageSnapshot):
+        return None
+    if coverage.complete is not True:
+        return None
+    if coverage.scope != scope:
+        return None
+    if _blank(coverage.snapshot_id) or _blank(coverage.revision):
+        return None
+    if coverage.snapshot_id != resolved_coverage_snapshot_id:
+        return None
+    items = getattr(coverage, "items", None)
+    if not isinstance(items, (tuple, list)):
+        return None
+    if explicit_target_canonical_id:
+        target = next(
+            (
+                item
+                for item in items
+                if isinstance(item, CoverageItem)
+                and item.canonical_id == explicit_target_canonical_id
+            ),
+            None,
+        )
+        if target is None or target.topic_identity != topic_identity:
+            return None
+        if not explicit_target_revision or target.revision != explicit_target_revision:
+            return None
+        return target
+    if explicit_target_revision:
+        return None
+    matches = [
+        item
+        for item in items
+        if isinstance(item, CoverageItem) and item.topic_identity == topic_identity
+    ]
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def _comparison_key_for_finding(
+    finding: ResearchFinding,
+    *,
+    coverage: CoverageSnapshot | None,
+    scope: Scope,
+    topic_identity: str,
+    explicit_target_canonical_id: str,
+    explicit_target_revision: str,
+    resolved_coverage_snapshot_id: str,
+) -> str:
+    """Choose the commissioning comparison key for one finding fact.
+
+    Preference order:
+    1. exact aligned legacy key (the current provider finding id) when present
+       in the validated target, preserving existing same-key comparison;
+    2. one unambiguous prior legacy ``mkt_find:<24hex>`` assertion in that same
+       target with identical exact statement, empty scope and empty
+       qualification;
+    3. otherwise the stable Editorial comparison key.
+    """
+
+    stable_key = editorial_comparison_key(
+        tenant=scope.tenant,
+        site_id=scope.site,
+        topic_identity=topic_identity,
+        statement=finding.statement,
+    )
+    target = _validated_target_coverage_item(
+        coverage,
+        scope=scope,
+        topic_identity=topic_identity,
+        explicit_target_canonical_id=explicit_target_canonical_id,
+        explicit_target_revision=explicit_target_revision,
+        resolved_coverage_snapshot_id=resolved_coverage_snapshot_id,
+    )
+    if target is None:
+        return stable_key
+    target_facts = getattr(target, "facts", None)
+    if not isinstance(target_facts, (tuple, list)):
+        return stable_key
+    valid_facts = [
+        fact for fact in target_facts if isinstance(fact, FactAssertion)
+    ]
+    if _legacy_finding_key(finding.finding_id) and any(
+        fact.key == finding.finding_id for fact in valid_facts
+    ):
+        return finding.finding_id
+    equivalent = [
+        fact
+        for fact in valid_facts
+        if _legacy_finding_key(fact.key)
+        and fact.value == finding.statement
+        and fact.scope == ""
+        and fact.qualification == ""
+    ]
+    if len(equivalent) == 1:
+        return equivalent[0].key
+    return stable_key
 
 
 @dataclass(frozen=True)
@@ -1317,12 +1496,34 @@ def _build_packet_inputs(
         if gap["field"] in _TRUNCATION_GAPS:
             _fail("evidence_truncated", f"gap:{gap['field']}")
 
+    if coverage is not None and not isinstance(coverage, CoverageSnapshot):
+        _fail("invalid_coverage", "coverage")
+    resolved_coverage_snapshot_id = coverage_snapshot_id
+    if not resolved_coverage_snapshot_id and coverage is not None:
+        resolved_coverage_snapshot_id = coverage.snapshot_id
+
+    # Comparison keys are adapter-local: original provider finding ids stay on
+    # material and ResearchProvenance. The coverage snapshot itself is read
+    # only, never rewritten or replaced.
+    comparison_keys = {
+        finding.finding_id: _comparison_key_for_finding(
+            finding,
+            coverage=coverage,
+            scope=scope,
+            topic_identity=topic_identity,
+            explicit_target_canonical_id=explicit_target_canonical_id,
+            explicit_target_revision=explicit_target_revision,
+            resolved_coverage_snapshot_id=resolved_coverage_snapshot_id,
+        )
+        for finding in material.findings
+    }
+
     passages: list[dict[str, Any]] = []
     provenances: dict[str, tuple[ProvenanceRecord, ...]] = {}
     facts_by_ref: dict[str, list[FactAssertion]] = {}
     for finding in material.findings:
         fact = FactAssertion(
-            key=finding.finding_id,
+            key=comparison_keys[finding.finding_id],
             value=finding.statement,
             scope="",
             qualification="",
@@ -1412,7 +1613,7 @@ def _build_packet_inputs(
 
     required_facts = tuple(
         RequiredFact(
-            key=finding.finding_id,
+            key=comparison_keys[finding.finding_id],
             ownership=OWNERSHIP_EXTERNAL,
             scope="",
             controlling_authority=None,
@@ -1421,12 +1622,6 @@ def _build_packet_inputs(
     )
     if not required_facts:
         _fail("outcome_invalid", "report.findings")
-
-    if coverage is not None and not isinstance(coverage, CoverageSnapshot):
-        _fail("invalid_coverage", "coverage")
-    resolved_coverage_snapshot_id = coverage_snapshot_id
-    if not resolved_coverage_snapshot_id and coverage is not None:
-        resolved_coverage_snapshot_id = coverage.snapshot_id
 
     expected = ManifestExpectation(
         manifest_id=manifest_id,
@@ -1798,11 +1993,13 @@ __all__ = [
     "STATUS_HOLD",
     "STATUS_SKIP",
     "CitationBinding",
+    "EDITORIAL_COMPARISON_KEY_VERSION",
     "ResearchCommissioningResult",
     "ResearchFinding",
     "ResearchGap",
     "ResearchMaterial",
     "ResearchProvenance",
     "build_research_commissioning_input",
+    "editorial_comparison_key",
     "research_commissioning_input",
 ]

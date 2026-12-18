@@ -153,13 +153,16 @@ and supplied only by the resolver, never by the request:
 | Trusted coverage snapshot | HTTP decision | Reason |
 |---|---|---|
 | Complete, verified empty (`complete=True`, no items) | `new` | `new_topic_uncovered` |
+| Refreshed metadata, unchanged statement, prior legacy `mkt_find` assertion in the same validated target | `skip` | `skip_coverage_current` |
 | Hypothetical same-key older-tariff fact (not a realistic prior snapshot) | `update_existing` | `update_existing_fact_differs` |
 | Realistic prior snapshot: same topic, older tariff under a distinct prior content-derived fact key | `update_existing` | `update_existing_missing_facts` |
-| Identical current statement under an unrelated fact key only | `update_existing` | `update_existing_missing_facts` |
+| Identical current statement under an unrelated arbitrary key only | `update_existing` | `update_existing_missing_facts` |
+| Qualified/scoped prior legacy assertion, or ambiguous prior legacy assertions | `update_existing` | `update_existing_missing_facts` |
 | Topic match with the accurate finding fact under the current finding key | `skip` | `skip_coverage_current` |
 | Absent (`coverage=None`) | `needs_reporting` | `unknown_coverage` |
 | Incomplete (`complete=False`) | `needs_reporting` | `unknown_coverage` |
 | Scope-mismatched snapshot | `needs_reporting` | `scope_mismatch` |
+| Multiple coverage items matching the topic without an explicit target | `needs_reporting` | `ambiguous_target` |
 
 For the realistic prior-snapshot and unrelated-key cases, the test also checks
 the underlying commissioning decision target directly: `target.canonical_id`
@@ -176,6 +179,42 @@ or the HTTP response. The response remains the minimal decision object; the
 test also asserts unchanged SQLite row counts, unchanged artifact files and no
 network/research/writer/adapter calls.
 
+## Stable Editorial comparison keys and legacy coverage equivalence
+
+The provider `findingId` (`mkt_find:<24hex>`) hashes the statement together
+with `whatChanged`, audience segments, confidence and source ids. A source or
+metadata refresh can therefore change the provider id while the statement is
+unchanged, which previously looked like a missing fact and recommended a
+rewrite. The isolated adapter now chooses a fact-comparison key per finding:
+
+1. **Aligned legacy key.** If the validated coverage target contains the exact
+   current provider `findingId`, that legacy key is used for comparison,
+   preserving existing same-key behaviour (`skip_coverage_current` when the
+   value matches, `update_existing_fact_differs` when the old value differs).
+2. **Conservative prior legacy equivalence.** Otherwise, if the same validated
+   coverage target contains exactly one legacy `mkt_find:<24hex>` assertion
+   with the identical exact statement, empty scope and empty qualification, its
+   key is selected. This lets a refreshed run with the same statement skip
+   against a prior snapshot keyed by the earlier provider id.
+3. **Stable Editorial key.** Otherwise the adapter uses
+   `editorial_comparison_key(...)`:
+   `editorial_fact:v1:` plus the sha256 of canonical JSON containing the key
+   version, validated tenant, site, canonical topic identity and exact UTF-8
+   statement. There is no normalization, case folding, whitespace collapsing or
+   fuzzy matching.
+
+Original provider finding ids remain on `ResearchMaterial.findings[].finding_id`,
+`ResearchFinding.legacy_finding_id` and `ResearchProvenance.finding_ids`; the
+comparison key is used only for the commissioning request's required facts and
+bound provenance fact records. Target resolution mirrors the universal policy's
+validated scope/topic/explicit-target rules. Absent, incomplete, out-of-scope,
+snapshot-mismatched, cross-topic, explicitly invalid or ambiguous coverage
+falls back to the stable key and remains fail-closed. Coverage snapshots and
+their items/facts are only read, never mutated or rewritten; ownership,
+conflict, independence and cross-topic policy checks are unchanged. Unrelated
+arbitrary keys never participate in legacy equivalence, and qualified, scoped
+or ambiguous prior legacy assertions produce no false skip.
+
 Current policy gaps observed and deliberately not changed in this slice:
 
 - Absent, incomplete or scope-mismatched coverage is a terminal policy
@@ -183,20 +222,16 @@ Current policy gaps observed and deliberately not changed in this slice:
   HTTP `200`, not the route's explicit `hold` decision. A caller that needs to
   distinguish "coverage unavailable/untrustworthy" from other editorial holds
   must inspect `decision` and `reason`; no policy change is made here.
-- Policy fact keys are opaque and the adapter uses the content-derived finding
-  id as the required fact key. The same-key older-tariff row is explicitly a
-  hypothetical policy-only exercise to reach `update_existing_fact_differs`. A
-  realistic prior snapshot has the same canonical topic but keys its older
-  tariff by the prior finding's distinct content-derived key; current policy
-  still returns `update_existing`, with `update_existing_missing_facts`, and
-  preserves the matched target revision. This is a policy/adapter fact-key
-  limitation, not changed by this test/docs slice.
-- The policy matches opaque fact keys and exact canonical fact values; it does
-  not perform semantic statement matching or deduplication. The regression test
-  demonstrates that even a byte-identical current statement stored under an
-  unrelated fact key alone still yields `update_existing` /
-  `update_existing_missing_facts`, not `skip_coverage_current`. No speculative
-  semantic matching or runtime change is added here.
+- The universal commission policy still compares opaque fact keys and exact
+  canonical fact values; it has no semantic statement matching or
+  deduplication. The adapter-only stable key and conservative prior-legacy
+  equivalence address refreshed metadata without changing that universal policy.
+  The hypothetical same-key older-tariff row remains a policy-only exercise to
+  reach `update_existing_fact_differs`; a realistic prior snapshot with a
+  distinct prior key yields `update_existing` / `update_existing_missing_facts`
+  and preserves the matched target revision. An identical current statement
+  under an unrelated arbitrary key alone still yields `update_existing` /
+  `update_existing_missing_facts`, not `skip_coverage_current`.
 
 ## Status codes
 

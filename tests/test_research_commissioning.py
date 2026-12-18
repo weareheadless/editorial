@@ -41,6 +41,7 @@ from editorial.providers.research_commissioning import (
     STATUS_HOLD,
     STATUS_SKIP,
     build_research_commissioning_input,
+    editorial_comparison_key,
 )
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "research_api"
@@ -334,7 +335,15 @@ def test_findings_build_validated_consideration_input_compatible_with_commission
 
     records = inputs.provenance.records[citation.passage_id]
     assert len(records) == 1
-    assert records[0].fact.key == fact.finding_id
+    stable_key = editorial_comparison_key(
+        tenant=TENANT,
+        site_id=SITE,
+        topic_identity=TOPIC,
+        statement=fact.statement,
+    )
+    assert stable_key.startswith("editorial_fact:v1:")
+    assert stable_key != fact.finding_id
+    assert records[0].fact.key == stable_key
     assert records[0].fact.value == fact.statement
     assert records[0].fact.scope == ""
     assert records[0].quote_start == 0
@@ -348,7 +357,7 @@ def test_findings_build_validated_consideration_input_compatible_with_commission
     assert inputs.request.reader_question == fixture["legacy"]["body"]["question"]
     assert inputs.request.topic_identity == TOPIC
     assert [(row.key, row.ownership) for row in inputs.request.required_facts] == [
-        (fact.finding_id, "external")
+        (stable_key, "external")
     ]
     assert inputs.request.evidence_snapshot_id == manifest["id"]
 
@@ -424,6 +433,56 @@ def test_ts_and_python_canonical_digest_parity_matches_pinned_js_digests(name):
         assert result.reason == "needs_research"
 
 
+def test_editorial_comparison_key_is_versioned_exact_and_scope_bound():
+    statement = "Northport's 2027 market-stall licence fee is £11 per day."
+    key = editorial_comparison_key(
+        tenant=TENANT,
+        site_id=SITE,
+        topic_identity=TOPIC,
+        statement=statement,
+    )
+    assert key.startswith("editorial_fact:v1:")
+    assert len(key.rsplit(":", 1)[-1]) == 64
+    assert key == editorial_comparison_key(
+        tenant=TENANT,
+        site_id=SITE,
+        topic_identity=TOPIC,
+        statement=statement,
+    )
+    for changed in (
+        statement.upper(),
+        statement.lower(),
+        " " + statement,
+        statement + " ",
+        statement.replace(" ", "  "),
+        statement + "\n",
+    ):
+        assert editorial_comparison_key(
+            tenant=TENANT,
+            site_id=SITE,
+            topic_identity=TOPIC,
+            statement=changed,
+        ) != key
+    assert editorial_comparison_key(
+        tenant=TENANT,
+        site_id=SITE,
+        topic_identity=TOPIC + ":v2",
+        statement=statement,
+    ) != key
+    assert editorial_comparison_key(
+        tenant="other_tenant",
+        site_id=SITE,
+        topic_identity=TOPIC,
+        statement=statement,
+    ) != key
+    assert editorial_comparison_key(
+        tenant=TENANT,
+        site_id="other_site",
+        topic_identity=TOPIC,
+        statement=statement,
+    ) != key
+
+
 def test_findings_with_existing_coverage_remain_consideration_only():
     fixture = load("findings")
     report_fact_key = "mkt_find:1675a65bbf8056da5e50ec63"
@@ -450,10 +509,24 @@ def test_findings_with_existing_coverage_remain_consideration_only():
         request=result.inputs.request,
         provenance=result.inputs.provenance,
     )
-    # Existing policy decides an update/missing provenance; the adapter itself
-    # only supplies consideration material and never writes.
+    # Existing policy still fails closed on single-source provenance; the
+    # adapter itself only supplies consideration material and never writes. No
+    # legacy fact key exists in this coverage target, so comparison uses the
+    # stable Editorial key while material/provenance retain the provider finding
+    # id.
     assert packet.decision is not None
-    assert result.inputs.request.required_facts[0].key == report_fact_key
+    assert packet.decision.disposition == "needs_reporting"
+    assert packet.decision.reason == "insufficient_independent_provenance"
+    stable_key = editorial_comparison_key(
+        tenant=TENANT,
+        site_id=SITE,
+        topic_identity=TOPIC,
+        statement=result.material.findings[0].statement,
+    )
+    assert result.inputs.request.required_facts[0].key == stable_key
+    assert result.inputs.request.required_facts[0].key != report_fact_key
+    assert result.material.findings[0].finding_id == report_fact_key
+    assert result.provenance.finding_ids == (report_fact_key,)
     assert packet.hold is None
 
 

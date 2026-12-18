@@ -32,6 +32,7 @@ from editorial.providers.commission import (
 from editorial.providers.reporting_packet import build_reporting_packet, canonical_json
 from editorial.providers.research_commissioning import (
     build_research_commissioning_input,
+    editorial_comparison_key,
 )
 from editorial.research_assessment_api import (
     RESPONSE_SCHEMA,
@@ -90,10 +91,13 @@ INDEPENDENT_OLD_TARIFF_FACT = (
 # this must not be conflated with the current finding key.
 PRIOR_OLDER_TARIFF_FACT_KEY = "mkt_find:5a1f0c3d7e9b2468ac13579b"
 PRIOR_OLDER_TARIFF_REVISION = "r7"
-# Unrelated content-derived key carrying the identical current statement: proves
-# policy does not perform semantic statement deduplication.
-UNRELATED_FACT_KEY = "mkt_find:9f8e7d6c5b4a39281706f5e4"
+PRIOR_ALTERNATE_LEGACY_KEY = "mkt_find:1b2c3d4e5f60718293a4b5c6"
+# Unrelated arbitrary key (not a legacy mkt_find key) carrying the identical
+# current statement: proves opaque-key policy does not perform semantic
+# statement deduplication and arbitrary keys do not match legacy equivalence.
+UNRELATED_FACT_KEY = "unrelated_fact_key:9f8e7d6c5b4a39281706f5e4"
 UNRELATED_FACT_REVISION = "r8"
+OTHER_TOPIC = "cinderport:outer-harbour-pilotage:2027"
 INDEPENDENT_UNRESOLVED_QUESTION = (
     "Whether Cinderport's outer waiting-pontoon berths are covered by the £56 "
     "inner-harbour fee remains unresolved: the Marine Licensing Office register "
@@ -219,17 +223,30 @@ def independent_coverage(
 
 def independent_coverage_item(
     *,
-    fact_value: str,
+    fact_value: str | None = None,
     fact_key: str = INDEPENDENT_FINDING_ID,
     revision: str = "r2",
+    topic_identity: str = INDEPENDENT_TOPIC,
+    canonical_id: str = INDEPENDENT_CANONICAL_ID,
+    scope: str = "",
+    qualification: str = "",
+    facts: tuple[FactAssertion, ...] | None = None,
 ) -> CoverageItem:
+    if facts is None:
+        assert fact_value is not None
+        facts = (
+            FactAssertion(
+                key=fact_key,
+                value=fact_value,
+                scope=scope,
+                qualification=qualification,
+            ),
+        )
     return CoverageItem(
-        canonical_id=INDEPENDENT_CANONICAL_ID,
+        canonical_id=canonical_id,
         revision=revision,
-        topic_identity=INDEPENDENT_TOPIC,
-        facts=(
-            FactAssertion(key=fact_key, value=fact_value),
-        ),
+        topic_identity=topic_identity,
+        facts=tuple(facts),
         locales=("en",),
     )
 
@@ -271,6 +288,77 @@ def run_independent_adapter(coverage: CoverageSnapshot | None):
         expected_companion_digest=INDEPENDENT_COMPANION_DIGEST,
         coverage=coverage,
     )
+
+
+def provider_finding_id(
+    *,
+    statement: str,
+    what_changed: str,
+    affected_segments,
+    confidence: str,
+    source_ids,
+) -> str:
+    body = canonical_json(
+        {
+            "statement": statement,
+            "whatChanged": what_changed,
+            "affectedSegments": list(affected_segments),
+            "confidence": confidence,
+            "sourceIds": sorted(set(source_ids)),
+        }
+    )
+    return "mkt_find:" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:24]
+
+
+def refreshed_independent_fixture():
+    """Same statement after source URL/id, fetchedAt and metadata refresh."""
+
+    fixture = copy.deepcopy(load_fixture(INDEPENDENT_SCENARIO))
+    legacy = fixture["legacy"]["body"]
+    companion = fixture["companion"]["body"]
+    mapping: dict[str, tuple[str, str]] = {}
+    for source in legacy["sources"]:
+        old_id = source["sourceId"]
+        new_url = source["url"] + "?refresh=2027-04-05"
+        new_id = "deepseek:" + hashlib.sha256(
+            new_url.encode("utf-8")
+        ).hexdigest()[:16]
+        mapping[old_id] = (new_id, new_url)
+        source["sourceId"] = new_id
+        source["url"] = new_url
+        source["fetchedAt"] = "2027-04-05T09:30:00.000Z"
+    for finding in legacy["findings"]:
+        finding["sourceIds"] = [
+            mapping[source_id][0] for source_id in finding["sourceIds"]
+        ]
+    for read_source in companion["readSources"]:
+        new_id, new_url = mapping[read_source["sourceId"]]
+        read_source["sourceId"] = new_id
+        read_source["url"] = new_url
+    report_finding = companion["report"]["findings"][0]
+    report_finding["confidence"] = "medium"
+    report_finding["affectedSegments"] = [
+        *report_finding["affectedSegments"],
+        "Independent cargo barge operators refreshing May schedules",
+    ]
+    companion["report"]["confidence"] = "medium"
+    read_by_ref = {row["ref"]: row["sourceId"] for row in companion["readSources"]}
+    new_finding_id = provider_finding_id(
+        statement=report_finding["statement"],
+        what_changed=report_finding["whatChanged"],
+        affected_segments=report_finding["affectedSegments"],
+        confidence=report_finding["confidence"],
+        source_ids=[read_by_ref[ref] for ref in report_finding["sourceRefs"]],
+    )
+    report_finding["findingId"] = new_finding_id
+    legacy_digest = "sha256:" + hashlib.sha256(
+        canonical_json(legacy).encode("utf-8")
+    ).hexdigest()
+    companion["researchResultDigest"] = legacy_digest
+    companion_digest = "sha256:" + hashlib.sha256(
+        canonical_json(companion).encode("utf-8")
+    ).hexdigest()
+    return fixture, new_finding_id, companion_digest
 
 
 def make_settings(tmp_path: Path) -> Settings:
@@ -894,6 +982,130 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
             "skip_coverage_current",
         ),
         (
+            "qualified_prior_legacy_fact",
+            independent_coverage(
+                items=(
+                    independent_coverage_item(
+                        fact_key=PRIOR_OLDER_TARIFF_FACT_KEY,
+                        fact_value=INDEPENDENT_STATEMENT,
+                        qualification="seasonal",
+                        revision=PRIOR_OLDER_TARIFF_REVISION,
+                    ),
+                )
+            ),
+            "update_existing",
+            "update_existing_missing_facts",
+        ),
+        (
+            "scoped_prior_legacy_fact",
+            independent_coverage(
+                items=(
+                    independent_coverage_item(
+                        fact_key=PRIOR_OLDER_TARIFF_FACT_KEY,
+                        fact_value=INDEPENDENT_STATEMENT,
+                        scope="seasonal",
+                        revision=PRIOR_OLDER_TARIFF_REVISION,
+                    ),
+                )
+            ),
+            "update_existing",
+            "update_existing_missing_facts",
+        ),
+        (
+            "qualified_aligned_current_key",
+            independent_coverage(
+                items=(
+                    independent_coverage_item(
+                        fact_key=INDEPENDENT_FINDING_ID,
+                        fact_value=INDEPENDENT_STATEMENT,
+                        qualification="seasonal",
+                        revision="r3",
+                    ),
+                )
+            ),
+            "update_existing",
+            "update_existing_fact_differs",
+        ),
+        (
+            "ambiguous_prior_legacy_keys",
+            independent_coverage(
+                items=(
+                    independent_coverage_item(
+                        facts=(
+                            FactAssertion(
+                                key=PRIOR_OLDER_TARIFF_FACT_KEY,
+                                value=INDEPENDENT_STATEMENT,
+                            ),
+                            FactAssertion(
+                                key=PRIOR_ALTERNATE_LEGACY_KEY,
+                                value=INDEPENDENT_STATEMENT,
+                            ),
+                        ),
+                        revision=PRIOR_OLDER_TARIFF_REVISION,
+                    ),
+                )
+            ),
+            "update_existing",
+            "update_existing_missing_facts",
+        ),
+        (
+            "legacy_key_only_outside_validated_target",
+            independent_coverage(
+                items=(
+                    independent_coverage_item(
+                        facts=(),
+                        canonical_id="guide_cinderport_berthing_fees",
+                        revision="r2",
+                    ),
+                    independent_coverage_item(
+                        fact_key=INDEPENDENT_FINDING_ID,
+                        fact_value=INDEPENDENT_STATEMENT,
+                        canonical_id="guide_other_topic",
+                        topic_identity=OTHER_TOPIC,
+                        revision="r1",
+                    ),
+                )
+            ),
+            "update_existing",
+            "update_existing_missing_facts",
+        ),
+        (
+            "cross_topic_only_legacy_key",
+            independent_coverage(
+                items=(
+                    independent_coverage_item(
+                        fact_key=INDEPENDENT_FINDING_ID,
+                        fact_value=INDEPENDENT_STATEMENT,
+                        topic_identity=OTHER_TOPIC,
+                        revision="r1",
+                    ),
+                )
+            ),
+            "new",
+            "new_topic_uncovered",
+        ),
+        (
+            "ambiguous_coverage_targets",
+            independent_coverage(
+                items=(
+                    independent_coverage_item(
+                        fact_key=INDEPENDENT_FINDING_ID,
+                        fact_value=INDEPENDENT_STATEMENT,
+                        canonical_id="guide_cinderport_berthing_fees_a",
+                        revision="r2",
+                    ),
+                    independent_coverage_item(
+                        fact_key=PRIOR_OLDER_TARIFF_FACT_KEY,
+                        fact_value=INDEPENDENT_STATEMENT,
+                        canonical_id="guide_cinderport_berthing_fees_b",
+                        revision="r3",
+                    ),
+                )
+            ),
+            "needs_reporting",
+            "ambiguous_target",
+        ),
+        (
             "absent_coverage",
             None,
             "needs_reporting",
@@ -942,21 +1154,40 @@ def test_realistic_prior_snapshot_preserves_target_revision_and_no_semantic_dedu
     assert PRIOR_OLDER_TARIFF_FACT_KEY != INDEPENDENT_FINDING_ID
     assert UNRELATED_FACT_KEY != INDEPENDENT_FINDING_ID
     assert PRIOR_OLDER_TARIFF_FACT_KEY != UNRELATED_FACT_KEY
+    assert not UNRELATED_FACT_KEY.startswith("mkt_find:")
+    stable_key = editorial_comparison_key(
+        tenant=TENANT,
+        site_id=SITE,
+        topic_identity=INDEPENDENT_TOPIC,
+        statement=INDEPENDENT_STATEMENT,
+    )
     cases = (
+        (
+            "hypothetical_same_key_older_tariff",
+            INDEPENDENT_FINDING_ID,
+            INDEPENDENT_OLD_TARIFF_FACT,
+            "r6",
+            "update_existing_fact_differs",
+            INDEPENDENT_FINDING_ID,
+        ),
         (
             "realistic_prior_snapshot_distinct_fact_key",
             PRIOR_OLDER_TARIFF_FACT_KEY,
             INDEPENDENT_OLD_TARIFF_FACT,
             PRIOR_OLDER_TARIFF_REVISION,
+            "update_existing_missing_facts",
+            stable_key,
         ),
         (
             "identical_statement_under_unrelated_key",
             UNRELATED_FACT_KEY,
             INDEPENDENT_STATEMENT,
             UNRELATED_FACT_REVISION,
+            "update_existing_missing_facts",
+            stable_key,
         ),
     )
-    for label, fact_key, fact_value, revision in cases:
+    for label, fact_key, fact_value, revision, reason, comparison_key in cases:
         coverage = independent_coverage(
             items=(
                 independent_coverage_item(
@@ -966,9 +1197,17 @@ def test_realistic_prior_snapshot_preserves_target_revision_and_no_semantic_dedu
                 ),
             )
         )
+        coverage_before = copy.deepcopy(coverage)
         result = run_independent_adapter(coverage)
         assert result.consideration, label
         assert result.inputs is not None, label
+        assert result.material is not None, label
+        assert result.provenance is not None, label
+        assert result.material.findings[0].finding_id == INDEPENDENT_FINDING_ID, label
+        assert result.provenance.finding_ids == (INDEPENDENT_FINDING_ID,), label
+        assert result.inputs.request.required_facts[0].key == comparison_key, label
+        assert result.inputs.request.coverage is coverage, label
+        assert coverage == coverage_before, label
         packet = build_reporting_packet(
             result.inputs.manifest,
             expected=result.inputs.expected,
@@ -978,21 +1217,153 @@ def test_realistic_prior_snapshot_preserves_target_revision_and_no_semantic_dedu
         assert packet.hold is None, label
         assert packet.decision is not None, label
         assert packet.decision.disposition == "update_existing", label
-        assert packet.decision.reason == "update_existing_missing_facts", label
+        assert packet.decision.reason == reason, label
         assert packet.decision.target is not None, label
         assert packet.decision.target.canonical_id == INDEPENDENT_CANONICAL_ID, label
         assert packet.decision.target.revision == revision, label
         assert packet.decision.missing_refs == (
-            f"fact:{INDEPENDENT_FINDING_ID}",
+            f"fact:{comparison_key}",
         ), label
         if fact_key == UNRELATED_FACT_KEY:
-            # The current statement is byte-identical under an unrelated key;
-            # opaque-key policy still sees the required fact as missing and
-            # performs no semantic deduplication.
+            # The current statement is byte-identical under an unrelated
+            # arbitrary key; opaque-key policy still sees the required stable
+            # fact as missing and performs no semantic deduplication.
             assert fact_value == INDEPENDENT_STATEMENT
             assert coverage.items[0].facts == (
                 FactAssertion(key=UNRELATED_FACT_KEY, value=INDEPENDENT_STATEMENT),
             )
+
+
+def test_refreshed_metadata_unchanged_statement_skips_via_prior_legacy_key(
+    tmp_path, deny_external
+):
+    fixture, refreshed_finding_id, refreshed_digest = (
+        refreshed_independent_fixture()
+    )
+    assert refreshed_finding_id != INDEPENDENT_FINDING_ID
+    assert refreshed_digest != INDEPENDENT_COMPANION_DIGEST
+    companion_finding = fixture["companion"]["body"]["report"]["findings"][0]
+    assert companion_finding["statement"] == INDEPENDENT_STATEMENT
+    assert companion_finding["findingId"] == refreshed_finding_id
+    prior_coverage = independent_coverage(
+        items=(
+            independent_coverage_item(
+                fact_key=INDEPENDENT_FINDING_ID,
+                fact_value=INDEPENDENT_STATEMENT,
+                revision="r7",
+            ),
+        )
+    )
+    coverage_before = copy.deepcopy(prior_coverage)
+    result = build_research_commissioning_input(
+        fixture["legacy"],
+        fixture["companion"],
+        tenant=TENANT,
+        site_id=SITE,
+        run_id=fixture["runId"],
+        profile_revision=PROFILE_REVISION,
+        profile_hash=PROFILE_HASH,
+        assignment_id=INDEPENDENT_ASSIGNMENT_ID,
+        purpose="article",
+        topic_identity=INDEPENDENT_TOPIC,
+        profile_id=INDEPENDENT_PROFILE_ID,
+        context_expiry=CONTEXT_EXPIRY,
+        as_of=FRESH_NOW,
+        expected_companion_digest=refreshed_digest,
+        coverage=prior_coverage,
+    )
+    assert result.consideration
+    assert result.inputs is not None
+    assert result.material is not None
+    assert result.provenance is not None
+    assert result.material.findings[0].finding_id == refreshed_finding_id
+    assert result.provenance.finding_ids == (refreshed_finding_id,)
+    assert result.inputs.request.required_facts[0].key == INDEPENDENT_FINDING_ID
+    for entries in result.inputs.provenance.records.values():
+        for record in entries:
+            assert record.fact.key == INDEPENDENT_FINDING_ID
+            assert record.fact.value == INDEPENDENT_STATEMENT
+    assert result.inputs.request.coverage is prior_coverage
+    assert prior_coverage == coverage_before
+    # Without a legacy key in coverage the refreshed run uses the same stable
+    # Editorial comparison key as the original run, independent of findingId.
+    stable_key = editorial_comparison_key(
+        tenant=TENANT,
+        site_id=SITE,
+        topic_identity=INDEPENDENT_TOPIC,
+        statement=INDEPENDENT_STATEMENT,
+    )
+    refreshed_empty = build_research_commissioning_input(
+        fixture["legacy"],
+        fixture["companion"],
+        tenant=TENANT,
+        site_id=SITE,
+        run_id=fixture["runId"],
+        profile_revision=PROFILE_REVISION,
+        profile_hash=PROFILE_HASH,
+        assignment_id=INDEPENDENT_ASSIGNMENT_ID,
+        purpose="article",
+        topic_identity=INDEPENDENT_TOPIC,
+        profile_id=INDEPENDENT_PROFILE_ID,
+        context_expiry=CONTEXT_EXPIRY,
+        as_of=FRESH_NOW,
+        expected_companion_digest=refreshed_digest,
+        coverage=independent_coverage(),
+    )
+    assert refreshed_empty.consideration and refreshed_empty.inputs is not None
+    assert refreshed_empty.inputs.request.required_facts[0].key == stable_key
+    packet = build_reporting_packet(
+        result.inputs.manifest,
+        expected=result.inputs.expected,
+        request=result.inputs.request,
+        provenance=result.inputs.provenance,
+    )
+    assert packet.hold is None
+    assert packet.decision is not None
+    assert packet.decision.disposition == "skip"
+    assert packet.decision.reason == "skip_coverage_current"
+
+    settings = make_settings(tmp_path)
+    app = create_app(settings, start_worker=False)
+    app.include_router(
+        create_research_assessment_router(
+            context_resolver=lambda tenant, run_id: independent_context_for(
+                coverage=prior_coverage,
+                expected_companion_digest=refreshed_digest,
+            ),
+            clock=lambda: FRESH_NOW,
+        )
+    )
+    body = {
+        "schemaVersion": "research-assessment/1",
+        "tenantId": TENANT,
+        "runId": fixture["runId"],
+        "handoff": {
+            "schemaVersion": "platform-market-intelligence-handoff/1",
+            "legacyResponse": copy.deepcopy(fixture["legacy"]),
+            "companionResponse": copy.deepcopy(fixture["companion"]),
+            "envelopeDigest": refreshed_digest,
+        },
+    }
+    before_files = sorted(p.name for p in Path(settings.artifact_dir).rglob("*"))
+    with TestClient(app) as client:
+        before = db_counts(settings.db_path)
+        response = client.post(
+            "/v1/research-assessments",
+            json=body,
+            headers=auth(),
+        )
+        after = db_counts(settings.db_path)
+    assert_minimal(
+        response,
+        decision="skip",
+        reason="skip_coverage_current",
+        run_id=fixture["runId"],
+    )
+    assert "cinderport" not in response.text.lower()
+    assert before == after
+    assert sorted(p.name for p in Path(settings.artifact_dir).rglob("*")) == before_files
+    assert deny_external == []
 
 
 def test_independent_provenance_uncertainty_and_advice_stay_non_fact(deny_external):
@@ -1049,9 +1420,18 @@ def test_independent_provenance_uncertainty_and_advice_stay_non_fact(deny_extern
         "unadopted earlier trade-newsletter proposal of £61" in passage["quote"]
         for passage in inputs.manifest["passages"]
     )
+    stable_key = editorial_comparison_key(
+        tenant=TENANT,
+        site_id=SITE,
+        topic_identity=INDEPENDENT_TOPIC,
+        statement=INDEPENDENT_STATEMENT,
+    )
+    assert result.provenance is not None
+    assert result.provenance.finding_ids == (INDEPENDENT_FINDING_ID,)
+    assert result.inputs.request.required_facts[0].key == stable_key
     for entries in inputs.provenance.records.values():
         for record in entries:
-            assert record.fact.key == INDEPENDENT_FINDING_ID
+            assert record.fact.key == stable_key
             assert record.fact.value == INDEPENDENT_STATEMENT
             assert "should" not in record.fact.value.lower()
             assert "budget" not in record.fact.value.lower()
