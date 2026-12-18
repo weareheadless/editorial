@@ -227,6 +227,75 @@ def _deny_network(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", deny)
 
 
+@pytest.fixture(autouse=True)
+def synthetic_trusted_provenance(monkeypatch, request):
+    """Unit-test-only provenance fixture for downstream writer/review tests.
+
+    Real provider trust mapping is exercised without this fixture. A test that
+    needs an actionable commissioning input to exercise the separate writer or
+    review path is opted in implicitly unless its test name opts out. Nothing
+    here reads files, environment variables or CLI state.
+    """
+    if request.node.name in {
+        "test_real_commissioning_adapter_and_api_contract_probe_are_wired",
+        "test_marker_file_cannot_bypass_genuine_hold_in_preflight_or_cli",
+    }:
+        yield
+        return
+
+    from dataclasses import replace
+
+    from editorial import research_assessment_api as assessment_api
+    from editorial.providers import research_commissioning
+    from editorial.providers.reporting_packet import ProvenanceRegistry
+
+    def with_trusted_test_provenance(result):
+        if result.status != "consideration" or result.inputs is None:
+            return result
+        inputs = result.inputs
+        passage_by_id = {
+            row["passageId"]: row for row in inputs.manifest["passages"]
+        }
+        trusted_records = {}
+        for passage_id, records in inputs.provenance.records.items():
+            source_id = passage_by_id[passage_id]["sourceId"]
+            trusted_records[passage_id] = tuple(
+                replace(
+                    record,
+                    eligibility="primary",
+                    root=f"pytest_synthetic_trusted_root:{source_id}",
+                )
+                for record in records
+            )
+        trusted_inputs = replace(
+            inputs,
+            provenance=ProvenanceRegistry(
+                manifest_hash=inputs.provenance.manifest_hash,
+                scope=inputs.provenance.scope,
+                records=trusted_records,
+                complete=True,
+            ),
+        )
+        return replace(result, inputs=trusted_inputs)
+
+    original = research_commissioning.build_research_commissioning_input
+
+    def wrapped(*args, **kwargs):
+        return with_trusted_test_provenance(original(*args, **kwargs))
+
+    monkeypatch.setattr(
+        research_commissioning,
+        "build_research_commissioning_input",
+        wrapped,
+    )
+    monkeypatch.setattr(
+        assessment_api,
+        "build_research_commissioning_input",
+        wrapped,
+    )
+    yield
+
+
 def _required_names() -> set[str]:
     return {
         row["name"]
@@ -294,6 +363,60 @@ def test_preflight_fails_closed_when_all_real_inputs_are_missing(tmp_path, monke
     assert report["cost_limits"]["monetary"]["policy_max_cost_usd"] == 0.75
     assert report["cost_limits"]["model_call_bounds"]["call_wall_seconds_default"] == 16221
     assert report["cost_limits"]["wall_clock"]["enforced"] is True
+
+
+def test_marker_file_cannot_bypass_genuine_hold_in_preflight_or_cli(tmp_path):
+    raw_inputs, brief, descriptor, execution_scope = _real_decision_bundle("update")
+    inputs = tmp_path / "inputs-marker-bypass"
+    _write_assessment_inputs(inputs, raw_inputs, brief)
+    marker = inputs / "synthetic_trusted_provenance.json"
+    marker.write_text("true", encoding="utf-8")
+
+    report = dec7_replay.preflight(inputs, execution_scope=execution_scope)
+    assert report["status"] == "no_draft"
+    assert report["blockers"] == []
+    assert report["assessment"]["disposition"] == "needs_reporting"
+    assert report["assessment"]["reason"] == "missing_reporting"
+    assert report["assessment"]["terminal"] is True
+    assert report["drafting"]["required"] is False
+    assert report["drafting"]["ready"] is False
+    assert report["outputs"]["article_generated"] is False
+    assert report["outputs"]["published"] is False
+    assert report["outputs"]["model_calls"] == 0
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(ROOT / "src")
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tests.dec7_replay",
+            "--inputs",
+            str(inputs),
+            "--tenant",
+            execution_scope["tenant"],
+            "--site-id",
+            execution_scope["site_id"],
+            "--domain",
+            execution_scope["domain"],
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    cli_report = json.loads(completed.stdout)
+    assert cli_report["status"] == "no_draft"
+    assert cli_report["blockers"] == []
+    assert cli_report["assessment"]["disposition"] == "needs_reporting"
+    assert cli_report["assessment"]["reason"] == "missing_reporting"
+    assert cli_report["assessment"]["terminal"] is True
+    assert cli_report["drafting"]["required"] is False
+    assert cli_report["outputs"]["article_generated"] is False
+    assert cli_report["outputs"]["published"] is False
+    assert cli_report["outputs"]["model_calls"] == 0
 
 
 def test_cli_exits_nonzero_and_reports_missing_inputs(tmp_path):
@@ -562,18 +685,8 @@ def _synthetic_contract_bundle(fixture=None):
     return fixture, digest, lookup, clock, tenant, site, question, topic
 
 
-def _synthetic_probe(
-    original_body_marker: str | None = None,
-    fixture=None,
-    *,
-    trusted_provenance: bool = True,
-):
-    """Build the disposable commissioned probe from the existing fixture.
-
-    ``trusted_provenance=True`` is a test-only downstream replay fixture for
-    writer/review tests; trust regressions pass ``False`` or use the real
-    untrusted capture path.
-    """
+def _synthetic_probe(original_body_marker: str | None = None, fixture=None):
+    """Build the disposable commissioned probe from the existing fixture."""
     import asyncio
 
     from editorial.models import Brief
@@ -677,8 +790,6 @@ def _synthetic_probe(
         "trusted_lookup": lookup,
         "trusted_clock": clock,
     }
-    if trusted_provenance:
-        raw_inputs["synthetic_trusted_provenance"] = True
     probe = dec7_replay._probe_commissioning(
         raw_inputs, brief, descriptor, execution_scope
     )
@@ -782,17 +893,11 @@ def _write_assessment_inputs(directory: Path, raw_inputs, brief) -> None:
     }
     for filename, value in values.items():
         (directory / filename).write_text(json.dumps(value), encoding="utf-8")
-    if raw_inputs.get("synthetic_trusted_provenance") is True:
-        (directory / "synthetic_trusted_provenance.json").write_text(
-            "true", encoding="utf-8"
-        )
 
 
 def test_real_commissioning_adapter_and_api_contract_probe_are_wired():
     """Prove the harness invokes the real adapter and wire contract in-process."""
-    probe, raw_inputs, descriptor, execution_scope = _synthetic_probe(
-        trusted_provenance=False
-    )
+    probe, raw_inputs, descriptor, execution_scope = _synthetic_probe()
     assert execution_scope["tenant"] != "susimacdonald"
     assert probe["post"].brief.voice == "susi"
     # Real provider captures with unverified sources hold truthfully through

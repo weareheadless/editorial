@@ -1749,38 +1749,6 @@ def _probe_commissioning(
         return result_payload
 
     inputs = result.inputs
-    # Test-only opt-in used solely to exercise downstream writer/review replay
-    # paths that are independent of provider trust mapping. Production and
-    # trust regressions never set this marker: real provider captures keep
-    # their truthful ineligible/inattested provenance and hold.
-    if raw_inputs.get("synthetic_trusted_provenance") is True:
-        from dataclasses import replace
-
-        from editorial.providers.reporting_packet import ProvenanceRegistry
-
-        passage_by_id = {
-            row["passageId"]: row for row in inputs.manifest["passages"]
-        }
-        trusted_records = {}
-        for passage_id, records in inputs.provenance.records.items():
-            source_id = passage_by_id[passage_id]["sourceId"]
-            trusted_records[passage_id] = tuple(
-                replace(
-                    record,
-                    eligibility="primary",
-                    root=f"synthetic_test_trusted_root:{source_id}",
-                )
-                for record in records
-            )
-        inputs = replace(
-            inputs,
-            provenance=ProvenanceRegistry(
-                manifest_hash=inputs.provenance.manifest_hash,
-                scope=inputs.provenance.scope,
-                records=trusted_records,
-                complete=True,
-            ),
-        )
     packet = build_reporting_packet(
         inputs.manifest,
         expected=inputs.expected,
@@ -2325,15 +2293,6 @@ def preflight(
             else:
                 entry["valid"] = True
 
-        provenance_marker = directory / "synthetic_trusted_provenance.json"
-        if provenance_marker.is_file():
-            try:
-                marker_value = _read_json(provenance_marker)
-            except Exception:  # noqa: BLE001
-                marker_value = None
-            if marker_value is True:
-                raw_inputs["synthetic_trusted_provenance"] = True
-
         missing_names = {row["name"] for row in report["missing_inputs"]}
         assessment_missing = missing_names & ASSESSMENT_INPUT_NAMES
         report["readiness"]["real_inputs_present"] = not assessment_missing
@@ -2360,22 +2319,10 @@ def preflight(
                 report["drafting"] = probe["drafting"]
             if probe["summary"] is not None and not probe["blockers"]:
                 report["readiness"]["commissioning_contract_ok"] = True
-                if raw_inputs.get("synthetic_trusted_provenance") is True:
-                    # The in-process HTTP route intentionally has no trusted
-                    # provenance override; synthetic writer/review tests skip
-                    # only this API parity check.
-                    report["api_contract"] = {
-                        "synthetic_trusted_provenance_test_only": True,
-                        "status_code": None,
-                        "decision": probe["assessment"]["disposition"],
-                        "reason": probe["assessment"]["reason"],
-                    }
-                    report["readiness"]["api_contract_ok"] = True
-                else:
-                    api_probe = _probe_api_contract(raw_inputs, descriptor, probe)
-                    report["blockers"].extend(api_probe["blockers"])
-                    report["api_contract"] = api_probe["summary"]
-                    report["readiness"]["api_contract_ok"] = not api_probe["blockers"]
+                api_probe = _probe_api_contract(raw_inputs, descriptor, probe)
+                report["blockers"].extend(api_probe["blockers"])
+                report["api_contract"] = api_probe["summary"]
+                report["readiness"]["api_contract_ok"] = not api_probe["blockers"]
 
         assessment = report["assessment"] or {}
         no_draft = (
