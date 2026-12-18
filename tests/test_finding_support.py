@@ -322,12 +322,13 @@ def test_support_gate_keeps_plain_and_attribution_required_findings():
     assert result.inputs is not None
     assert {row.finding_id for row in result.material.findings} == {
         issuer_id,
-        repub_id,
         same_origin_id,
         separate_origin_id,
         issuer_origin_shared_id,
     }
-    assert result.material.excluded_findings == ()
+    assert {
+        (row.finding_id, row.issue) for row in result.material.excluded_findings
+    } == {(repub_id, "missing_reporting")}
 
     expected_authority = Authority(
         scope="cinderport harbour authority",
@@ -344,8 +345,6 @@ def test_support_gate_keeps_plain_and_attribution_required_findings():
         by_finding[separate_origin_id].attribution_required,
         by_finding[separate_origin_id].attribution,
     ) == (False, "")
-    assert by_finding[repub_id].attribution_required is True
-    assert by_finding[repub_id].attribution == "Regional Wire"
     assert by_finding[same_origin_id].attribution_required is True
     assert (
         by_finding[same_origin_id].attribution
@@ -366,14 +365,13 @@ def test_support_gate_keeps_plain_and_attribution_required_findings():
         if authority == expected_authority
     )
     assert set(authorities.values()) == {expected_authority, None}
-    assert len(authorities) == 5
+    assert len(authorities) == 4
     attributed_facts = {
         fact.attribution
         for fact in result.inputs.request.required_facts
         if fact.attribution_required
     }
     assert attributed_facts == {
-        "Regional Wire",
         "Cinderport Municipal Record Office",
         "Other Register (origin: cinderport HARBOUR authority)",
     }
@@ -391,7 +389,6 @@ def test_support_gate_keeps_plain_and_attribution_required_findings():
     passages = [row["passageId"] for row in result.inputs.manifest["passages"]]
     assert passages == [
         "ev_issuer_notice",
-        "ev_regional_wire",
         "ev_municipal_41",
         "ev_municipal_42",
         "ev_harbour_gazette",
@@ -422,7 +419,6 @@ def test_support_gate_keeps_plain_and_attribution_required_findings():
     assert {record.root for record in other_records} == {
         f"research_origin:{RUN_ID}:cinderport municipal record office",
         f"research_origin:{RUN_ID}:harbour gazette",
-        f"research_origin:{RUN_ID}:regional wire",
         f"research_origin:{RUN_ID}:cinderport harbour authority",
     }
 
@@ -437,10 +433,11 @@ def test_support_gate_keeps_plain_and_attribution_required_findings():
     assert packet.hold is None and packet.decision is not None
     assert packet.decision.disposition == "new"
     assert packet.decision.reason == "new_topic_uncovered"
-    assert len(result.inputs.request.required_facts) == 5
+    assert len(result.inputs.request.required_facts) == 4
     assert result.material.what_changed == tuple(
         row["statement"]
         for row in fixture["companion"]["body"]["report"]["findings"]
+        if row["support"][0]["role"] != "republication"
     )
 
 
@@ -499,12 +496,18 @@ def test_no_support_finding_is_excluded_and_recorded_reasons_flow_through_harnes
     companion = fixture["companion"]["body"]
     excluded_finding = companion["report"]["findings"][0]
     excluded_finding.pop("support")
+    repub_finding = next(
+        row
+        for row in companion["report"]["findings"]
+        if row is not excluded_finding and row["support"][0]["role"] == "republication"
+    )
+    repub_id = repub_finding["findingId"]
     _recompute_support_ids(fixture)
     excluded_id = excluded_finding["findingId"]
     remaining_ids = {
         row["findingId"]
         for row in companion["report"]["findings"]
-        if row is not excluded_finding
+        if row is not excluded_finding and row is not repub_finding
     }
 
     result = _run_adapter(fixture)
@@ -512,11 +515,13 @@ def test_no_support_finding_is_excluded_and_recorded_reasons_flow_through_harnes
     assert {row.finding_id for row in result.material.findings} == remaining_ids
     assert {
         (row.finding_id, row.issue) for row in result.material.excluded_findings
-    } == {(excluded_id, "missing_reporting")}
+    } == {(excluded_id, "missing_reporting"), (repub_id, "missing_reporting")}
     assert len(result.inputs.request.required_facts) == len(remaining_ids)
-    assert "ev_issuer_notice" not in {
+    passages = {
         row["passageId"] for row in result.inputs.manifest["passages"]
     }
+    assert "ev_issuer_notice" not in passages
+    assert "ev_regional_wire" not in passages
     packet = build_reporting_packet(
         result.inputs.manifest,
         expected=result.inputs.expected,
@@ -545,7 +550,8 @@ def test_no_support_finding_is_excluded_and_recorded_reasons_flow_through_harnes
     assert report["assessment"]["terminal"] is True
     recorded = report["assessment"]["excluded_findings"]
     assert {(row["finding_id"], row["issue"]) for row in recorded} == {
-        (excluded_id, "missing_reporting")
+        (excluded_id, "missing_reporting"),
+        (repub_id, "missing_reporting"),
     }
     assert report["provider_result"]["excluded_findings"] == recorded
     assert report["review_inputs"]["required_points"] == []
@@ -567,6 +573,7 @@ def test_two_support_quotes_for_one_ref_are_kept_as_one_root_and_reach_passage()
         for row in companion["report"]["findings"]
         if row["support"][0]["role"] == "republication"
     )
+    finding["support"][0]["role"] = "original_reporting"
     support = finding["support"][0]
     second_quote = "Regional Wire separately reported the same berthing fee change."
     second_start = 500
@@ -763,13 +770,13 @@ def test_writer_prompt_and_review_inputs_carry_attribution_and_all_supported_fin
 
     fixture = _load_support()
     pairs = _underlying_pair(fixture)
-    supported_ids = set(pairs)
-    assert len(supported_ids) == 5
     repub_id = next(
         fid
         for fid, row in pairs.items()
         if row["support"][0]["role"] == "republication"
     )
+    supported_ids = set(pairs) - {repub_id}
+    assert len(supported_ids) == 4
     same_origin_id = next(
         fid
         for fid, row in pairs.items()
@@ -799,7 +806,6 @@ def test_writer_prompt_and_review_inputs_carry_attribution_and_all_supported_fin
         }
     )
     expected_attribution = {
-        repub_id: "Regional Wire",
         same_origin_id: "Cinderport Municipal Record Office",
         issuer_origin_shared_id: "Other Register (origin: cinderport HARBOUR authority)",
     }
@@ -815,7 +821,9 @@ def test_writer_prompt_and_review_inputs_carry_attribution_and_all_supported_fin
     )
     assert prepared is not None
     assert report["status"] == "no_draft"
-    assert report["excluded_findings"] == []
+    assert {
+        (row["finding_id"], row["issue"]) for row in report["excluded_findings"]
+    } == {(repub_id, "missing_reporting")}
     assert report["review_inputs"]["required_points"] == []
     assert {
         row["statement"] for row in prepared["required_findings"]
@@ -876,7 +884,7 @@ def test_writer_prompt_and_review_inputs_carry_attribution_and_all_supported_fin
             assert "attribution" not in point
 
     sources = evaluated["probe"]["packet"].sources
-    assert len(sources) == 6
+    assert len(sources) == 5
     source_ids = {
         row["sourceId"]
         for row in fixture["legacy"]["body"]["sources"]
@@ -917,7 +925,7 @@ def test_writer_prompt_and_review_inputs_carry_attribution_and_all_supported_fin
     for fid, attribution in expected_attribution.items():
         assert pairs[fid]["statement"] in prompt_text
         assert attribution in prompt_text
-    assert "Regional Wire" in prompt_text
+    assert "Regional Wire" not in prompt_text
     assert "Other Register" in prompt_text
     assert "Other Register (origin: cinderport HARBOUR authority)" in prompt_text
 
@@ -939,13 +947,13 @@ def test_one_root_claim_fails_independent_review_when_stated_without_attribution
     one_root = next(
         row
         for row in result.material.findings
-        if row.attribution_required and row.attribution == "Regional Wire"
+        if row.attribution_required
     )
     points, blockers = dsc._required_points_from_findings([one_root])
     assert blockers == [] and points is not None
     point = points[0]
     assert point["attribution_required"] is True
-    assert point["attribution"] == "Regional Wire"
+    assert point["attribution"] == one_root.attribution
     statement = point["description"]
     sources = [
         Source(
@@ -1047,3 +1055,219 @@ def test_findings_with_disclosed_conflicts_and_one_root_support_reach_writer():
     assert conflict in action
     assert "present the competing accounts" in action
     assert "do not resolve them" in action
+
+
+def _append_support_row(
+    finding: dict,
+    template: dict,
+    *,
+    origin: str,
+    role: str,
+    quote: str,
+    start: int = 5000,
+) -> None:
+    row = copy.deepcopy(template)
+    row["origin"] = origin
+    row["role"] = role
+    row["quote"] = quote
+    row["quoteDigest"] = "sha256:" + hashlib.sha256(
+        quote.encode("utf-8")
+    ).hexdigest()
+    row["start"] = start
+    row["end"] = start + len(quote)
+    finding["support"].append(row)
+
+
+def _fact_records(result, finding) -> list:
+    return [
+        record
+        for entries in result.inputs.provenance.records.values()
+        for record in entries
+        if record.fact.value == finding.statement
+    ]
+
+
+def test_mixed_origins_in_one_ref_form_one_root_group():
+    fixture = _load_support()
+    companion = fixture["companion"]["body"]
+    finding = next(
+        row
+        for row in companion["report"]["findings"]
+        if _normalized_origin(row["support"][0]["origin"])
+        == "cinderport harbour authority"
+        and row["support"][0]["role"] == "original_reporting"
+    )
+    _append_support_row(
+        finding,
+        finding["support"][0],
+        origin="Second Newsroom",
+        role="original_reporting",
+        quote="A second passage in the same record states the same fee change.",
+        start=5300,
+    )
+    _recompute_support_ids(fixture)
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    kept = next(
+        row for row in result.material.findings if row.finding_id == finding["findingId"]
+    )
+    assert kept.attribution_required is True
+    assert "Second Newsroom" in kept.attribution
+    assert "cinderport HARBOUR authority" in kept.attribution
+    records = _fact_records(result, kept)
+    assert len(records) == 1
+    assert records[0].eligibility == "primary"
+    assert "second newsroom" in records[0].root
+    assert "cinderport harbour authority" in records[0].root
+
+
+def test_mixed_roles_in_one_ref_keep_one_root_and_issuer_authority():
+    fixture = _load_support()
+    companion = fixture["companion"]["body"]
+    finding = next(
+        row
+        for row in companion["report"]["findings"]
+        if _normalized_origin(row["support"][0]["origin"])
+        == "cinderport harbour authority"
+        and row["support"][0]["role"] == "original_reporting"
+    )
+    _append_support_row(
+        finding,
+        finding["support"][0],
+        origin="Second Agency",
+        role="issuer",
+        quote="The second agency also issued a statement about the same fee.",
+        start=5600,
+    )
+    _recompute_support_ids(fixture)
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    kept = next(
+        row for row in result.material.findings if row.finding_id == finding["findingId"]
+    )
+    assert kept.attribution_required is False
+    assert kept.attribution == ""
+    records = _fact_records(result, kept)
+    assert len(records) == 1
+    assert records[0].eligibility == "primary"
+    assert "second agency" in records[0].root
+    assert "cinderport harbour authority" in records[0].root
+    fact = next(
+        row
+        for row in result.inputs.request.required_facts
+        if row.key == records[0].fact.key
+    )
+    assert fact.controlling_authority == Authority(
+        scope="second agency", identity=finding["findingId"]
+    )
+
+
+def test_two_refs_with_distinct_origins_form_two_independent_roots():
+    fixture = _load_support()
+    companion = fixture["companion"]["body"]
+    finding = next(
+        row
+        for row in companion["report"]["findings"]
+        if len(row["support"]) == 2
+        and len({_normalized_origin(s["origin"]) for s in row["support"]}) == 2
+    )
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    kept = next(
+        row for row in result.material.findings if row.finding_id == finding["findingId"]
+    )
+    assert kept.attribution_required is False
+    records = _fact_records(result, kept)
+    assert len(records) == 2
+    assert {record.eligibility for record in records} == {"primary"}
+    assert len({record.root for record in records}) == 2
+
+
+def test_origins_linked_through_shared_ref_form_one_root_group():
+    fixture = _load_support()
+    companion = fixture["companion"]["body"]
+    finding = next(
+        row
+        for row in companion["report"]["findings"]
+        if len(row["sourceRefs"]) == 2
+        and all(s["role"] == "original_reporting" for s in row["support"])
+    )
+    first_ref, second_ref = finding["sourceRefs"]
+    first_template = next(s for s in finding["support"] if s["ref"] == first_ref)
+    second_template = next(s for s in finding["support"] if s["ref"] == second_ref)
+    finding["support"] = []
+    for template, origin, quote, start in (
+        (first_template, "Alpha Bureau", "Alpha bureau reports the fee change.", 5000),
+        (first_template, "Shared Bureau", "Shared bureau passage one on the fee.", 5300),
+        (second_template, "Shared Bureau", "Shared bureau passage two on the fee.", 5600),
+        (second_template, "Beta Bureau", "Beta bureau separate account of the fee.", 5900),
+    ):
+        _append_support_row(
+            finding,
+            template,
+            origin=origin,
+            role="original_reporting",
+            quote=quote,
+            start=start,
+        )
+    _recompute_support_ids(fixture)
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    kept = next(
+        row for row in result.material.findings if row.finding_id == finding["findingId"]
+    )
+    assert kept.attribution_required is True
+    for origin_label in ("Alpha Bureau", "Shared Bureau", "Beta Bureau"):
+        assert origin_label in kept.attribution
+    records = _fact_records(result, kept)
+    assert len(records) == 2
+    assert {record.eligibility for record in records} == {"primary"}
+    assert len({record.root for record in records}) == 1
+    assert "alpha bureau" in records[0].root
+    assert "shared bureau" in records[0].root
+    assert "beta bureau" in records[0].root
+
+
+def test_semantic_support_problem_excludes_only_its_finding():
+    fixture = _load_support()
+    companion = fixture["companion"]["body"]
+    repub = next(
+        row
+        for row in companion["report"]["findings"]
+        if row["support"][0]["role"] == "republication"
+    )
+    repub["support"][0]["role"] = "original_reporting"
+    issuer = companion["report"]["findings"][0]
+    _append_support_row(
+        issuer,
+        issuer["support"][0],
+        origin="Second Authority",
+        role="issuer",
+        quote="A second authority also issued a conflicting order.",
+        start=5200,
+    )
+    _recompute_support_ids(fixture)
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    expected_excluded = {
+        (issuer["findingId"], "ambiguous_controlling_authority")
+    }
+    assert {
+        (row.finding_id, row.issue)
+        for row in result.material.excluded_findings
+    } == expected_excluded
+    kept_ids = {
+        row["findingId"]
+        for row in companion["report"]["findings"]
+        if row["findingId"] != issuer["findingId"]
+    }
+    assert {row.finding_id for row in result.material.findings} == kept_ids
+    assert len(result.inputs.request.required_facts) == 4
+    packet = build_reporting_packet(
+        result.inputs.manifest,
+        expected=result.inputs.expected,
+        request=result.inputs.request,
+        provenance=result.inputs.provenance,
+    )
+    assert packet.hold is None and packet.decision is not None
+    assert packet.decision.disposition == "new"

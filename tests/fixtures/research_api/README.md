@@ -26,8 +26,9 @@ from the provider repository) in the exact optional `support` shape of
 `market-intelligence/1`: each finding has the provider support fields
 (`ref`, `sourceId`, `url`, `contentHash`, `quote`, `quoteDigest`, `start`,
 `end`, `origin`, `role`) and support-aware finding ids. Provider support may
-carry several entries with distinct quotes for one `ref`; every `sourceRef`
-has at least one entry and exact duplicate `(ref, quote)` entries are
-rejected. Tests mutate this fixture to exercise multi-quote support, exclusion
-and attribution paths. It contains synthetic `.example` URLs and exercise data
+carry several entries with distinct quotes for one `ref`, including different
+origins and roles; every `sourceRef` has at least one entry and exact
+duplicate `(ref, quote)` entries are rejected. Tests mutate this fixture to
+exercise multi-quote support, origin grouping, exclusion and attribution
+paths. It contains synthetic `.example` URLs and exercise data
 only: no credentials, auth headers, bucket keys or live call bodies.

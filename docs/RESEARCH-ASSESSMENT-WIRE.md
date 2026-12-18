@@ -427,39 +427,53 @@ entries per finding `sourceRef` (every `sourceRef` has at least one entry, every
 support `ref` is in `sourceRefs`, at most 20 entries per finding, and an exact
 duplicate `(ref, quote)` entry is rejected). Each entry has `ref`, `sourceId`,
 `url`, `contentHash`, `quote`, `quoteDigest`, `start`, `end`, `origin`
-(`issuer`, `original_reporting` or `republication` role is carried by `role`);
-multiple entries for one ref may carry different quotes and must share the
-same source binding, normalized origin and role. The provider computes each
-quote span in Unicode code points in the full retained read document and the
-support-aware `findingId` includes all support rows. `build_research_commissioning_input`
-verifies the strict object shape, `quoteDigest == sha256(quote)`, ordered
-offsets equal to the quote length, and `sourceId`/`url`/`contentHash` against
-the companion read source binding; the same identity and digest checks apply
-to every entry. The companion excerpt is only a bounded selection of the full
-document, so the adapter additionally checks that the excerpt slice equals
-`quote` only when the declared span lies wholly inside the retained excerpt; a
-quote outside that excerpt is accepted. Any shape, duplicate, digest,
-identity or in-excerpt mismatch holds closed with `support_invalid` or
-`support_binding_mismatch` and no inputs.
+(`issuer`, `original_reporting` or `republication` role is carried by `role`).
+Multiple entries for one ref may carry different quotes, origins and roles (one
+document can quote an official in one passage and report its own findings in
+another); they must share the same `sourceId`/`url`/`contentHash` source
+binding. The provider computes each quote span in Unicode code points in the
+full retained read document and the support-aware `findingId` includes all
+support rows. `build_research_commissioning_input` verifies the strict object
+shape, `quoteDigest == sha256(quote)`, ordered offsets equal to the quote
+length, and `sourceId`/`url`/`contentHash` against the companion read source
+binding; the same identity and digest checks apply to every entry. The
+companion excerpt is only a bounded selection of the full document, so the
+adapter additionally checks that the excerpt slice equals `quote` only when
+the declared span lies wholly inside the retained excerpt; a quote outside
+that excerpt is accepted. Integrity failures (shape, duplicate `(ref, quote)`,
+digest, identity, span, refs not in `sourceRefs` or a `sourceRef` without
+support) hold closed with `support_invalid` or `support_binding_mismatch` and
+no inputs for the whole run. Finding-level semantic support problems exclude
+that finding with a recorded issue instead of holding the run.
 
-Several quotes from one ref remain one source and one origin root. For every
-supported finding all of its support quotes reach the writer/reviewer passage:
-quotes already inside the retained excerpt leave it unchanged, quotes outside
-the excerpt are appended to the excerpt in the manifest passage (bounded to
-the existing 2000-character passage limit, trimming the excerpt tail when
-needed), and overflow support quotes become bounded support-only passages
-carrying the same provenance record.
+For every supported finding all of its support quotes reach the
+writer/reviewer passage: quotes already inside the retained excerpt leave it
+unchanged, quotes outside the excerpt are appended to the excerpt in the
+manifest passage (bounded to the existing 2000-character passage limit,
+trimming the excerpt tail when needed), and overflow support quotes become
+bounded support-only passages carrying the same provenance record.
 
 When support is present, provider judgments replace the legacy source-quality
-path for that material: `issuer` entries are `primary` and produce
+path for that material. Eligibility is per support item: `issuer` and
+`original_reporting` entries are `primary`; a `republication` entry is not
+primary by itself. `issuer` entries produce
 `Authority(scope=<normalized issuer origin>, identity=<findingId>)` as
-controlling authority for that one finding only; `original_reporting` and
-`republication` entries are usable reporting support and `primary`. Each
-provenance root is `research_origin:<runId>:<origin>` where `<origin>` is
-case-folded and whitespace-collapsed, so labels differing only in case or
-spacing share one root. Absent support keeps the previous legacy
-`sourceQuality`/pinned-attestation mapping and behavior, and existing
-attestation tests remain unchanged.
+controlling authority for that one finding only. Absent support keeps the
+previous legacy `sourceQuality`/pinned-attestation mapping and behavior, and
+existing attestation tests remain unchanged.
+
+Independence groups origins per finding by shared refs/sources: origins that
+co-occur in the same ref (or retained source) merge into one root group, and
+groups transitively linked through shared refs/sources merge too; root count is
+the number of groups among the finding's eligible refs, so one document can
+never yield two roots. A single-origin root is
+`research_origin:<runId>:<origin>` (origin case-folded and
+whitespace-collapsed); a merged group is
+`research_origin:<runId>:<origin1>+<origin2>...` with normalized origins
+sorted. A merged group still counts as one root. Multiple issuer origins in
+one finding or a pinned/support authority conflict is a finding-level semantic
+problem: that finding is excluded as `ambiguous_controlling_authority` while
+the rest of the report proceeds.
 
 A finding is kept plainly stated when it has two or more independent provenance
 roots or a controlling authority, and proceeds through the genuine
@@ -478,10 +492,10 @@ they cited, never as the writer's own assertion. Independent review treats a
 attribution as a `missing_attribution` failure; reviewer instructions also
 return omitted/contradicted for unattributed attribution-required claims.
 
-A finding with no usable support (no primary support, no usable support entry
-in a support-bearing story), incorrect pinned authority, or only the
-attribution-ineligible evidence remains excluded; stale reporting, fact scope
-mismatch and contradictory reporting remain policy failures even for
+A finding with no primary support (including republication-only support or no
+support entry in a support-bearing story), incorrect pinned authority, or only
+the attribution-ineligible evidence remains excluded; stale reporting, fact
+scope mismatch and contradictory reporting remain policy failures even for
 attribution-required facts. Exclusions are recorded as
 `{"finding_id": ..., "issue": ...}` and flow through the adapter material,
 document-set report, assessment, commissioning summary and provider result.

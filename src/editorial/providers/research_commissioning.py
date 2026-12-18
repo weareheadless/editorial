@@ -274,7 +274,7 @@ _SUPPORT_KEYS = frozenset(
 )
 _SUPPORT_ROLES = frozenset({"issuer", "original_reporting", "republication"})
 _SUPPORT_USABLE_ROLES = frozenset({"original_reporting", "republication"})
-_SUPPORT_PRIMARY_ROLES = frozenset({"issuer", "original_reporting", "republication"})
+_SUPPORT_PRIMARY_ROLES = frozenset({"issuer", "original_reporting"})
 _READ_SOURCE_REQUIRED_KEYS = frozenset(
     {"ref", "sourceId", "url", "contentHash", "excerptDigest"}
 )
@@ -1199,7 +1199,6 @@ def _validate_finding_support_bindings(
         if row_refs != source_refs:
             _fail("support_binding_mismatch", ref_name)
         parsed: list[FindingSupport] = []
-        ref_identity: dict[str, tuple[str, str]] = {}
         for row_index, row in enumerate(raw_rows):
             cit_ref = f"{ref_name}[{row_index}]"
             citation = by_ref.get(row["ref"])
@@ -1229,14 +1228,6 @@ def _validate_finding_support_bindings(
                 and citation.excerpt[rel_start:rel_end] != row["quote"]
             ):
                 _fail("support_binding_mismatch", f"{cit_ref}.span")
-            identity = (
-                " ".join(row["origin"].casefold().split()),
-                row["role"],
-            )
-            previous_identity = ref_identity.get(row["ref"])
-            if previous_identity is not None and previous_identity != identity:
-                _fail("support_binding_mismatch", f"{cit_ref}.origin")
-            ref_identity[row["ref"]] = identity
             parsed.append(
                 FindingSupport(
                     ref=row["ref"],
@@ -1261,6 +1252,80 @@ def _normalized_origin(origin: str) -> str:
 
 def _support_origin_root(run_id: str, origin: str) -> str:
     return f"research_origin:{run_id}:{_normalized_origin(origin)}"
+
+
+def _support_group_root(run_id: str, origins: Sequence[str]) -> str:
+    ordered = sorted({_normalized_origin(origin) for origin in origins if origin})
+    if len(ordered) == 1:
+        return f"research_origin:{run_id}:{ordered[0]}"
+    return f"research_origin:{run_id}:{'+'.join(ordered)}"
+
+
+def _support_root_for_ref_factory(
+    findings: Sequence[ResearchFinding], run_id: str
+):
+    """Build a global origin-group lookup for one report.
+
+    Origins co-occurring in the same citation ref (or retained source) are
+    unioned into one root group; groups transitively linked through shared
+    refs/sources merge too. Root counting per finding then counts the number of
+    these groups among its eligible refs, so one document can never yield two
+    roots and the same source always carries one provenance root.
+    """
+    parent: dict[str, str] = {}
+
+    def find(origin: str) -> str:
+        root = origin
+        while parent[root] != root:
+            root = parent[root]
+        while parent[origin] != origin:
+            nxt = parent[origin]
+            parent[origin] = root
+            origin = nxt
+        return root
+
+    def union(left: str, right: str) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    grouped: dict[str, list[str]] = {}
+    source_grouped: dict[str, list[str]] = {}
+    for finding in findings:
+        for row in finding.support:
+            origin = _normalized_origin(row.origin)
+            if not origin:
+                continue
+            parent.setdefault(origin, origin)
+            grouped.setdefault(row.ref, []).append(origin)
+            source_grouped.setdefault(row.source_id, []).append(origin)
+    for group in list(grouped.values()) + list(source_grouped.values()):
+        for other in group[1:]:
+            union(group[0], other)
+    components: dict[str, list[str]] = {}
+    for origin in parent:
+        components.setdefault(find(origin), []).append(origin)
+    origin_roots = {
+        origin: _support_group_root(run_id, members)
+        for members in components.values()
+        for origin in members
+    }
+
+    def root_for_ref(finding: ResearchFinding, ref: str) -> str:
+        origins = [
+            _normalized_origin(row.origin)
+            for row in finding.support
+            if row.ref == ref and row.origin
+        ]
+        roots = {origin_roots[origin] for origin in origins if origin in origin_roots}
+        if len(roots) == 1:
+            return next(iter(roots))
+        if roots:
+            return f"research_origin:{run_id}:{'+'.join(sorted(roots))}"
+        return _UNATTESTED_PROVENANCE_ROOT
+
+    return root_for_ref
 
 
 def _support_attribution_text(
@@ -1971,6 +2036,7 @@ def _build_packet_inputs(
             )
 
     support_authority: dict[str, Authority | None] = {}
+    support_finding_issue: dict[str, str] = {}
     if support_active:
         for finding in material.findings:
             issuer_origins = sorted(
@@ -1981,10 +2047,11 @@ def _build_packet_inputs(
                 }
             )
             if len(issuer_origins) > 1:
-                _fail(
-                    "ambiguous_controlling_authority",
-                    f"finding:{finding.finding_id}",
+                support_finding_issue[finding.finding_id] = (
+                    "ambiguous_controlling_authority"
                 )
+                support_authority[finding.finding_id] = None
+                continue
             support_authority[finding.finding_id] = (
                 Authority(
                     scope=issuer_origins[0],
@@ -1999,11 +2066,15 @@ def _build_packet_inputs(
     for finding in material.findings:
         pinned = pinned_authority.get(finding.finding_id)
         support_auth = support_authority.get(finding.finding_id)
+        if finding.finding_id in support_finding_issue:
+            finding_authority[finding.finding_id] = None
+            continue
         if pinned is not None and support_auth is not None and pinned != support_auth:
-            _fail(
-                "ambiguous_controlling_authority",
-                f"finding:{finding.finding_id}",
+            support_finding_issue[finding.finding_id] = (
+                "ambiguous_controlling_authority"
             )
+            finding_authority[finding.finding_id] = None
+            continue
         authority = pinned if pinned is not None else support_auth
         finding_authority[finding.finding_id] = authority
         if authority is None:
@@ -2014,13 +2085,17 @@ def _build_packet_inputs(
             _fail("ambiguous_controlling_authority", f"fact:{fact_key}")
         authority_by_fact_key[fact_key] = authority
 
+    support_root_for_ref = _support_root_for_ref_factory(
+        material.findings, legacy["runId"]
+    )
+
     legacy_sources = {row["sourceId"]: row for row in legacy["sources"]}
     # (eligibility, root, authority) per finding/citation before any exclusion.
     record_plans: dict[tuple[str, str], tuple[str, str, Authority | None]] = {}
     for finding in material.findings:
-        support_by_ref: dict[str, FindingSupport] = {}
+        support_by_ref: dict[str, list[FindingSupport]] = {}
         for row in finding.support:
-            support_by_ref.setdefault(row.ref, row)
+            support_by_ref.setdefault(row.ref, []).append(row)
         finding_auth = finding_authority.get(finding.finding_id)
         pinned = pinned_authority.get(finding.finding_id)
         for citation in finding.citations:
@@ -2050,8 +2125,8 @@ def _build_packet_inputs(
                     and quote.attestor_id == pinned.scope
                 )
             if support_active and finding.support:
-                row = support_by_ref[citation.ref]
-                root = _support_origin_root(legacy["runId"], row.origin)
+                ref_rows = support_by_ref.get(citation.ref, ())
+                root = support_root_for_ref(finding, citation.ref)
                 if pinned is not None:
                     if exact_pinned:
                         record_plans[(finding.finding_id, citation.ref)] = (
@@ -2066,7 +2141,9 @@ def _build_packet_inputs(
                             None,
                         )
                 else:
-                    eligible = row.role in _SUPPORT_PRIMARY_ROLES
+                    eligible = any(
+                        row.role in _SUPPORT_PRIMARY_ROLES for row in ref_rows
+                    )
                     record_plans[(finding.finding_id, citation.ref)] = (
                         ELIGIBILITY_PRIMARY if eligible else ELIGIBILITY_INELIGIBLE,
                         root,
@@ -2105,10 +2182,14 @@ def _build_packet_inputs(
                 if plan[0] == ELIGIBILITY_PRIMARY
             ]
             required_authority = finding_authority.get(finding.finding_id)
-            issue: str | None = None
+            issue: str | None = support_finding_issue.get(finding.finding_id)
             attribution_required = False
             attribution = ""
-            if not primary:
+            if issue is not None:
+                pass
+            elif not finding.support:
+                issue = "missing_reporting"
+            elif not primary:
                 issue = "missing_reporting"
             elif required_authority is not None:
                 if any(authority != required_authority for _e, _r, authority in primary):
