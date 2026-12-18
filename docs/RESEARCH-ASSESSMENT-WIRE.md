@@ -26,9 +26,10 @@ app.include_router(
 ```
 
 The route is mounted explicitly by tests on a real `create_app(...)` app; it is
-not part of the default service surface. Editorial registers no Platform client,
-network call, credential or second ledger: the host injects the async lookup
-service.
+not part of the default service surface. Nothing is registered by default: the
+host injects the async lookup service, or wires the opt-in HTTP lookup
+transport described below. Editorial reads no Platform credentials from env and
+keeps no second ledger.
 
 ## Request
 
@@ -77,13 +78,14 @@ trailing newlines are rejected.
 
 `create_platform_context_resolver(lookup=..., clock=...)` returns the async
 resolver for `create_research_assessment_router`. It is opt-in and isolated:
-nothing is registered by `create_app`, and no Platform HTTP client, credential,
-network registration or second ledger is added. The injected
-`lookup(tenant_id, run_id)` is called only with the authenticated tenant and
-requested run id (after the existing token tenant scoping). It returns either
-`None` or one strict versioned JSON lookup response. All other identity and
-time values come from that trusted response and the injected server clock; the
-request handoff/body cannot supply them.
+nothing is registered by `create_app`, and the resolver itself adds no Platform
+HTTP client, credential, network registration or second ledger. The injected
+`lookup(tenant_id, run_id)` (a host service or the opt-in transport below) is
+called only with the authenticated tenant and requested run id (after the
+existing token tenant scoping). It returns either `None` or one strict
+versioned JSON lookup response. All other identity and time values come from
+that trusted response and the injected server clock; the request handoff/body
+cannot supply them.
 
 ```json
 {
@@ -197,6 +199,65 @@ Strict lookup contract:
 The injected trusted server clock also supplies the assessment `as_of` used by
 the router; the caller cannot send it. An invalid/naive clock or lookup failure
 returns generic `503`.
+
+## Opt-in Platform lookup transport
+
+An isolated async transport can be injected as the resolver's `lookup`
+callable when the host wants the editorial service to perform the Platform
+lookup itself:
+
+```python
+from editorial.research_assessment_lookup_transport import (
+    create_platform_lookup_transport,
+)
+
+lookup = create_platform_lookup_transport(
+    origin="https://platform.example",  # fixed bare HTTPS origin
+    token=platform_dedicated_token,     # dedicated bearer token
+    timeout=5.0,                        # finite, 0 < timeout <= 30s
+    transport=mock_transport,           # optional injected httpx async transport
+)
+resolver = create_platform_context_resolver(lookup=lookup, clock=trusted_clock)
+```
+
+The transport is opt-in only: nothing is registered by `create_app`, no env
+vars, credentials or Platform settings are read, and no shared Platform code is
+modified. It sends exactly one `POST https://platform.example/v1/research-assessment-lookups`
+with JSON body `{"tenantId": ..., "runId": ...}` only and the dedicated
+`Authorization: Bearer <token>` header. No other request fields are sent.
+
+Transport contract:
+
+- **Strict origin:** `origin` must be a bare `https://host[:port]` origin with
+  no path other than `/`, query, fragment, userinfo, whitespace or backslash;
+  any other value raises `ValueError` at construction without echoing a token.
+- **Dedicated token:** token must be non-empty and contain no whitespace or
+  control characters; it is used only in the bearer header, never logged or
+  echoed in errors.
+- **No redirects, no retries:** the async client has `follow_redirects=False`
+  and makes exactly one request; any 3xx/non-200 status other than 404 raises
+  generic unavailable (`503`).
+- **Bounded timeout:** total request/stream time is bounded by `timeout`
+  (default 5s, maximum 30s) through both the HTTP client timeout and an overall
+  wait bound.
+- **Streamed 1 MiB cap:** declared `Content-Length` above 1 MiB is rejected
+  before reading; response bytes are streamed and rejected as soon as they
+  exceed 1 MiB, closing the stream without buffering an unbounded body.
+- **Strict JSON:** HTTP `200` must be strict UTF-8 JSON with a top-level object,
+  no duplicate keys, no NaN/Infinity constants and no trailing garbage. HTTP
+  `404` maps to `None` (resolver/endpoint `404` no-match). Malformed JSON, bad
+  status, timeout, transport errors and oversized bodies all become generic
+  `ResearchAssessmentContextUnavailable` with no response body, URL or token in
+  the error; the router returns generic `503`.
+- **Existing resolver still validates everything:** the transport returns only
+  the parsed lookup object (or `None`); the real resolver performs all strict
+  schema, immutable identity/scope, assignment eligibility, coverage freshness,
+  target pin and clock checks described above. Transport success never bypasses
+  resolver checks.
+
+The wire request/response shapes of `POST /v1/research-assessments` and the
+lookup JSON schema are unchanged. Tests use `httpx.MockTransport` with the real
+resolver and mounted FastAPI endpoint; no live network call is made.
 
 ## Response
 
@@ -335,7 +396,7 @@ Current policy gaps observed and deliberately not changed in this slice:
 | `403` | Missing `write` scope, token scoped to another tenant, or resolver scope mismatch. |
 | `404` | No trusted assessment context for this authenticated tenant + run (lookup returned `None` or no eligible assignment). |
 | `422` | Malformed JSON or strict request/handoff schema violation; no request body echoed. |
-| `503` | Injected resolver/lookup malformed, ambiguous, identity-mismatched or unavailable, or trusted clock unavailable; generic error only. |
+| `503` | Injected resolver/lookup malformed, ambiguous, identity-mismatched, transport-malformed/timed-out or unavailable, or trusted clock unavailable; generic error only. |
 
 ## Purity
 
