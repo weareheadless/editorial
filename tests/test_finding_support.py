@@ -139,6 +139,14 @@ def _recompute_support_ids(fixture: dict) -> None:
         )
 
 
+def _refresh_companion_digest(fixture: dict) -> None:
+    legacy = fixture["legacy"]["body"]
+    fixture["companion"]["body"]["researchResultDigest"] = (
+        "sha256:"
+        + hashlib.sha256(canonical_json(legacy).encode("utf-8")).hexdigest()
+    )
+
+
 def _write_support_corpus(base: Path, fixture: dict) -> Path:
     corpus = base / "corpus"
     (corpus / "raw").mkdir(parents=True)
@@ -523,6 +531,100 @@ def test_all_excluded_findings_yield_needs_reporting_with_recorded_reasons(
     assert terminal["refusal_reason"] == "unknown_coverage"
     assert terminal["artifact_revision"] is None
     assert terminal["model_calls"] == 0
+
+
+def test_support_quote_outside_retained_excerpt_is_accepted_and_reaches_writer_passage():
+    fixture = _load_support()
+    legacy = fixture["legacy"]["body"]
+    companion = fixture["companion"]["body"]
+    issuer = next(
+        row
+        for row in companion["report"]["findings"]
+        if row["support"][0]["role"] == "issuer"
+    )
+    support = issuer["support"][0]
+    original_quote = support["quote"]
+    source = next(
+        row
+        for row in legacy["sources"]
+        if row["sourceId"] == support["sourceId"]
+    )
+    binding = next(
+        row for row in companion["readSources"] if row["ref"] == support["ref"]
+    )
+    # The companion retains only a bounded selection (prefix) of the full
+    # document; the provider verified the support quote later in that full
+    # document, outside the retained excerpt.
+    retained_excerpt = original_quote[:40]
+    selection_start = 12
+    source["excerpt"] = retained_excerpt
+    binding["excerptDigest"] = (
+        "sha256:" + hashlib.sha256(retained_excerpt.encode("utf-8")).hexdigest()
+    )
+    binding["selection"] = {
+        "kind": "selected_passage",
+        "unit": "unicode_code_point",
+        "start": selection_start,
+        "end": selection_start + len(retained_excerpt),
+    }
+    support["start"] = selection_start + len(retained_excerpt) + 25
+    support["end"] = support["start"] + len(original_quote)
+    _recompute_support_ids(fixture)
+    _refresh_companion_digest(fixture)
+
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    assert issuer["findingId"] in {
+        row.finding_id for row in result.material.findings
+    }
+    passage = next(
+        row
+        for row in result.inputs.manifest["passages"]
+        if row["passageId"] == support["ref"]
+    )
+    assert original_quote in passage["quote"]
+    assert retained_excerpt in passage["quote"]
+    assert len(passage["quote"]) <= 2000
+    packet = build_reporting_packet(
+        result.inputs.manifest,
+        expected=result.inputs.expected,
+        request=result.inputs.request,
+        provenance=result.inputs.provenance,
+    )
+    assert packet.hold is None and packet.decision is not None
+    assert packet.decision.disposition == "new"
+    issuer_source = next(
+        row for row in packet.sources if row.id == support["sourceId"]
+    )
+    assert any(original_quote in text for text in issuer_source.passages)
+
+
+def test_support_quote_inside_excerpt_with_wrong_text_is_rejected():
+    fixture = _load_support()
+    companion = fixture["companion"]["body"]
+    issuer = next(
+        row
+        for row in companion["report"]["findings"]
+        if row["support"][0]["role"] == "issuer"
+    )
+    support = issuer["support"][0]
+    wrong_quote = support["quote"][:-1] + "!"
+    assert len(wrong_quote) == len(support["quote"])
+    assert wrong_quote != support["quote"]
+    support["quote"] = wrong_quote
+    support["quoteDigest"] = (
+        "sha256:" + hashlib.sha256(wrong_quote.encode("utf-8")).hexdigest()
+    )
+    _recompute_support_ids(fixture)
+    result = rc.build_research_commissioning_input(
+        fixture["legacy"],
+        fixture["companion"],
+        **_adapter_kwargs(fixture),
+    )
+    assert result.status == "hold"
+    assert result.reason == "support_binding_mismatch"
+    assert "report.findings[0].support[0].span" in result.missing_refs
+    assert result.inputs is None
 
 
 def test_writer_prompt_and_review_inputs_contain_only_supported_findings(

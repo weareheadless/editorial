@@ -426,13 +426,25 @@ fabricated trust.
 finding `sourceRef` (unique, exact set equality, at most 20 entries) with
 `ref`, `sourceId`, `url`, `contentHash`, `quote`, `quoteDigest`, `start`,
 `end`, `origin` and `role` (`issuer`, `original_reporting` or `republication`).
-The provider computes the quote span in Unicode code points in the retained
-document and the support-aware `findingId` includes the support rows.
-`build_research_commissioning_input` verifies the strict object shape,
-`quoteDigest == sha256(quote)`, ordered offsets equal to the quote length,
-exact excerpt slice, and `sourceId`/`url`/`contentHash` against the companion
-read source binding; any mismatch holds closed with `support_invalid` or
-`support_binding_mismatch` and no inputs.
+The provider computes the quote span in Unicode code points in the full
+retained read document and the support-aware `findingId` includes the support
+rows. `build_research_commissioning_input` verifies the strict object shape,
+`quoteDigest == sha256(quote)`, ordered offsets equal to the quote length, and
+`sourceId`/`url`/`contentHash` against the companion read source binding. The
+companion excerpt is only a bounded selection of the full document, so the
+adapter additionally checks that the excerpt slice equals `quote` only when
+the declared span lies wholly inside the retained excerpt; a quote outside
+that excerpt is accepted. Any shape, digest, identity or in-excerpt mismatch
+holds closed with `support_invalid` or `support_binding_mismatch` and no
+inputs.
+
+For every supported finding the writer/reviewer passage contains the exact
+support quote: if the quote is already inside the retained excerpt the
+passage is unchanged, and if it lies outside the excerpt the exact quote is
+appended to the excerpt in the manifest passage (bounded to the existing
+2000-character passage limit, trimming the excerpt tail when needed). Overflow
+support quotes from unusually many findings sharing one citation become
+bounded support-only passages carrying the same provenance record.
 
 When support is present, provider judgments replace the legacy source-quality
 path for that material: `issuer` and `original_reporting` support entries are

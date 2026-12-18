@@ -1207,20 +1207,22 @@ def _validate_finding_support_bindings(
                 or row["contentHash"] != citation.content_hash
             ):
                 _fail("support_binding_mismatch", cit_ref)
-            # The quote must be the exact excerpt slice at the declared span.
-            # Provider support spans are offsets in the selected document; the
-            # companion read source retains the excerpt slice (shifted by the
-            # selection start when present) on a Unicode code-point basis.
+            # Provider support spans are full-document code-point offsets
+            # verified by the provider against the retained full document.
+            # Editorial additionally verifies the excerpt slice only when the
+            # declared span lies wholly inside the companion's retained
+            # excerpt (shifted by the selection start when present). Quotes
+            # outside the bounded excerpt are accepted; their exact text is
+            # carried into the writer/reviewer passage below.
             base = (
                 citation.selection_start if citation.selection_kind else 0
             )
             rel_start = row["start"] - base
             rel_end = row["end"] - base
             if (
-                rel_start < 0
-                or rel_end > len(citation.excerpt)
-                or row["end"] - row["start"] != len(row["quote"])
-                or citation.excerpt[rel_start:rel_end] != row["quote"]
+                0 <= rel_start
+                and rel_end <= len(citation.excerpt)
+                and citation.excerpt[rel_start:rel_end] != row["quote"]
             ):
                 _fail("support_binding_mismatch", f"{cit_ref}.span")
             parsed.append(
@@ -1247,6 +1249,61 @@ def _normalized_origin(origin: str) -> str:
 
 def _support_origin_root(run_id: str, origin: str) -> str:
     return f"research_origin:{run_id}:{_normalized_origin(origin)}"
+
+
+_PASSAGE_QUOTE_SEPARATOR = "\n\n"
+
+
+def _support_quotes_for_ref(
+    findings: Sequence[ResearchFinding], ref: str
+) -> tuple[str, ...]:
+    quotes: list[str] = []
+    for finding in findings:
+        for row in finding.support:
+            if row.ref == ref and row.quote and row.quote not in quotes:
+                quotes.append(row.quote)
+    return tuple(quotes)
+
+
+def _compose_passage_quote(
+    excerpt: str, support_quotes: Sequence[str]
+) -> tuple[str, int, tuple[str, ...]]:
+    """Keep the exact support quote(s) in the bounded writer/reviewer passage.
+
+    Returns ``(quote_text, retained_excerpt_chars, leftover_support_quotes)``.
+    The manifest passage remains at most ``_EXCERPT_CHAR_LIMIT`` characters.
+    Normal support quotes that already occur in the excerpt leave it intact;
+    otherwise support quotes are appended and the excerpt tail is trimmed to
+    fit. Only overflow from unusually many quotes sharing one citation becomes
+    separate support passages handled by the caller.
+    """
+    missing = tuple(
+        quote for quote in support_quotes if quote and quote not in excerpt
+    )
+    if not missing:
+        return excerpt, len(excerpt), ()
+    separator = _PASSAGE_QUOTE_SEPARATOR
+    # Reserve one excerpt character plus the separator when trimming so the
+    # excerpt provenance slice remains non-empty and valid.
+    max_block = _EXCERPT_CHAR_LIMIT - len(separator) - 1
+    kept: list[str] = []
+    leftover: list[str] = []
+    for quote in missing:
+        candidate = separator.join([*kept, quote])
+        if len(candidate) <= max_block or not kept:
+            kept.append(quote)
+        else:
+            leftover.append(quote)
+    block = separator.join(kept)
+    budget = _EXCERPT_CHAR_LIMIT - len(block) - len(separator)
+    if budget < 1:
+        # A single bounded support quote is far smaller than the limit, so
+        # this is unreachable under the validated shape; fail closed instead
+        # of emitting an invalid passage.
+        _fail("support_invalid", "passage.support")
+    excerpt_part = excerpt[:budget]
+    combined = excerpt_part + separator + block
+    return combined, len(excerpt_part), tuple(leftover)
 
 
 def _validate_companion(body: Any) -> Mapping[str, Any]:
@@ -2035,11 +2092,15 @@ def _build_packet_inputs(
 
     passages: list[dict[str, Any]] = []
     provenances: dict[str, tuple[ProvenanceRecord, ...]] = {}
+    used_passage_ids = {
+        citation.passage_id for citation in active_material.citations
+    }
     for citation in active_material.citations:
         source = legacy_sources[citation.source_id]
-        passages.append(
-            {
-                "passageId": citation.passage_id,
+
+        def passage_row(passage_id: str, quote_text: str) -> dict[str, Any]:
+            return {
+                "passageId": passage_id,
                 "runId": legacy["runId"],
                 "sourceId": citation.source_id,
                 "kind": "research",
@@ -2050,12 +2111,22 @@ def _build_packet_inputs(
                 "fetchedAt": source["fetchedAt"],
                 "contentHash": citation.content_hash,
                 "language": source["language"],
-                "quote": citation.excerpt,
+                "quote": quote_text,
                 "internalUseOnly": False,
             }
+
+        support_quotes = _support_quotes_for_ref(
+            active_material.findings, citation.ref
         )
+        passage_quote, excerpt_chars, leftover_quotes = _compose_passage_quote(
+            citation.excerpt, support_quotes
+        )
+        passages.append(passage_row(citation.passage_id, passage_quote))
+        entries = facts_by_ref.get(citation.ref, [])
         records: list[ProvenanceRecord] = []
-        for finding, fact in facts_by_ref.get(citation.ref, []):
+        quote_start = min(citation.quote_start, max(0, excerpt_chars - 1))
+        quote_end = min(citation.quote_end, excerpt_chars)
+        for finding, fact in entries:
             eligibility, root, authority = record_plans[
                 (finding.finding_id, citation.ref)
             ]
@@ -2065,11 +2136,54 @@ def _build_packet_inputs(
                     root=root,
                     eligibility=eligibility,
                     fact=fact,
-                    quote_start=citation.quote_start,
-                    quote_end=citation.quote_end,
+                    quote_start=quote_start,
+                    quote_end=quote_end,
                 )
             )
         provenances[citation.passage_id] = tuple(records)
+
+        for extra_index, leftover in enumerate(leftover_quotes, 1):
+            suffix = extra_index
+            extra_id = f"{citation.passage_id}:support:{suffix}"
+            if len(extra_id) > 120:
+                digest = hashlib.sha256(
+                    f"{citation.passage_id}:{suffix}".encode("utf-8")
+                ).hexdigest()[:16]
+                extra_id = f"support_{digest}"
+            while extra_id in used_passage_ids:
+                suffix += 1
+                digest = hashlib.sha256(
+                    f"{citation.passage_id}:{suffix}".encode("utf-8")
+                ).hexdigest()[:12]
+                extra_id = f"support_{digest}"
+            used_passage_ids.add(extra_id)
+            extra_entries = [
+                (finding, fact)
+                for finding, fact in entries
+                if any(
+                    row.ref == citation.ref and row.quote == leftover
+                    for row in finding.support
+                )
+            ]
+            if not extra_entries:
+                continue
+            passages.append(passage_row(extra_id, leftover))
+            extra_records: list[ProvenanceRecord] = []
+            for finding, fact in extra_entries:
+                eligibility, root, authority = record_plans[
+                    (finding.finding_id, citation.ref)
+                ]
+                extra_records.append(
+                    ProvenanceRecord(
+                        authority=authority,
+                        root=root,
+                        eligibility=eligibility,
+                        fact=fact,
+                        quote_start=0,
+                        quote_end=len(leftover),
+                    )
+                )
+            provenances[extra_id] = tuple(extra_records)
 
     manifest: dict[str, Any] = {
         "schemaVersion": "manifest/1",
