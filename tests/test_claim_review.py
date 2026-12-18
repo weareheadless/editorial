@@ -1,0 +1,1805 @@
+"""Independent claim review boundary: protocol, citations, omissions, arithmetic."""
+
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+
+from editorial.models import Artifact, Claim, Source
+from editorial.providers import claim_review
+from editorial.providers.claim_review import review_artifact
+
+PIN = {
+    "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+    "checker": {"model": "gemini-3.5-flash-lite", "family": "google"},
+}
+OTHER_PIN = {
+    "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+    "checker": {"model": "claude-3-haiku", "family": "anthropic"},
+}
+
+COUNCIL_PASSAGE = (
+    "The pool may reopen in June, pending inspection. "
+    "The fee is £12 per visit."
+)
+BODY = COUNCIL_PASSAGE
+CALC_BODY = (
+    "The permit costs MXN 27,000 and the fee is MXN 21,650. "
+    "The difference is MXN 5,000."
+)
+CALC_BODY_CORRECT = (
+    "The permit costs MXN 27,000 and the fee is MXN 21,650. "
+    "The difference is MXN 5,350."
+)
+DEFAULT_ASSERTIVE = {
+    "/title": [("fact", "The pool may reopen in June")],
+    "/body_markdown": [
+        ("fact", "The pool may reopen in June, pending inspection."),
+        ("fact", "The fee is £12 per visit."),
+    ],
+}
+REQUIRED_POINTS = [
+    {
+        "id": "caveat",
+        "description": "State that reopening is pending inspection.",
+    }
+]
+
+
+def _routing_for(pin: dict) -> dict:
+    checker = pin.get("checker") if isinstance(pin, dict) else None
+    if not isinstance(checker, dict):
+        checker = PIN["checker"]
+    return {"checker": dict(checker), "finish": "complete"}
+
+
+def _text(surface: dict) -> str:
+    value = surface["value"]
+    if surface["type"] == "string":
+        return value
+    if surface["type"] == "number":
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    if surface["type"] == "boolean":
+        return "true" if value else "false"
+    if surface["type"] == "null":
+        return "null"
+    raise AssertionError(surface["type"])
+
+
+def _extraction_response(request: dict, assertive: dict) -> dict:
+    surfaces = []
+    for surface in request["surfaces"]:
+        path = surface["path"]
+        text = _text(surface)
+        if path in assertive:
+            spec = assertive[path]
+            if isinstance(spec, str):
+                spec = [("fact", spec)]
+            elif isinstance(spec, tuple):
+                spec = [spec]
+            assertions = [{"kind": kind, "text": literal} for kind, literal in spec]
+            segments = [
+                {
+                    "start": 0,
+                    "end": len(text),
+                    "literal": text,
+                    "classification": "assertive",
+                    "assertions": assertions,
+                }
+            ]
+        else:
+            segments = [
+                {
+                    "start": 0,
+                    "end": len(text),
+                    "literal": text,
+                    "classification": "nonassertive",
+                    "reason": "label or navigation",
+                }
+            ]
+        surfaces.append({"path": path, "segments": segments})
+    return {
+        "version": request["version"],
+        "digest": request["digest"],
+        "surfaces": surfaces,
+    }
+
+
+def _transport(factory, *, routing: dict, calls: list) -> callable:
+    def transport(request: dict) -> dict:
+        calls.append(copy.deepcopy(request))
+        response = factory(request) if callable(factory) else factory
+        raw = response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)
+        return {"raw": raw, "routing": copy.deepcopy(routing)}
+
+    return transport
+
+
+def _article(**overrides) -> Artifact:
+    values = {
+        "locale": "en",
+        "deliverable": "article",
+        "title": "The pool may reopen in June",
+        "dek": "What to know.",
+        "slug": "pool-reopening",
+        "body_markdown": BODY,
+        "excerpt": "An excerpt.",
+        "meta_title": "Meta title",
+        "meta_description": "Meta description.",
+        "tags": ["tag"],
+    }
+    values.update(overrides)
+    return Artifact(**values)
+
+
+def _council_sources() -> list[Source]:
+    return [
+        Source(
+            id="src_council",
+            url="https://example.test/council",
+            text=COUNCIL_PASSAGE,
+            passages=[COUNCIL_PASSAGE],
+            passage_ids=["p_council"],
+        )
+    ]
+
+
+def _calc_sources() -> list[Source]:
+    return [
+        Source(
+            id="src_decree",
+            passages=["The permit to constitute a trust is MXN 27,000."],
+            passage_ids=["p_decree"],
+        ),
+        Source(
+            id="src_sre",
+            passages=["The SRE fee is MXN 21,650."],
+            passage_ids=["p_fee"],
+        ),
+    ]
+
+
+def _texts(sources) -> dict[str, dict[str, str]]:
+    return {
+        source.id: dict(zip(source.passage_ids, source.passages))
+        for source in sources
+    }
+
+
+def _cite(
+    sources,
+    source_id: str,
+    passage_id: str,
+    needle: str,
+    occurrence: int = 0,
+) -> dict:
+    text = _texts(sources)[source_id][passage_id]
+    start = -1
+    pos = 0
+    for _ in range(occurrence + 1):
+        start = text.find(needle, pos)
+        assert start >= 0, (needle, text)
+        pos = start + 1
+    return {
+        "source_id": source_id,
+        "passage_id": passage_id,
+        "start": start,
+        "end": start + len(needle),
+        "literal": needle,
+    }
+
+
+def _assertion_review(
+    verdict: str = "supported",
+    *,
+    citations=(),
+    reason: str = "The cited passage directly states this.",
+    scope=("matches", "Claim scope matches the cited passage."),
+    certainty=("matches", "Claim certainty matches the cited passage."),
+    inference=("directly_stated", "The claim is stated in the cited passage."),
+    calculation=None,
+    result_span=None,
+    left_span=None,
+    right_span=None,
+    relation_span=None,
+) -> dict:
+    review = {
+        "verdict": verdict,
+        "reason": reason,
+        "scope": {"status": scope[0], "reason": scope[1]},
+        "certainty": {"status": certainty[0], "reason": certainty[1]},
+        "inference": {"status": inference[0], "reason": inference[1]},
+        "citations": list(citations),
+    }
+    if calculation is not None:
+        review["calculation"] = calculation
+    if result_span is not None:
+        review["result_span"] = result_span
+    if left_span is not None:
+        review["left_span"] = left_span
+    if right_span is not None:
+        review["right_span"] = right_span
+    if relation_span is not None:
+        review["relation_span"] = relation_span
+    return review
+
+
+def _point_review(
+    verdict: str = "present",
+    *,
+    citations=(),
+    copy_spans=(),
+    reason: str = "The required point is stated in the draft.",
+) -> dict:
+    return {
+        "verdict": verdict,
+        "reason": reason,
+        "citations": list(citations),
+        "copy_spans": list(copy_spans),
+    }
+
+
+def _span_in_text(text: str, needle: str) -> dict:
+    start = text.find(needle)
+    assert start >= 0, (needle, text)
+    return {"start": start, "end": start + len(needle), "literal": needle}
+
+
+def _surface_text(request: dict, path: str) -> str:
+    surface = next(surface for surface in request["surfaces"] if surface["path"] == path)
+    return _text(surface)
+
+
+def _copy_span(request: dict, path: str, needle: str) -> dict:
+    return {"path": path, **_span_in_text(_surface_text(request, path), needle)}
+
+
+def _review_response(
+    request: dict,
+    assertion_specs: dict,
+    point_specs: dict | None = None,
+) -> dict:
+    point_specs = point_specs or {}
+    raw_assertions = []
+    for assertion in request["assertions"]:
+        spec = assertion_specs.get(assertion["id"])
+        if spec is None:
+            spec = assertion_specs[assertion["text"]]
+        raw_assertions.append({"id": assertion["id"], **copy.deepcopy(spec)})
+    raw_points = []
+    for point in request["required_points"]:
+        raw_points.append({"id": point["id"], **copy.deepcopy(point_specs[point["id"]])})
+    return {
+        "version": request["version"],
+        "digest": request["digest"],
+        "assertions": raw_assertions,
+        "required_points": raw_points,
+    }
+
+
+def _positive_assertion_specs(sources) -> dict:
+    return {
+        "The pool may reopen in June": _assertion_review(
+            citations=[_cite(sources, "src_council", "p_council", "The pool may reopen in June")]
+        ),
+        "The pool may reopen in June, pending inspection.": _assertion_review(
+            citations=[
+                _cite(
+                    sources,
+                    "src_council",
+                    "p_council",
+                    "The pool may reopen in June, pending inspection.",
+                )
+            ]
+        ),
+        "The fee is £12 per visit.": _assertion_review(
+            citations=[_cite(sources, "src_council", "p_council", "The fee is £12 per visit.")]
+        ),
+    }
+
+
+def _positive_response(request: dict, sources) -> dict:
+    point_specs = {}
+    for point in request["required_points"]:
+        point_specs[point["id"]] = _point_review(
+            citations=[_cite(sources, "src_council", "p_council", "pending inspection")],
+            copy_spans=[_copy_span(request, "/body_markdown", "pending inspection")],
+        )
+    return _review_response(
+        request,
+        _positive_assertion_specs(sources),
+        point_specs,
+    )
+
+
+def _run(
+    artifact: Artifact,
+    sources,
+    *,
+    review_factory,
+    required_points=REQUIRED_POINTS,
+    extraction_assertive=None,
+    extraction_factory=None,
+    pin=PIN,
+    review_routing=None,
+    extraction_routing=None,
+):
+    ext_calls: list = []
+    rev_calls: list = []
+    if extraction_factory is None:
+        assertive = DEFAULT_ASSERTIVE if extraction_assertive is None else extraction_assertive
+        extraction_factory = lambda request: _extraction_response(request, assertive)
+    ext_transport = _transport(
+        extraction_factory,
+        routing=_routing_for(pin) if extraction_routing is None else extraction_routing,
+        calls=ext_calls,
+    )
+    rev_transport = _transport(
+        review_factory,
+        routing=_routing_for(pin) if review_routing is None else review_routing,
+        calls=rev_calls,
+    )
+    result = review_artifact(
+        artifact,
+        sources,
+        pin=pin,
+        extraction_transport=ext_transport,
+        review_transport=rev_transport,
+        required_points=required_points,
+    )
+    return result, ext_calls, rev_calls
+
+
+def _result_from_mutation(sources, mutate):
+    def factory(request):
+        response = _positive_response(request, sources)
+        mutate(response)
+        return response
+
+    return _run(_article(), sources, review_factory=factory)[0]
+
+
+def _assert_incomplete(result: dict, code: str) -> None:
+    assert result["complete"] is False
+    assert result["blockers"]
+    assert result["blockers"][0]["code"] == code
+    assert result["assertion_reviews"] == []
+    assert result["required_point_reviews"] == []
+
+
+def test_genuine_positive_review_and_compact_request_without_writer_claims():
+    artifact = _article(
+        claims=[
+            Claim(
+                text="CLAIM_MARKER never enters review",
+                quote="QUOTE_MARKER",
+                source_id="src_council",
+            )
+        ],
+        evidence={"note": "EVIDENCE_MARKER"},
+        sources=[
+            Source(
+                id="artifact_src",
+                passages=["ARTIFACT_SOURCE_MARKER"],
+                passage_ids=["ap"],
+            )
+        ],
+        editorial={"model": "PROVENANCE_MARKER"},
+    )
+    sources = _council_sources()
+    result, ext_calls, rev_calls = _run(
+        artifact,
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+    )
+
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    assert result["version"] == "claim-review-result/1"
+    assert result["request_version"] == "claim-review/1"
+    assert result["locale"] == "en"
+    assert result["deliverable"] == "article"
+    assert result["digest"].startswith("sha256:")
+    assert result["identity"] == {
+        "writer": PIN["writer"],
+        "checker": PIN["checker"],
+    }
+    assert len(ext_calls) == 1 and len(rev_calls) == 1
+
+    request = rev_calls[0]
+    assert set(request) == {
+        "version",
+        "digest",
+        "locale",
+        "deliverable",
+        "surfaces",
+        "assertions",
+        "required_points",
+        "sources",
+    }
+    assert request["version"] == "claim-review/1"
+    assert request["digest"] == result["digest"]
+    assert request["locale"] == "en"
+    assert request["deliverable"] == "article"
+    assert request["required_points"] == REQUIRED_POINTS
+    assert request["sources"] == [
+        {
+            "id": "src_council",
+            "passages": [
+                {"passage_id": "p_council", "text": COUNCIL_PASSAGE}
+            ],
+        }
+    ]
+
+    body_surface = next(
+        surface for surface in request["surfaces"] if surface["path"] == "/body_markdown"
+    )
+    assert body_surface["value"] == BODY
+    assert set(body_surface) <= {"path", "type", "value", "slot"}
+    assert all("segments" not in surface for surface in request["surfaces"])
+
+    assert [item["id"] for item in request["assertions"]] == [
+        f"a{index}" for index in range(len(request["assertions"]))
+    ]
+    assert all(
+        set(item) == {"id", "path", "start", "end", "kind", "text"}
+        for item in request["assertions"]
+    )
+    assert {item["text"] for item in request["assertions"]} == {
+        "The pool may reopen in June",
+        "The pool may reopen in June, pending inspection.",
+        "The fee is £12 per visit.",
+    }
+
+    payload = json.dumps(request, ensure_ascii=False)
+    for marker in (
+        "CLAIM_MARKER",
+        "QUOTE_MARKER",
+        "EVIDENCE_MARKER",
+        "ARTIFACT_SOURCE_MARKER",
+        "PROVENANCE_MARKER",
+    ):
+        assert marker not in payload
+    for forbidden in ("claims", "evidence", "routing", "model", "provenance", "pin"):
+        assert forbidden not in request
+
+    assert [item["id"] for item in result["assertion_reviews"]] == [
+        item["id"] for item in request["assertions"]
+    ]
+    assert all(item["verdict"] == "supported" for item in result["assertion_reviews"])
+    assert result["required_point_reviews"][0]["id"] == "caveat"
+    assert result["required_point_reviews"][0]["verdict"] == "present"
+    for forbidden in (
+        "approved",
+        "approval",
+        "reviewable",
+        "reviewability",
+        "truth",
+        "verified",
+        "verdict",
+    ):
+        assert forbidden not in result
+
+
+def test_request_digest_binds_pin_required_points_sources_and_surfaces():
+    sources = _council_sources()
+    baseline, _, base_calls = _run(
+        _article(),
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+    )
+    assert baseline["complete"] is True
+    base_digest = base_calls[0]["digest"]
+
+    other_pin_result, _, other_pin_calls = _run(
+        _article(),
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        pin=OTHER_PIN,
+    )
+    assert other_pin_result["complete"] is True
+    assert other_pin_calls[0]["digest"] != base_digest
+
+    no_point_result, _, no_point_calls = _run(
+        _article(),
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        required_points=[],
+    )
+    assert no_point_result["complete"] is True
+    assert no_point_calls[0]["digest"] != base_digest
+
+    changed_sources = [
+        Source(
+            id="src_council",
+            passages=[COUNCIL_PASSAGE + " Extra retained context."],
+            passage_ids=["p_council"],
+        )
+    ]
+    changed_source_result, _, changed_source_calls = _run(
+        _article(),
+        changed_sources,
+        review_factory=lambda request: _positive_response(request, changed_sources),
+    )
+    assert changed_source_result["complete"] is True
+    assert changed_source_calls[0]["digest"] != base_digest
+
+    changed_artifact_result, _, changed_artifact_calls = _run(
+        _article(dek="A different dek changes the finish surface."),
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+    )
+    assert changed_artifact_result["complete"] is True
+    assert changed_artifact_calls[0]["digest"] != base_digest
+
+    digests = {
+        base_digest,
+        other_pin_calls[0]["digest"],
+        no_point_calls[0]["digest"],
+        changed_source_calls[0]["digest"],
+        changed_artifact_calls[0]["digest"],
+    }
+    assert len(digests) == 5
+    assert all(digest.startswith("sha256:") for digest in digests)
+
+
+def test_stale_digest_is_rejected_and_no_reviews_are_returned():
+    sources = _council_sources()
+
+    def factory(request):
+        response = _positive_response(request, sources)
+        response["digest"] = "sha256:" + "0" * 64
+        return response
+
+    result, _, rev_calls = _run(_article(), sources, review_factory=factory)
+    assert len(rev_calls) == 1
+    _assert_incomplete(result, "stale_digest")
+
+
+def test_missing_caveat_is_explicit_material_omission_not_approval():
+    sources = _council_sources()
+
+    def factory(request):
+        point_specs = {
+            point["id"]: _point_review(
+                "omitted",
+                citations=[_cite(sources, "src_council", "p_council", "pending inspection")],
+                copy_spans=[],
+                reason="The draft does not state that reopening is pending inspection.",
+            )
+            for point in request["required_points"]
+        }
+        return _review_response(
+            request, _positive_assertion_specs(sources), point_specs
+        )
+
+    result, _, _ = _run(_article(), sources, review_factory=factory)
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    review = result["required_point_reviews"][0]
+    assert review["id"] == "caveat"
+    assert review["verdict"] == "omitted"
+    assert review["reason"]
+    assert review["copy_spans"] == []
+    assert len(review["citations"]) == 1
+    assert review["citations"][0]["literal"] == "pending inspection"
+    for forbidden in ("approved", "approval", "reviewable", "truth", "verified", "verdict"):
+        assert forbidden not in result
+
+
+def test_unsupported_certainty_and_unresolved_are_reasoned_verdicts():
+    assertion_text = "The pool will reopen in June."
+    artifact = _article(
+        title="Pool reopening",
+        dek="Dek literal.",
+        slug="pool-reopening",
+        body_markdown=assertion_text,
+        excerpt="Excerpt literal.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    sources = [
+        Source(
+            id="src_council",
+            passages=["The pool may reopen in June, pending inspection."],
+            passage_ids=["p_council"],
+        )
+    ]
+    citation = _cite(sources, "src_council", "p_council", "The pool may reopen in June")
+    assertive = {"/body_markdown": [("fact", assertion_text)]}
+
+    contradicted_spec = _assertion_review(
+        "contradicted",
+        citations=[citation],
+        reason="The source states the pool may reopen; the draft says it will.",
+        certainty=(
+            "stronger_than_source",
+            "The draft upgrades may to will without source support.",
+        ),
+    )
+    result, _, _ = _run(
+        artifact,
+        sources,
+        extraction_assertive=assertive,
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {assertion_text: contradicted_spec}
+        ),
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    review = result["assertion_reviews"][0]
+    assert review["verdict"] == "contradicted"
+    assert review["certainty"]["status"] == "stronger_than_source"
+    assert review["reason"]
+
+    overconfident_supported = _assertion_review(
+        "supported",
+        citations=[citation],
+        certainty=(
+            "stronger_than_source",
+            "The draft upgrades may to will.",
+        ),
+    )
+    result, _, _ = _run(
+        artifact,
+        sources,
+        extraction_assertive=assertive,
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {assertion_text: overconfident_supported}
+        ),
+    )
+    _assert_incomplete(result, "inconsistent_review")
+
+    unresolved_spec = _assertion_review(
+        "unresolved",
+        citations=[],
+        reason="The source names June, not July, and does not settle the draft's month.",
+        scope=("different", "The draft's month does not match the cited month."),
+        certainty=("matches", "The uncertainty in the source matches the draft."),
+        inference=("supported_inference", "The month is a reading of the source."),
+    )
+    july_artifact = _article(
+        title="Pool reopening",
+        dek="Dek literal.",
+        slug="pool-reopening",
+        body_markdown="The pool may reopen in July.",
+        excerpt="Excerpt literal.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    result, _, _ = _run(
+        july_artifact,
+        sources,
+        extraction_assertive={"/body_markdown": [("fact", "The pool may reopen in July.")]},
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {"The pool may reopen in July.": unresolved_spec}
+        ),
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    review = result["assertion_reviews"][0]
+    assert review["verdict"] == "unresolved"
+    assert review["scope"]["status"] == "different"
+    assert review["citations"] == []
+
+
+def test_bad_citation_offsets_literal_sources_and_missing_evidence_fail_closed():
+    sources = _council_sources()
+
+    def mutate_literal(response):
+        response["assertions"][1]["citations"][0]["literal"] = "Not the cited quote."
+
+    def mutate_offsets(response):
+        response["assertions"][1]["citations"][0]["end"] = 10_000
+
+    def mutate_empty_literal(response):
+        response["assertions"][1]["citations"][0]["literal"] = ""
+
+    def mutate_unknown_source(response):
+        response["assertions"][1]["citations"][0]["source_id"] = "missing_source"
+
+    def mutate_unknown_passage(response):
+        response["assertions"][1]["citations"][0]["passage_id"] = "missing_passage"
+
+    def mutate_supported_missing_citation(response):
+        response["assertions"][1]["citations"] = []
+
+    def mutate_present_missing_citation(response):
+        response["required_points"][0]["citations"] = []
+
+    def mutate_contradicted_missing_citation(response):
+        response["assertions"][1]["verdict"] = "contradicted"
+        response["assertions"][1]["citations"] = []
+
+    def mutate_empty_review(response):
+        response["assertions"] = []
+
+    def mutate_empty_reason(response):
+        response["assertions"][1]["reason"] = "   "
+
+    cases = [
+        ("literal_mismatch", mutate_literal),
+        ("offset_out_of_range", mutate_offsets),
+        ("empty_literal", mutate_empty_literal),
+        ("unknown_source", mutate_unknown_source),
+        ("unknown_passage", mutate_unknown_passage),
+        ("missing_evidence", mutate_supported_missing_citation),
+        ("missing_evidence", mutate_present_missing_citation),
+        ("missing_evidence", mutate_contradicted_missing_citation),
+        ("missing_assertion", mutate_empty_review),
+        ("invalid_reason", mutate_empty_reason),
+    ]
+    for expected, mutate in cases:
+        result = _result_from_mutation(sources, mutate)
+        _assert_incomplete(result, expected)
+
+
+def test_ambiguous_or_malformed_sources_and_required_points_fail_before_transport():
+    sources = _council_sources()
+
+    def run(sources_arg, points=REQUIRED_POINTS, pin=PIN):
+        ext_calls: list = []
+        rev_calls: list = []
+        ext_transport = _transport(
+            lambda request: _extraction_response(request, DEFAULT_ASSERTIVE),
+            routing=_routing_for(pin) if isinstance(pin, dict) else _routing_for(PIN),
+            calls=ext_calls,
+        )
+        rev_transport = _transport(
+            lambda request: _positive_response(request, sources),
+            routing=_routing_for(pin) if isinstance(pin, dict) else _routing_for(PIN),
+            calls=rev_calls,
+        )
+        result = review_artifact(
+            _article(),
+            sources_arg,
+            pin=pin,
+            extraction_transport=ext_transport,
+            review_transport=rev_transport,
+            required_points=points,
+        )
+        return result, ext_calls, rev_calls
+
+    result, ext_calls, rev_calls = run([])
+    _assert_incomplete(result, "missing_sources")
+    assert ext_calls == [] and rev_calls == []
+
+    duplicated_sources = [
+        Source(id="dup", passages=["one"], passage_ids=["p1"]),
+        Source(id="dup", passages=["two"], passage_ids=["p2"]),
+    ]
+    result, ext_calls, rev_calls = run(duplicated_sources)
+    _assert_incomplete(result, "ambiguous_source")
+    assert ext_calls == [] and rev_calls == []
+
+    duplicate_passages = [
+        Source(id="s1", passages=["one", "two"], passage_ids=["p", "p"])
+    ]
+    result, ext_calls, rev_calls = run(duplicate_passages)
+    _assert_incomplete(result, "ambiguous_passage")
+    assert ext_calls == [] and rev_calls == []
+
+    mismatched_passages = [
+        Source(id="s1", passages=["one", "two"], passage_ids=["p"])
+    ]
+    result, ext_calls, rev_calls = run(mismatched_passages)
+    _assert_incomplete(result, "passage_ids_mismatch")
+    assert ext_calls == [] and rev_calls == []
+
+    duplicate_points = [
+        {"id": "caveat", "description": "First."},
+        {"id": "caveat", "description": "Second."},
+    ]
+    result, ext_calls, rev_calls = run(sources, points=duplicate_points)
+    _assert_incomplete(result, "duplicate_required_point")
+    assert ext_calls == [] and rev_calls == []
+
+    empty_point = [{"id": "caveat", "description": "   "}]
+    result, ext_calls, rev_calls = run(sources, points=empty_point)
+    _assert_incomplete(result, "invalid_required_point")
+    assert ext_calls == [] and rev_calls == []
+
+    bad_shape_point = [{"id": "caveat", "description": "x", "extra": "y"}]
+    result, ext_calls, rev_calls = run(sources, points=bad_shape_point)
+    _assert_incomplete(result, "extra_key")
+    assert ext_calls == [] and rev_calls == []
+
+    same_family_pin = {
+        "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+        "checker": {"model": "deepseek-v4-pro", "family": "deepseek"},
+    }
+    result, ext_calls, rev_calls = run(sources, pin=same_family_pin)
+    _assert_incomplete(result, "same_family")
+    assert ext_calls == [] and rev_calls == []
+
+
+def _difference_review_calc(result: str) -> dict:
+    return {
+        "operation": "difference",
+        "minuend": {
+            "value": "27000",
+            "currency": "MXN",
+            "grounding": {
+                "source_id": "src_decree",
+                "passage_id": "p_decree",
+                "span": "MXN 27,000",
+            },
+        },
+        "subtrahend": {
+            "value": "21650",
+            "currency": "MXN",
+            "grounding": {
+                "source_id": "src_sre",
+                "passage_id": "p_fee",
+                "span": "MXN 21,650",
+            },
+        },
+        "result": result,
+        "precision": 0,
+    }
+
+
+def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passes():
+    sources = _calc_sources()
+    decree_cite = _cite(sources, "src_decree", "p_decree", "MXN 27,000")
+    fee_cite = _cite(sources, "src_sre", "p_fee", "MXN 21,650")
+    artifact = _article(
+        title="Fee difference",
+        body_markdown=CALC_BODY,
+        dek="Dek literal.",
+        slug="fee-difference",
+        excerpt="Excerpt literal.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    assertive = {"/body_markdown": [("calculation", "The difference is MXN 5,000.")]}
+    assertion_text = "The difference is MXN 5,000."
+    span_5000 = _span_in_text(CALC_BODY, "MXN 5,000")
+
+    # Negative regression: prose still says MXN 5,000, but the reviewer
+    # silently substitutes the correct arithmetic 5350 and calls it supported.
+    substituted = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+        result_span=span_5000,
+    )
+    result, _, _ = _run(
+        artifact,
+        sources,
+        extraction_assertive=assertive,
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {assertion_text: substituted}
+        ),
+    )
+    _assert_incomplete(result, "calculation_result_mismatch")
+
+    forged_span = {
+        "start": span_5000["start"],
+        "end": span_5000["end"],
+        "literal": "MXN 5,350",
+    }
+    substituted_forged = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+        result_span=forged_span,
+    )
+    result, _, _ = _run(
+        artifact,
+        sources,
+        extraction_assertive=assertive,
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {assertion_text: substituted_forged}
+        ),
+    )
+    _assert_incomplete(result, "prose_span_mismatch")
+
+    outside = {
+        "start": 0,
+        "end": len(CALC_BODY) + 1,
+        "literal": CALC_BODY,
+    }
+    outside_review = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5000"),
+        result_span=outside,
+    )
+    result, _, _ = _run(
+        artifact,
+        sources,
+        extraction_assertive=assertive,
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {assertion_text: outside_review}
+        ),
+    )
+    _assert_incomplete(result, "prose_span_outside_assertion")
+
+    negative_body = (
+        "The permit costs MXN 27,000 and the fee is MXN 21,650. "
+        "The difference is -MXN 5,350."
+    )
+    negative_assertion = "The difference is -MXN 5,350."
+    negative_artifact = _article(
+        title="Fee difference",
+        body_markdown=negative_body,
+        dek="Dek literal.",
+        slug="fee-difference",
+        excerpt="Excerpt literal.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    sign_mismatch = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+        result_span=_span_in_text(negative_body, "-MXN 5,350"),
+    )
+    result, _, _ = _run(
+        negative_artifact,
+        sources,
+        extraction_assertive={
+            "/body_markdown": [("calculation", negative_assertion)]
+        },
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {negative_assertion: sign_mismatch}
+        ),
+    )
+    _assert_incomplete(result, "calculation_result_mismatch")
+
+    unit_body = "The difference is 5,350."
+    unit_artifact = _article(
+        title="Fee difference",
+        body_markdown=unit_body,
+        dek="Dek literal.",
+        slug="fee-difference",
+        excerpt="Excerpt literal.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    unit_mismatch = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+        result_span=_span_in_text(unit_body, "5,350"),
+    )
+    result, _, _ = _run(
+        unit_artifact,
+        sources,
+        extraction_assertive={
+            "/body_markdown": [("calculation", unit_body)]
+        },
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {unit_body: unit_mismatch}
+        ),
+    )
+    _assert_incomplete(result, "calculation_result_mismatch")
+
+    prefix_body = (
+        "The permit costs MXN 27,000 and the fee is MXN 21,650. "
+        "The difference is MXN 5,350,000."
+    )
+    prefix_assertion = "The difference is MXN 5,350,000."
+    prefix_artifact = _article(
+        title="Fee difference",
+        body_markdown=prefix_body,
+        dek="Dek literal.",
+        slug="fee-difference",
+        excerpt="Excerpt literal.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    prefix_span = {
+        "start": prefix_body.index("MXN 5,350"),
+        "end": prefix_body.index("MXN 5,350") + len("MXN 5,350"),
+        "literal": "MXN 5,350",
+    }
+    prefix_review = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+        result_span=prefix_span,
+    )
+    result, _, _ = _run(
+        prefix_artifact,
+        sources,
+        extraction_assertive={
+            "/body_markdown": [("calculation", prefix_assertion)]
+        },
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {prefix_assertion: prefix_review}
+        ),
+    )
+    _assert_incomplete(result, "calculation_result_boundary")
+
+    clipped_sign_review = _assertion_review(
+        "supported",
+        citations=[fee_cite, decree_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+        result_span=_span_in_text(negative_body, "MXN 5,350"),
+    )
+    result, _, _ = _run(
+        negative_artifact,
+        sources,
+        extraction_assertive={
+            "/body_markdown": [("calculation", negative_assertion)]
+        },
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {negative_assertion: clipped_sign_review}
+        ),
+    )
+    _assert_incomplete(result, "calculation_result_boundary")
+
+    reversed_calc = _difference_review_calc("-5350")
+    reversed_calc["minuend"], reversed_calc["subtrahend"] = (
+        reversed_calc["subtrahend"],
+        reversed_calc["minuend"],
+    )
+    negative_supported = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=reversed_calc,
+        result_span=_span_in_text(negative_body, "-MXN 5,350"),
+    )
+    result, _, _ = _run(
+        negative_artifact,
+        sources,
+        extraction_assertive={
+            "/body_markdown": [("calculation", negative_assertion)]
+        },
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {negative_assertion: negative_supported}
+        ),
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    assert result["assertion_reviews"][0]["verdict"] == "supported"
+    assert result["assertion_reviews"][0]["calculation_check"]["actual"] == "-5350"
+
+    overconfident = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5000"),
+        result_span=span_5000,
+    )
+    result, _, _ = _run(
+        artifact,
+        sources,
+        extraction_assertive=assertive,
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {assertion_text: overconfident}
+        ),
+    )
+    _assert_incomplete(result, "calculation_inconsistent")
+
+    missing_result_span = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+    )
+    result, _, _ = _run(
+        artifact,
+        sources,
+        extraction_assertive=assertive,
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {assertion_text: missing_result_span}
+        ),
+    )
+    _assert_incomplete(result, "missing_key")
+
+    correct_artifact = _article(
+        title="Fee difference",
+        body_markdown=CALC_BODY_CORRECT,
+        dek="Dek literal.",
+        slug="fee-difference",
+        excerpt="Excerpt literal.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    correct_assertion = "The difference is MXN 5,350."
+    correct = _assertion_review(
+        "supported",
+        citations=[decree_cite, fee_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+        result_span=_span_in_text(CALC_BODY_CORRECT, "MXN 5,350"),
+    )
+    result, _, _ = _run(
+        correct_artifact,
+        sources,
+        extraction_assertive={
+            "/body_markdown": [("calculation", correct_assertion)]
+        },
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {correct_assertion: correct}
+        ),
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    review = result["assertion_reviews"][0]
+    assert review["verdict"] == "supported"
+    assert review["result_span"]["literal"] == "MXN 5,350"
+    assert review["calculation_check"] == {
+        "status": "numerically_consistent",
+        "reason": "calculation_matches",
+        "actual": "5350",
+        "expected": "5350",
+    }
+
+    citation_mismatch = _assertion_review(
+        "supported",
+        citations=[decree_cite],
+        inference=("supported_inference", "The difference follows from the operands."),
+        calculation=_difference_review_calc("5350"),
+        result_span=_span_in_text(CALC_BODY_CORRECT, "MXN 5,350"),
+    )
+    result, _, _ = _run(
+        correct_artifact,
+        sources,
+        extraction_assertive={
+            "/body_markdown": [("calculation", correct_assertion)]
+        },
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {correct_assertion: citation_mismatch}
+        ),
+    )
+    _assert_incomplete(result, "calculation_citation_mismatch")
+
+    bad_calculation = _difference_review_calc("5350")
+    bad_calculation["operation"] = "unknown"
+    result, _, _ = _run(
+        artifact,
+        sources,
+        extraction_assertive=assertive,
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request,
+            {
+                assertion_text: _assertion_review(
+                    "supported",
+                    citations=[decree_cite, fee_cite],
+                    inference=("supported_inference", "The difference follows from the operands."),
+                    calculation=bad_calculation,
+                )
+            },
+        ),
+    )
+    _assert_incomplete(result, "invalid_calculation")
+
+    extra_calculation = _difference_review_calc("5350")
+    extra_calculation["extra"] = "unknown"
+    result, _, _ = _run(
+        correct_artifact,
+        sources,
+        extraction_assertive={
+            "/body_markdown": [("calculation", correct_assertion)]
+        },
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request,
+            {
+                correct_assertion: _assertion_review(
+                    "supported",
+                    citations=[decree_cite, fee_cite],
+                    inference=("supported_inference", "The difference follows from the operands."),
+                    calculation=extra_calculation,
+                    result_span=_span_in_text(CALC_BODY_CORRECT, "MXN 5,350"),
+                )
+            },
+        ),
+    )
+    _assert_incomplete(result, "extra_key")
+
+
+def _compare_sources() -> list[Source]:
+    text = "The permit costs US$1,421. The annual bank charge is US$500 to US$800."
+    return [Source(id="src_rates", passages=[text], passage_ids=["p_rates"])]
+
+
+def _compare_calc(operator: str) -> dict:
+    grounding = {
+        "source_id": "src_rates",
+        "passage_id": "p_rates",
+    }
+    return {
+        "operation": "compare",
+        "operator": operator,
+        "left": {
+            "value": "1421",
+            "currency": "USD",
+            "grounding": {**grounding, "span": "US$1,421"},
+        },
+        "right": {
+            "range": {
+                "min": "500",
+                "max": "800",
+                "min_grounding": {**grounding, "span": "US$500"},
+                "max_grounding": {**grounding, "span": "US$800"},
+            },
+            "currency": "USD",
+        },
+    }
+
+
+def _compare_review(
+    sentence: str,
+    *,
+    operator: str,
+    relation: str,
+    verdict: str = "supported",
+    citations=None,
+    relation_literal: str | None = None,
+) -> dict:
+    sources = _compare_sources()
+    if citations is None:
+        citations = [
+            _cite(sources, "src_rates", "p_rates", "US$1,421"),
+            _cite(sources, "src_rates", "p_rates", "US$500 to US$800"),
+        ]
+    relation_span = _span_in_text(sentence, relation)
+    if relation_literal is not None:
+        relation_span = {**relation_span, "literal": relation_literal}
+    return _assertion_review(
+        verdict,
+        citations=citations,
+        inference=("supported_inference", "The comparison follows from the prose operands."),
+        calculation=_compare_calc(operator),
+        left_span=_span_in_text(sentence, "US$1,421"),
+        right_span=_span_in_text(sentence, "US$500 to US$800"),
+        relation_span=relation_span,
+    )
+
+
+def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer():
+    sources = _compare_sources()
+    larger = (
+        "The permit costs US$1,421, which is larger than "
+        "the annual bank charge of US$500 to US$800."
+    )
+    smaller = (
+        "The permit costs US$1,421, which is smaller than "
+        "the annual bank charge of US$500 to US$800."
+    )
+    cheaper = (
+        "The permit costs US$1,421, which is cheaper than "
+        "the annual bank charge of US$500 to US$800."
+    )
+
+    def run_review(sentence: str, review: dict, *, required_points=None):
+        artifact = _article(
+            title="Fee comparison",
+            body_markdown=sentence,
+            dek="Dek literal.",
+            slug="fee-comparison",
+            excerpt="Excerpt literal.",
+            meta_title="Meta title",
+            meta_description="Meta description.",
+        )
+        return _run(
+            artifact,
+            sources,
+            extraction_assertive={
+                "/body_markdown": [("calculation", sentence)]
+            },
+            required_points=[] if required_points is None else required_points,
+            review_factory=lambda request: _review_response(
+                request, {sentence: review}
+            ),
+        )[0]
+
+    # Real 1421 is larger than the 500–800 range; prose and reviewer agree.
+    result = run_review(
+        larger,
+        _compare_review(larger, operator="gt", relation="larger than"),
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    review = result["assertion_reviews"][0]
+    assert review["verdict"] == "supported"
+    assert review["calculation_check"]["status"] == "numerically_consistent"
+    assert review["left_span"]["literal"] == "US$1,421"
+    assert review["right_span"]["literal"] == "US$500 to US$800"
+    assert review["relation_span"]["literal"] == "larger than"
+
+    # Prose says smaller than; a truthful lt comparison is arithmetically false.
+    result = run_review(
+        smaller,
+        _compare_review(smaller, operator="lt", relation="smaller than"),
+    )
+    _assert_incomplete(result, "calculation_inconsistent")
+
+    # Reviewer silently corrects only the operator to gt and claims support.
+    result = run_review(
+        smaller,
+        _compare_review(smaller, operator="gt", relation="smaller than"),
+    )
+    _assert_incomplete(result, "calculation_relation_mismatch")
+
+    # Reviewer tries to rewrite the prose relation span to match its correction.
+    result = run_review(
+        smaller,
+        _compare_review(
+            smaller,
+            operator="gt",
+            relation="smaller than",
+            relation_literal="larger than",
+        ),
+    )
+    _assert_incomplete(result, "prose_span_mismatch")
+
+    # Same source/passage pair is not enough: grounding spans must lie inside
+    # the actual citation literal.
+    result = run_review(
+        larger,
+        _compare_review(
+            larger,
+            operator="gt",
+            relation="larger than",
+            citations=[_cite(sources, "src_rates", "p_rates", "US$1,421")],
+        ),
+    )
+    _assert_incomplete(result, "calculation_citation_mismatch")
+
+    # Unsupported prose relation phrase cannot be supported, but can be left
+    # explicitly unresolved with exact spans.
+    result = run_review(
+        cheaper,
+        _compare_review(cheaper, operator="lt", relation="cheaper than"),
+    )
+    _assert_incomplete(result, "calculation_relation_unsupported")
+    result = run_review(
+        cheaper,
+        _compare_review(
+            cheaper, operator="lt", relation="cheaper than", verdict="unresolved"
+        ),
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    assert result["assertion_reviews"][0]["verdict"] == "unresolved"
+
+    # Swapping operands and prose spans around "smaller than" makes a false
+    # lt comparison arithmetically true; ordered prose spans prevent it.
+    swapped_calc = _compare_calc("lt")
+    swapped_calc["left"], swapped_calc["right"] = (
+        swapped_calc["right"],
+        swapped_calc["left"],
+    )
+    swapped_review = _assertion_review(
+        "supported",
+        citations=[
+            _cite(sources, "src_rates", "p_rates", "US$1,421"),
+            _cite(sources, "src_rates", "p_rates", "US$500 to US$800"),
+        ],
+        inference=("supported_inference", "The comparison follows from the prose operands."),
+        calculation=swapped_calc,
+        left_span=_span_in_text(smaller, "US$500 to US$800"),
+        right_span=_span_in_text(smaller, "US$1,421"),
+        relation_span=_span_in_text(smaller, "smaller than"),
+    )
+    result = run_review(smaller, swapped_review)
+    _assert_incomplete(result, "calculation_span_order")
+
+    # "larger than" inside "not larger than" cannot be quoted as support.
+    negated = (
+        "The permit costs US$1,421, which is not larger than "
+        "the annual bank charge of US$500 to US$800."
+    )
+    result = run_review(
+        negated,
+        _compare_review(negated, operator="gt", relation="larger than"),
+    )
+    _assert_incomplete(result, "calculation_relation_context")
+    result = run_review(
+        negated,
+        _compare_review(
+            negated, operator="gt", relation="larger than", verdict="unresolved"
+        ),
+    )
+    assert result["complete"] is True
+    assert result["assertion_reviews"][0]["verdict"] == "unresolved"
+
+    clipped_comparator = (
+        "The permit costs US$1,421, which is larger than or equal to "
+        "the annual bank charge of US$500 to US$800."
+    )
+    result = run_review(
+        clipped_comparator,
+        _compare_review(
+            clipped_comparator, operator="gt", relation="larger than"
+        ),
+    )
+    _assert_incomplete(result, "calculation_relation_context")
+
+    ambiguous = (
+        "The permit costs US$1,421, which is more than about "
+        "US$500 to US$800."
+    )
+    result = run_review(
+        ambiguous,
+        _compare_review(ambiguous, operator="gt", relation="more than"),
+    )
+    _assert_incomplete(result, "calculation_relation_context")
+
+    # The grounding span is anchored in the retained passage, but the
+    # citation points at a clipped numeric prefix inside it.
+    clipped_text = (
+        "The permit costs US$1,421,000 today. The permit costs US$1,421. "
+        "The annual bank charge is US$500 to US$800."
+    )
+    clipped_sources = [
+        Source(
+            id="src_rates",
+            passages=[clipped_text],
+            passage_ids=["p_rates"],
+        )
+    ]
+    clipped_review = _assertion_review(
+        "supported",
+        citations=[
+            _cite(clipped_sources, "src_rates", "p_rates", "US$1,421", occurrence=0),
+            _cite(clipped_sources, "src_rates", "p_rates", "US$500 to US$800"),
+        ],
+        inference=("supported_inference", "The comparison follows from the prose operands."),
+        calculation=_compare_calc("gt"),
+        left_span=_span_in_text(larger, "US$1,421"),
+        right_span=_span_in_text(larger, "US$500 to US$800"),
+        relation_span=_span_in_text(larger, "larger than"),
+    )
+    clipped_artifact = _article(
+        title="Fee comparison",
+        body_markdown=larger,
+        dek="Dek literal.",
+        slug="fee-comparison",
+        excerpt="Excerpt literal.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    result, _, _ = _run(
+        clipped_artifact,
+        clipped_sources,
+        extraction_assertive={"/body_markdown": [("calculation", larger)]},
+        required_points=[],
+        review_factory=lambda request: _review_response(
+            request, {larger: clipped_review}
+        ),
+    )
+    _assert_incomplete(result, "calculation_citation_mismatch")
+
+
+def test_strict_response_protocol_rejections():
+    sources = _council_sources()
+
+    mutations = []
+
+    def add(name, expected, mutate):
+        mutations.append((name, expected, mutate))
+
+    add("extra top key", "extra_key", lambda r: r.update({"answers": []}))
+    add(
+        "extra assertion key",
+        "extra_key",
+        lambda r: r["assertions"][1].update({"truth": "supported"}),
+    )
+    add(
+        "extra point key",
+        "extra_key",
+        lambda r: r["required_points"][0].update({"approval": True}),
+    )
+    add("wrong version", "invalid_version", lambda r: r.update({"version": "claim-review/0"}))
+    add(
+        "coerced citation start",
+        "wrong_type",
+        lambda r: r["assertions"][1]["citations"][0].update({"start": "0"}),
+    )
+    add(
+        "bool citation start",
+        "wrong_type",
+        lambda r: r["assertions"][1]["citations"][0].update({"start": True}),
+    )
+    add(
+        "wrong citation literal type",
+        "wrong_type",
+        lambda r: r["assertions"][1]["citations"][0].update({"literal": 12}),
+    )
+    add(
+        "non-string reason",
+        "wrong_type",
+        lambda r: r["assertions"][1].update({"reason": 7}),
+    )
+    add(
+        "invalid assertion verdict",
+        "invalid_verdict",
+        lambda r: r["assertions"][1].update({"verdict": "maybe"}),
+    )
+    add(
+        "invalid required point verdict",
+        "invalid_verdict",
+        lambda r: r["required_points"][0].update({"verdict": "approved"}),
+    )
+    add(
+        "missing dimension key",
+        "missing_key",
+        lambda r: r["assertions"][1]["scope"].pop("reason"),
+    )
+    add(
+        "empty dimension reason",
+        "invalid_reason",
+        lambda r: r["assertions"][1]["certainty"].update({"reason": "  "}),
+    )
+    add(
+        "invalid dimension status",
+        "invalid_dimension",
+        lambda r: r["assertions"][1]["inference"].update({"status": "rumour"}),
+    )
+    add(
+        "unknown assertion id",
+        "unknown_assertion",
+        lambda r: r["assertions"][0].update({"id": "a999"}),
+    )
+    add(
+        "duplicate assertion id",
+        "duplicate_assertion",
+        lambda r: r["assertions"][1].update({"id": r["assertions"][0]["id"]}),
+    )
+    add("missing assertion", "missing_assertion", lambda r: r["assertions"].pop())
+    add(
+        "unknown required point",
+        "unknown_required_point",
+        lambda r: r["required_points"][0].update({"id": "p999"}),
+    )
+    add(
+        "duplicate required point",
+        "duplicate_required_point",
+        lambda r: r["required_points"].append(copy.deepcopy(r["required_points"][0])),
+    )
+    add(
+        "missing required point",
+        "missing_required_point",
+        lambda r: r["required_points"].clear(),
+    )
+    add(
+        "present missing copy span",
+        "missing_copy_span",
+        lambda r: r["required_points"][0].update({"copy_spans": []}),
+    )
+    add(
+        "copy span literal mismatch",
+        "copy_span_mismatch",
+        lambda r: r["required_points"][0]["copy_spans"][0].update(
+            {"literal": "not in the finished copy"}
+        ),
+    )
+    add(
+        "copy span unknown surface",
+        "unknown_surface",
+        lambda r: r["required_points"][0]["copy_spans"][0].update(
+            {"path": "/not/a/surface"}
+        ),
+    )
+    add(
+        "copy span offset out of range",
+        "copy_span_out_of_range",
+        lambda r: r["required_points"][0]["copy_spans"][0].update(
+            {"end": 10_000}
+        ),
+    )
+    add(
+        "omitted point with copy span",
+        "inconsistent_review",
+        lambda r: r["required_points"][0].update({"verdict": "omitted"}),
+    )
+    add(
+        "wrong assertions type",
+        "wrong_type",
+        lambda r: r.update({"assertions": {}}),
+    )
+    add(
+        "wrong required points type",
+        "wrong_type",
+        lambda r: r.update({"required_points": {}}),
+    )
+    for name, expected, mutate in mutations:
+        result = _result_from_mutation(sources, mutate)
+        assert result["complete"] is False, name
+        assert result["blockers"][0]["code"] == expected, (name, result["blockers"])
+        assert result["assertion_reviews"] == []
+        assert result["required_point_reviews"] == []
+
+
+def test_malformed_duplicate_truncated_and_sentinel_safe_errors():
+    sources = _council_sources()
+
+    def run_raw(raw_factory):
+        def factory(request):
+            return raw_factory(request)
+
+        return _run(_article(), sources, review_factory=factory)[0]
+
+    result = run_raw(lambda _req: "{not json")
+    _assert_incomplete(result, "malformed_json")
+
+    result = run_raw(
+        lambda req: '{"version":"claim-review/1","digest":"'
+        + req["digest"]
+        + '","assertions":['
+    )
+    _assert_incomplete(result, "truncated_json")
+
+    result = run_raw(
+        lambda req: '{"version":"claim-review/1","digest":"'
+        + req["digest"]
+        + '","digest":"'
+        + req["digest"]
+        + '","assertions":[],"required_points":[]}'
+    )
+    _assert_incomplete(result, "duplicate_key")
+
+    sentinel = "sk-credential-like-sentinel-9f3a"
+
+    def broken_transport(_request):
+        raise RuntimeError(f"offline failure {sentinel}")
+
+    rev_calls: list = []
+    result = review_artifact(
+        _article(),
+        sources,
+        pin=PIN,
+        extraction_transport=_transport(
+            lambda request: _extraction_response(request, DEFAULT_ASSERTIVE),
+            routing=_routing_for(PIN),
+            calls=rev_calls,
+        ),
+        review_transport=broken_transport,
+        required_points=REQUIRED_POINTS,
+    )
+    _assert_incomplete(result, "transport_error")
+    assert sentinel not in json.dumps(result)
+
+    def sentinel_extra_key(request):
+        response = _positive_response(request, sources)
+        response[sentinel] = "value"
+        return response
+
+    result, _, _ = _run(_article(), sources, review_factory=sentinel_extra_key)
+    _assert_incomplete(result, "extra_key")
+    assert sentinel not in json.dumps(result)
+
+    def sentinel_unknown_id(request):
+        response = _positive_response(request, sources)
+        response["assertions"][0]["id"] = sentinel
+        return response
+
+    result, _, _ = _run(_article(), sources, review_factory=sentinel_unknown_id)
+    _assert_incomplete(result, "unknown_assertion")
+    assert sentinel not in json.dumps(result)
+
+
+def test_routing_finish_checker_and_envelope_are_pinned_and_complete():
+    sources = _council_sources()
+    factory = lambda request: _positive_response(request, sources)
+
+    token_limit = {
+        "checker": copy.deepcopy(PIN["checker"]),
+        "finish": "token_limit",
+    }
+    result, _, _ = _run(
+        _article(), sources, review_factory=factory, review_routing=token_limit
+    )
+    _assert_incomplete(result, "token_limit")
+
+    incomplete = {
+        "checker": copy.deepcopy(PIN["checker"]),
+        "finish": "stopped",
+    }
+    result, _, _ = _run(
+        _article(), sources, review_factory=factory, review_routing=incomplete
+    )
+    _assert_incomplete(result, "incomplete_transport")
+
+    checker_mismatch = {
+        "checker": {"model": "gemini-latest", "family": "google"},
+        "finish": "complete",
+    }
+    result, _, _ = _run(
+        _article(), sources, review_factory=factory, review_routing=checker_mismatch
+    )
+    _assert_incomplete(result, "checker_mismatch")
+
+    routing_with_writer = {
+        "checker": copy.deepcopy(PIN["checker"]),
+        "finish": "complete",
+        "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+    }
+    result, _, _ = _run(
+        _article(), sources, review_factory=factory, review_routing=routing_with_writer
+    )
+    _assert_incomplete(result, "extra_key")
+
+    def envelope_with_writer(request):
+        raw = json.dumps(_positive_response(request, sources), ensure_ascii=False)
+        return {
+            "raw": raw,
+            "routing": _routing_for(PIN),
+            "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+        }
+
+    result, _, _ = _run(_article(), sources, review_factory=envelope_with_writer)
+    _assert_incomplete(result, "extra_key")
+
+    rev_calls: list = []
+    result = review_artifact(
+        _article(),
+        sources,
+        pin=PIN,
+        extraction_transport=_transport(
+            lambda request: _extraction_response(request, DEFAULT_ASSERTIVE),
+            routing=_routing_for(PIN),
+            calls=rev_calls,
+        ),
+        review_transport=None,  # type: ignore[arg-type]
+        required_points=REQUIRED_POINTS,
+    )
+    _assert_incomplete(result, "invalid_transport")
+
+
+def test_incomplete_extraction_blocks_before_review_transport():
+    sources = _council_sources()
+
+    def extraction_factory(request):
+        response = _extraction_response(request, DEFAULT_ASSERTIVE)
+        response["surfaces"] = [
+            surface for surface in response["surfaces"] if surface["path"] != "/title"
+        ]
+        return response
+
+    result, ext_calls, rev_calls = _run(
+        _article(),
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        extraction_factory=extraction_factory,
+    )
+    assert len(ext_calls) == 1
+    assert rev_calls == []
+    _assert_incomplete(result, "missing_surface")
+
+    token_limit_extraction = {
+        "checker": copy.deepcopy(PIN["checker"]),
+        "finish": "token_limit",
+    }
+    result, ext_calls, rev_calls = _run(
+        _article(),
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        extraction_routing=token_limit_extraction,
+    )
+    assert len(ext_calls) == 1
+    assert rev_calls == []
+    _assert_incomplete(result, "token_limit")
