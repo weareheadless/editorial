@@ -1,0 +1,73 @@
+{
+  "schema": "editorial-publication-disabled-replay/1",
+  "reference_article": {
+    "url": "https://www.susimacdonald.com/post/quintana-roo-irregular-developments-playa-del-carmen-buyers",
+    "slug": "quintana-roo-irregular-developments-playa-del-carmen-buyers",
+    "domain": "www.susimacdonald.com",
+    "voice": "susi",
+    "path": "/post/quintana-roo-irregular-developments-playa-del-carmen-buyers"
+  },
+  "publication": {
+    "disabled": true,
+    "policy": {
+      "approval": "owner",
+      "publish": false,
+      "on_unverified": "hold",
+      "min_words": 350,
+      "max_words": 1600,
+      "fact_check_rounds": 2,
+      "max_cost_usd": 0.75,
+      "deadline_seconds": 18000
+    }
+  },
+  "runtime": {
+    "writer": "openai",
+    "allowed_writer_modes": ["openai", "openai-compatible"],
+    "model_calls_in_preflight": false,
+    "publishing_enabled": false
+  },
+  "required_inputs": [
+    {
+      "name": "brief",
+      "file": "brief.json",
+      "stage": "commissioning+writer+review",
+      "contract": "Brief (POST /v1/posts); must match the article identity and keep policy.publish=false"
+    },
+    {
+      "name": "legacy_response",
+      "file": "legacy_response.json",
+      "stage": "commissioning",
+      "contract": "authenticated provider GET response {status: 200, body: research-run/1}"
+    },
+    {
+      "name": "companion_response",
+      "file": "companion_response.json",
+      "stage": "commissioning",
+      "contract": "authenticated provider GET response {status: 200, body: market-intelligence/1} or {status: 404, body: error/1}"
+    },
+    {
+      "name": "trusted_lookup",
+      "file": "lookup.json",
+      "stage": "commissioning",
+      "contract": "trusted research-assessment-lookup/1 response with exactly one eligible assignment for the run"
+    },
+    {
+      "name": "trusted_clock",
+      "file": "trusted_clock.json",
+      "stage": "commissioning",
+      "contract": "host trusted clock capture {\"as_of\": aware ISO-8601 timestamp}"
+    },
+    {
+      "name": "review_pin",
+      "file": "review_pin.json",
+      "stage": "independent_review",
+      "contract": "extraction/claim-review pin {writer:{model,family}, checker:{model,family}} with distinct families and models"
+    },
+    {
+      "name": "required_points",
+      "file": "required_points.json",
+      "stage": "independent_review",
+      "contract": "explicit required material points [{id, description}] for claim-review/1"
+    }
+  ]
+}

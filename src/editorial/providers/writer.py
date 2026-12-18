@@ -1164,6 +1164,7 @@ class OpenAIWriter:
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         providers: list[llm.Provider] | None = None,
         prompts: Prompts | None = None,
+        model_transport: Any | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         # The instruction blocks, as this host has them. A save in the console
@@ -1177,12 +1178,22 @@ class OpenAIWriter:
         # provider explicitly keeps exactly that one, which is what the tests
         # and the fixtures expect.
         self._providers = providers
+        # Opt-in single-call boundary for a host-injected, explicitly authorized
+        # and metered model transport. When absent, the existing provider chain
+        # and its vetted retry/default behaviour are unchanged.
+        self.model_transport = model_transport
+        if model_transport is not None and not _valid_model_transport(model_transport):
+            raise WriterError(
+                "injected model transport must be callable and explicitly authorized and metered"
+            )
         # Which provider actually wrote the last draft. The artifact records
         # this instead of the model that was merely configured: with a chain the
         # two are different whenever the first account was out.
         self.last_model = model
         # The account, elapsed time and skipped providers of the last call.
         self.last_call: llm.CallInfo | None = None
+        self.last_request: dict[str, Any] | None = None
+        self.last_response: dict[str, Any] | None = None
 
     @property
     def providers(self) -> list[llm.Provider]:
@@ -1214,16 +1225,51 @@ class OpenAIWriter:
         and the orchestrator's per-locale deadline is floored above this call
         ceiling.
         """
-        if not self.providers:
-            raise WriterError(
-                "no writer is configured: set EDITORIAL_LLM_API_KEY, or put provider "
-                "keys in /SOCIAL/configs/llm.env"
-            )
         payload = {
             "temperature": 0.4,
             "max_tokens": WRITER_MAX_TOKENS,
             "response_format": {"type": "json_object"},
         }
+        if self.model_transport is not None:
+            request = {
+                "system": system,
+                "user": user,
+                "payload": payload,
+                "model": self.model,
+            }
+            data = _injected_model_call(self.model_transport, request)
+            self.last_request = request
+            self.last_response = data
+            response_model = data.get("model")
+            self.last_model = (
+                str(response_model)
+                if isinstance(response_model, str) and response_model.strip()
+                else f"injected:{self.model or 'transport'}"
+            )
+            self.last_call = None
+            try:
+                content = data["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise WriterError(
+                    "injected model transport response has no message content"
+                ) from exc
+            if not isinstance(content, str) or not content.strip():
+                raise WriterError(
+                    "injected model transport response has no message content"
+                )
+            try:
+                return _json_object(content)
+            except WriterError:
+                raise
+            except ValueError as exc:
+                raise WriterError(
+                    "injected model transport returned non-JSON content"
+                ) from exc
+        if not self.providers:
+            raise WriterError(
+                "no writer is configured: set EDITORIAL_LLM_API_KEY, or put provider "
+                "keys in /SOCIAL/configs/llm.env"
+            )
         last: Exception | None = None
         # A long rewrite over several sources is where an upstream connection
         # drops, and a model asked for a JSON object sometimes returns prose.
@@ -1732,6 +1778,42 @@ class FakeWriter:
             document={"sections": sections},
             editorial={"model": "fake", "writer": "fake"},
         )
+
+
+def _valid_model_transport(transport: Any) -> bool:
+    """Whether an injected writer transport is explicit, authorized and metered.
+
+    A callable alone is not enough: a replay or host must opt in with a
+    transport that declares both properties, so an accidental plain callback or
+    ambient client can never become a silent model call path.
+    """
+    return (
+        callable(transport)
+        and getattr(transport, "authorized", None) is True
+        and getattr(transport, "metered", None) is True
+    )
+
+
+def _injected_model_call(
+    transport: Any, request: dict[str, Any]
+) -> dict[str, Any]:
+    """Exactly one dispatch to an authorized, metered transport; no retry."""
+    if not _valid_model_transport(transport):
+        raise WriterError(
+            "injected model transport is unavailable: expected a callable, "
+            "explicitly authorized and metered transport"
+        )
+    try:
+        data = transport(request)
+    except Exception as exc:  # noqa: BLE001 - host-supplied transport; fail closed
+        detail = str(exc).strip()
+        suffix = f": {detail}" if detail else ""
+        raise WriterError(
+            f"injected model transport failed: {type(exc).__name__}{suffix}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise WriterError("injected model transport returned no completion object")
+    return data
 
 
 def build_writer(settings: Any) -> Writer:
