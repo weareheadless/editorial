@@ -24,9 +24,16 @@ Layout:
     completed_with_gaps_partial_en.json   completed_with_gaps / partial evidence
     unsupported_claims_held_en.json       held with preserved draft / unsupported
     held_needs_input.json                 held with no artifact / needs_input
+    ready_then_evidence_deleted_en.json   ready -> deleted evidence -> held projection
+    published_history_then_evidence_deleted_en.json
+                                          published history + deleted evidence
+                                          -> published envelope, held artifact, refusal
 
 Each sample pairs the request ``brief`` with the served ``envelope`` and the
 per-locale ``artifacts`` readback (``GET /v1/posts/{id}/artifact/{locale}``).
+The retention-projection samples additionally record the raw
+``GET /v1/posts/{id}`` response and state so the envelope projection can be
+compared against the stored post that a posts lookup alone would return.
 All ids and clocks are fixed; no temporary path, host key or runtime stamp is
 written into the fixtures.
 """
@@ -47,6 +54,7 @@ from typing import Any, Iterator
 from fastapi.testclient import TestClient
 
 from editorial import models, orchestrator as orchestrator_module, store as store_module
+from editorial.adapters.base import receipt as adapter_receipt
 from editorial.api import create_app
 from editorial.config import Settings, Token
 from editorial.models import Brief, Claim, Post, PostState, Source
@@ -366,6 +374,218 @@ def run_case(case_id: str, brief: Brief, writer: FakeWriter, work: Path) -> dict
     }
 
 
+class Killed(BaseException):
+    """A deterministic process death used to create a real interrupted publish."""
+
+
+class FixtureReceiptAdapter:
+    """Deterministic filesystem-shaped destination for published fixture history.
+
+    The filesystem adapter embeds the temporary work directory in its receipt
+    URL/detail, which would make a checked-in fixture machine-specific. This
+    adapter goes through the real publish path but returns fixed, sanitized
+    receipt identity.
+    """
+
+    id = "filesystem"
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "available": True,
+            "writes": "quality-wire fixture receipt only",
+        }
+
+    def publish(self, *, post: Post, artifact: models.Artifact, destination: models.Destination):
+        record = adapter_receipt(
+            post=post,
+            artifact=artifact,
+            adapter=self.id,
+            external_id=f"{post.id}/{artifact.locale}",
+            url=f"https://demo.example.test/quality-wire/{post.id}/{artifact.locale}",
+            verified=True,
+            detail={"fixture": "quality-wire", "locale": artifact.locale},
+        )
+        # Receipt.at's default_factory captures the original utcnow, so stamp
+        # the fixed fixture clock explicitly for deterministic checked-in JSON.
+        record.at = models.utcnow()
+        return record
+
+
+def delete_retained_evidence(store: store_module.Store, post: Post) -> None:
+    """Delete the Store rows that hold this post's required retained text."""
+    candidates = list(post.sources)
+    for artifact in post.artifacts.values():
+        candidates.extend(artifact.sources)
+    seen: set[tuple[str, str]] = set()
+    with store._lock, store._conn:
+        for source in candidates:
+            key = ((source.excerpt_digest or "").strip(), source.sha256)
+            if key in seen:
+                continue
+            seen.add(key)
+            if source.excerpt_digest:
+                store._conn.execute(
+                    "DELETE FROM source_excerpts WHERE digest = ?",
+                    (source.excerpt_digest,),
+                )
+            elif source.sha256:
+                store._conn.execute(
+                    "DELETE FROM source_texts WHERE sha256 = ?",
+                    (source.sha256,),
+                )
+
+
+def db_snapshot(store: store_module.Store) -> dict[str, list[tuple[Any, ...]]]:
+    tables = (
+        "posts",
+        "artifacts",
+        "jobs",
+        "events",
+        "receipts",
+        "source_excerpts",
+        "source_texts",
+    )
+    snapshot: dict[str, list[tuple[Any, ...]]] = {}
+    with store._lock:
+        for table in tables:
+            rows = store._conn.execute(f"SELECT * FROM {table}").fetchall()
+            snapshot[table] = [tuple(row) for row in rows]
+    return snapshot
+
+
+def run_retention_case(case_id: str, kind: str, work: Path) -> dict[str, Any]:
+    """Run a real generation, delete Store evidence, then serve GET endpoints.
+
+    Read-only observation is proved by a full DB snapshot before and after the
+    HTTP reads: no posts, artifacts, jobs, events, receipts or source rows may
+    change. The raw GET /v1/posts response is returned beside the projected
+    GET /v1/generations response so consumers can compare them directly.
+    """
+    published = kind == "published_history"
+    settings = _settings(work)
+    app = create_app(settings, start_worker=False)
+    store = app.state.store
+    policy = {
+        "approval": "none",
+        "publish": published,
+        "min_words": 40,
+        "max_words": 1600,
+        "fact_check_rounds": 0,
+        "on_unverified": "hold",
+        "max_cost_usd": 0.75,
+        "deadline_seconds": 18000,
+    }
+    brief = make_brief(case_id, locales=["en"], policy=policy)
+    post = Post(
+        id=f"post_quality_wire_{case_id}",
+        tenant=brief.tenant,
+        state=PostState.QUEUED,
+        brief=brief,
+        authority={"publish": published, "actor": "fixture-reader"},
+        delivery={"state": "pending"},
+        created_at=CLOCK,
+        updated_at=CLOCK,
+    )
+    store.create_post(post, idempotency_key=brief.idempotency_key)
+    store.enqueue(f"job_quality_wire_{case_id}", post.id)
+    app.state.orchestrator.writer = FakeWriter()
+    app.state.orchestrator.adapters._adapters["filesystem"] = FixtureReceiptAdapter()
+
+    if published:
+        # A real interrupted publish: the destination receipt is committed and
+        # then the process dies before the artifact status is flipped to
+        # `published`. Resuming completes publication from that receipt, so
+        # the truthful published history carries a receipt and delivery but a
+        # stale verified artifact clearance that later evidence loss must
+        # withdraw in observation.
+        original_add_receipt = store.add_receipt
+
+        def crashing_add_receipt(value: models.Receipt) -> None:
+            original_add_receipt(value)
+            raise Killed()
+
+        store.add_receipt = crashing_add_receipt  # type: ignore[method-assign]
+        try:
+            try:
+                app.state.orchestrator.run(post.id)
+            except Killed:
+                pass
+            else:
+                raise AssertionError("published fixture did not interrupt after receipt")
+        finally:
+            store.add_receipt = original_add_receipt  # type: ignore[method-assign]
+        interrupted = store.get_post(post.id)
+        assert interrupted is not None and interrupted.state == PostState.PUBLISHING
+        completed = app.state.orchestrator.run(post.id)
+    else:
+        completed = app.state.orchestrator.run(post.id)
+
+    expected_state = PostState.PUBLISHED if published else PostState.READY
+    assert completed.state == expected_state, completed.error
+    assert completed.artifacts["en"].status == "verified"
+    delete_retained_evidence(store, completed)
+    before = db_snapshot(store)
+
+    headers = {"authorization": f"Bearer {TOKEN}"}
+    with TestClient(app) as client:
+        raw_response = client.get(f"/v1/posts/{post.id}", headers=headers)
+        assert raw_response.status_code == 200, raw_response.text
+        raw_post = raw_response.json()
+
+        envelope_response = client.get(f"/v1/generations/{post.id}", headers=headers)
+        assert envelope_response.status_code == 200, envelope_response.text
+        envelope = envelope_response.json()
+        repeated = client.get(f"/v1/generations/{post.id}", headers=headers)
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json() == envelope
+
+        artifacts: dict[str, Any] = {}
+        for locale in sorted(completed.artifacts):
+            response = client.get(
+                f"/v1/posts/{post.id}/artifact/{locale}", headers=headers
+            )
+            assert response.status_code == 200, response.text
+            artifacts[locale] = response.json()
+
+    assert db_snapshot(store) == before, "observation wrote to the Store"
+    refusal = envelope.get("refusal") or {}
+    assert refusal.get("reason") == "evidence_unavailable"
+    assert refusal.get("retryable") is False
+    assert envelope["nextActions"] == ["read_artifact"]
+    assert not ({"retry", "deliver", "publish", "approve"} & set(envelope["nextActions"]))
+    assert all(row["status"] != "verified" for row in envelope["artifacts"])
+    manifest_artifacts = {
+        row["locale"]: row["status"] for row in envelope["artifacts"]
+    }
+    raw_artifacts = {
+        locale: artifact["status"] for locale, artifact in sorted(raw_post["artifacts"].items())
+    }
+    if published:
+        assert raw_post["state"] == "published"
+        assert envelope["state"] == "published"
+        assert envelope["delivery"]["state"] == "delivered"
+        assert envelope["delivery"]["receipts"]
+        assert raw_post["receipts"]
+        assert manifest_artifacts["en"] == "held"
+        assert raw_artifacts["en"] == "verified"
+    else:
+        assert raw_post["state"] == "ready"
+        assert envelope["state"] == "held"
+        assert envelope["outcome"] == "held"
+        assert manifest_artifacts["en"] == "held"
+        assert raw_artifacts["en"] == "verified"
+    return {
+        "brief": brief.model_dump(mode="json"),
+        "envelope": envelope,
+        "artifacts": artifacts,
+        "raw_post": raw_post,
+        "post_state": raw_post["state"],
+        "manifest_artifacts": manifest_artifacts,
+        "raw_artifacts": raw_artifacts,
+    }
+
+
 def case_specs() -> list[dict[str, Any]]:
     return [
         {
@@ -429,6 +649,25 @@ def case_specs() -> list[dict[str, Any]]:
             ),
             "writer": FakeWriter(),
         },
+        {
+            "case_id": "ready_then_evidence_deleted_en",
+            "description": (
+                "A real ready/verified generation after its retained Store rows are "
+                "deleted: raw /posts stays ready, GET /generations projects held "
+                "with held artifact and evidence_unavailable refusal."
+            ),
+            "retention": "ready",
+        },
+        {
+            "case_id": "published_history_then_evidence_deleted_en",
+            "description": (
+                "Real published history (receipt and delivery retained) after its "
+                "retained Store rows are deleted: raw /posts stays published, GET "
+                "/generations keeps published history but projects the artifact held "
+                "with evidence_unavailable refusal and no deliver action."
+            ),
+            "retention": "published_history",
+        },
     ]
 
 
@@ -448,34 +687,71 @@ def build_fixture_files() -> dict[str, dict[str, Any]]:
                 case_id = spec["case_id"]
                 run_dir = work / "runs" / case_id
                 run_dir.mkdir(parents=True, exist_ok=True)
-                result = run_case(case_id, spec["brief"], spec["writer"], run_dir)
-                envelope = result["envelope"]
-                artifacts = result["artifacts"]
-                expectations = {
-                    "postState": result["post_state"],
-                    "outcome": envelope["outcome"],
-                    "artifactsAvailable": envelope["artifactsAvailable"],
-                    "evidenceStatus": envelope["evidence"]["status"],
-                    "deliveryState": envelope["delivery"]["state"],
-                    "locales": sorted(artifacts),
-                    "artifactStatuses": {
-                        locale: artifact["status"]
-                        for locale, artifact in sorted(artifacts.items())
-                    },
-                    "artifactEvidenceStatuses": {
-                        locale: (artifact.get("evidence") or {}).get("status", "")
-                        for locale, artifact in sorted(artifacts.items())
-                    },
-                }
-                sample = {
-                    "schemaVersion": SCHEMA_SAMPLE,
-                    "caseId": case_id,
-                    "description": spec["description"],
-                    "brief": result["brief"],
-                    "envelope": envelope,
-                    "artifacts": artifacts,
-                    "expect": expectations,
-                }
+                if spec.get("retention"):
+                    result = run_retention_case(case_id, spec["retention"], run_dir)
+                    envelope = result["envelope"]
+                    artifacts = result["artifacts"]
+                    refusal = envelope.get("refusal") or {}
+                    expectations = {
+                        "postState": result["post_state"],
+                        "rawPostState": result["raw_post"]["state"],
+                        "envelopeState": envelope["state"],
+                        "envelopeRefusalReason": refusal.get("reason", ""),
+                        "envelopeRefusalRetryable": refusal.get("retryable"),
+                        "envelopeNextActions": envelope["nextActions"],
+                        "outcome": envelope["outcome"],
+                        "artifactsAvailable": envelope["artifactsAvailable"],
+                        "evidenceStatus": envelope["evidence"]["status"],
+                        "deliveryState": envelope["delivery"]["state"],
+                        "locales": sorted(artifacts),
+                        "artifactStatuses": result["manifest_artifacts"],
+                        "rawArtifactStatuses": result["raw_artifacts"],
+                        "artifactEvidenceStatuses": {
+                            locale: (artifact.get("evidence") or {}).get("status", "")
+                            for locale, artifact in sorted(artifacts.items())
+                        },
+                    }
+                    sample = {
+                        "schemaVersion": SCHEMA_SAMPLE,
+                        "caseId": case_id,
+                        "description": spec["description"],
+                        "brief": result["brief"],
+                        "rawPost": result["raw_post"],
+                        "rawPostState": result["raw_post"]["state"],
+                        "envelope": envelope,
+                        "envelopeRefusal": refusal,
+                        "artifacts": artifacts,
+                        "expect": expectations,
+                    }
+                else:
+                    result = run_case(case_id, spec["brief"], spec["writer"], run_dir)
+                    envelope = result["envelope"]
+                    artifacts = result["artifacts"]
+                    expectations = {
+                        "postState": result["post_state"],
+                        "outcome": envelope["outcome"],
+                        "artifactsAvailable": envelope["artifactsAvailable"],
+                        "evidenceStatus": envelope["evidence"]["status"],
+                        "deliveryState": envelope["delivery"]["state"],
+                        "locales": sorted(artifacts),
+                        "artifactStatuses": {
+                            locale: artifact["status"]
+                            for locale, artifact in sorted(artifacts.items())
+                        },
+                        "artifactEvidenceStatuses": {
+                            locale: (artifact.get("evidence") or {}).get("status", "")
+                            for locale, artifact in sorted(artifacts.items())
+                        },
+                    }
+                    sample = {
+                        "schemaVersion": SCHEMA_SAMPLE,
+                        "caseId": case_id,
+                        "description": spec["description"],
+                        "brief": result["brief"],
+                        "envelope": envelope,
+                        "artifacts": artifacts,
+                        "expect": expectations,
+                    }
                 filename = f"{case_id}.json"
                 files[filename] = sample
                 manifest_cases.append(
@@ -510,6 +786,9 @@ def build_fixture_files() -> dict[str, dict[str, Any]]:
                     "Served serialization: envelope is GET /v1/generations/{id}; each artifact is GET /v1/posts/{id}/artifact/{locale}.",
                     "A held preserved draft (unsupported_claims_held_en) has content_hash empty because the pipeline holds it before hashing; its artifact.evidence is {} while post.evidence carries the aggregate unsupported count, as served.",
                     "A held post with no artifact (held_needs_input) has delivery.state pending from creation, outcome needs_input and evidence.status none.",
+                    "Retention-projection samples pair the raw GET /v1/posts/{id} response (rawPost/rawPostState) with the projected GET /v1/generations/{id} response and envelopeRefusal; the raw stored post is unchanged by observation.",
+                    "ready_then_evidence_deleted_en: after the Store source rows are deleted, /posts still shows ready/verified while /generations projects state held, artifact status held, refusal reason evidence_unavailable and nextActions read_artifact only (no publish, approve, retry or deliver).",
+                    "published_history_then_evidence_deleted_en: the real published history retains its receipt and delivered state; /posts still shows published/verified artifact clearance, while /generations keeps state published and delivery receipts but projects the artifact held with the evidence_unavailable refusal and read_artifact only.",
                 ],
                 "files": {
                     "evidence": "evidence.json",
@@ -552,7 +831,7 @@ def test_fixture_bundle_is_valid_and_references_are_authentic():
     assert manifest["schemaVersion"] == SCHEMA_SET
     assert manifest["offline"] is True
     assert manifest["reproducibleCommand"] == REPRO_COMMAND
-    assert len(manifest["cases"]) == 5
+    assert len(manifest["cases"]) == 7
 
     for entry in manifest["cases"]:
         sample = files[entry["file"]]
@@ -643,6 +922,53 @@ def test_fixture_cases_cover_the_contracted_results():
     assert held["envelope"]["evidence"]["status"] == "none"
     assert held["envelope"]["error"]
     assert held["envelope"]["nextActions"] == ["retry", "read_artifact"]
+
+
+def test_retention_projection_fixtures_pair_raw_post_and_projected_envelope():
+    files = build_fixture_files()
+    by_id = {
+        entry["caseId"]: files[entry["file"]]
+        for entry in files["manifest.json"]["cases"]
+    }
+    forbidden_actions = {"retry", "deliver", "publish", "approve"}
+
+    ready = by_id["ready_then_evidence_deleted_en"]
+    assert ready["rawPostState"] == "ready"
+    assert ready["rawPost"]["state"] == "ready"
+    assert ready["rawPost"]["artifacts"]["en"]["status"] == "verified"
+    assert ready["envelope"]["state"] == "held"
+    assert ready["envelope"]["outcome"] == "held"
+    assert ready["envelope"]["artifacts"][0]["status"] == "held"
+    assert ready["envelope"]["refusal"]["reason"] == "evidence_unavailable"
+    assert ready["envelope"]["refusal"]["retryable"] is False
+    assert ready["envelopeRefusal"] == ready["envelope"]["refusal"]
+    assert ready["envelope"]["nextActions"] == ["read_artifact"]
+    assert not (forbidden_actions & set(ready["envelope"]["nextActions"]))
+    assert ready["expect"]["rawPostState"] == "ready"
+    assert ready["expect"]["envelopeState"] == "held"
+    assert ready["expect"]["rawArtifactStatuses"] == {"en": "verified"}
+    assert ready["expect"]["artifactStatuses"] == {"en": "held"}
+
+    published = by_id["published_history_then_evidence_deleted_en"]
+    assert published["rawPostState"] == "published"
+    assert published["rawPost"]["state"] == "published"
+    assert published["rawPost"]["artifacts"]["en"]["status"] == "verified"
+    assert published["rawPost"]["delivery"]["state"] == "delivered"
+    assert published["rawPost"]["receipts"]
+    assert published["envelope"]["state"] == "published"
+    assert published["envelope"]["outcome"] == "completed"
+    assert published["envelope"]["artifacts"][0]["status"] == "held"
+    assert published["envelope"]["delivery"]["state"] == "delivered"
+    assert published["envelope"]["delivery"]["receipts"]
+    assert published["envelope"]["refusal"]["reason"] == "evidence_unavailable"
+    assert published["envelope"]["refusal"]["retryable"] is False
+    assert published["envelopeRefusal"] == published["envelope"]["refusal"]
+    assert published["envelope"]["nextActions"] == ["read_artifact"]
+    assert not (forbidden_actions & set(published["envelope"]["nextActions"]))
+    assert published["expect"]["rawPostState"] == "published"
+    assert published["expect"]["envelopeState"] == "published"
+    assert published["expect"]["rawArtifactStatuses"] == {"en": "verified"}
+    assert published["expect"]["artifactStatuses"] == {"en": "held"}
 
 
 def main(argv: list[str] | None = None) -> int:

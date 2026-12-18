@@ -1,0 +1,782 @@
+{
+  "schemaVersion": "quality-wire-sample/1",
+  "caseId": "ready_then_evidence_deleted_en",
+  "description": "A real ready/verified generation after its retained Store rows are deleted: raw /posts stays ready, GET /generations projects held with held artifact and evidence_unavailable refusal.",
+  "brief": {
+    "tenant": "quality-wire-demo",
+    "destination": {
+      "adapter": "filesystem",
+      "site_id": "quality-wire-demo",
+      "domain": "demo.example.test",
+      "config": {},
+      "collection": null
+    },
+    "mode": "brief",
+    "format": "article",
+    "deliverable": "article",
+    "parent_artifact_hash": "",
+    "locales": [
+      "en"
+    ],
+    "topic": {
+      "question": "What changed in Tulum condo prices in 2026?",
+      "angle": "The price correction is real; the rental case is not better.",
+      "primary_keyword": "tulum condo prices 2026",
+      "cluster": "tulum-prices",
+      "notes": ""
+    },
+    "business": {
+      "name": "Demo Quality Wire",
+      "domain": "demo.example.test",
+      "audience": "buyers tracking Tulum inventory",
+      "topics": [
+        "Tulum condo prices"
+      ],
+      "services": [
+        "market notes"
+      ],
+      "location": "Tulum, Mexico",
+      "locale": "en",
+      "identity": "",
+      "voice_sample": "",
+      "voice_basis": "none"
+    },
+    "requirements": {
+      "action": "",
+      "why_now": "",
+      "must_link": []
+    },
+    "evidence": {
+      "source_urls": [],
+      "bundle_path": "tests/fixtures/quality_wire/evidence.json",
+      "manifest_hash": "",
+      "min_sources": 1,
+      "context": ""
+    },
+    "voice": "susi",
+    "target": {
+      "mode": "new",
+      "url": "",
+      "external_id": ""
+    },
+    "social": {
+      "channel": "facebook_page",
+      "copy_by_locale": {},
+      "images": [],
+      "image": {
+        "asset_id": "",
+        "provenance": "none",
+        "credit": "",
+        "alt": ""
+      },
+      "representation": "commentary",
+      "subject": "",
+      "page_url": "",
+      "claims": [],
+      "research": []
+    },
+    "policy": {
+      "approval": "none",
+      "publish": false,
+      "min_words": 40,
+      "max_words": 1600,
+      "fact_check_rounds": 0,
+      "on_unverified": "hold",
+      "max_cost_usd": 0.75,
+      "deadline_seconds": 18000
+    },
+    "idempotency_key": "quality-wire-ready_then_evidence_deleted_en",
+    "callback_url": "",
+    "metadata": {}
+  },
+  "rawPost": {
+    "id": "post_quality_wire_ready_then_evidence_deleted_en",
+    "tenant": "quality-wire-demo",
+    "state": "ready",
+    "brief": {
+      "tenant": "quality-wire-demo",
+      "destination": {
+        "adapter": "filesystem",
+        "site_id": "quality-wire-demo",
+        "domain": "demo.example.test",
+        "config": {},
+        "collection": null
+      },
+      "mode": "brief",
+      "format": "article",
+      "deliverable": "article",
+      "parent_artifact_hash": "",
+      "locales": [
+        "en"
+      ],
+      "topic": {
+        "question": "What changed in Tulum condo prices in 2026?",
+        "angle": "The price correction is real; the rental case is not better.",
+        "primary_keyword": "tulum condo prices 2026",
+        "cluster": "tulum-prices",
+        "notes": ""
+      },
+      "business": {
+        "name": "Demo Quality Wire",
+        "domain": "demo.example.test",
+        "audience": "buyers tracking Tulum inventory",
+        "topics": [
+          "Tulum condo prices"
+        ],
+        "services": [
+          "market notes"
+        ],
+        "location": "Tulum, Mexico",
+        "locale": "en",
+        "identity": "",
+        "voice_sample": "",
+        "voice_basis": "none"
+      },
+      "requirements": {
+        "action": "",
+        "why_now": "",
+        "must_link": []
+      },
+      "evidence": {
+        "source_urls": [],
+        "bundle_path": "tests/fixtures/quality_wire/evidence.json",
+        "manifest_hash": "",
+        "min_sources": 1,
+        "context": ""
+      },
+      "voice": "susi",
+      "target": {
+        "mode": "new",
+        "url": "",
+        "external_id": ""
+      },
+      "social": {
+        "channel": "facebook_page",
+        "copy_by_locale": {},
+        "images": [],
+        "image": {
+          "asset_id": "",
+          "provenance": "none",
+          "credit": "",
+          "alt": ""
+        },
+        "representation": "commentary",
+        "subject": "",
+        "page_url": "",
+        "claims": [],
+        "research": []
+      },
+      "policy": {
+        "approval": "none",
+        "publish": false,
+        "min_words": 40,
+        "max_words": 1600,
+        "fact_check_rounds": 0,
+        "on_unverified": "hold",
+        "max_cost_usd": 0.75,
+        "deadline_seconds": 18000
+      },
+      "idempotency_key": "quality-wire-ready_then_evidence_deleted_en",
+      "callback_url": "",
+      "metadata": {}
+    },
+    "artifacts": {
+      "en": {
+        "id": "art_post_quality_wire_ready_then_evidence_deleted_en_en_r1",
+        "post_id": "post_quality_wire_ready_then_evidence_deleted_en",
+        "locale": "en",
+        "revision": 1,
+        "status": "verified",
+        "deliverable": "article",
+        "role": "original",
+        "parent_hash": "",
+        "document": {
+          "schemaVersion": "deliverable/1",
+          "kind": "article",
+          "locale": "en",
+          "title": "What changed in tulum condo prices in 2026",
+          "dek": "The price correction is real; the rental case is not better.",
+          "slug": "what-changed-in-tulum-condo-prices-in-2026",
+          "body_markdown": "The price correction is real; the rental case is not better.\n\n## Demo Wire: Tulum price correction\n\nAverage condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. [Demo Wire: Tulum price correction](https://evidence.example.test/tulum-prices)\n\n## Demo Wire: Tulum supply and registration\n\nNo new tourism registrations were recorded for Tulum after August 2026. [Demo Wire: Tulum supply and registration](https://evidence.example.test/tulum-supply)\n\nWhat this changes for the reader is a narrower set of questions to verify before acting. The evidence above does not support a stronger conclusion.",
+          "outline": [
+            "Demo Wire: Tulum price correction",
+            "Demo Wire: Tulum supply and registration"
+          ],
+          "excerpt": "The price correction is real; the rental case is not better.",
+          "meta_title": "What changed in tulum condo prices in 2026",
+          "meta_description": "The price correction is real; the rental case is not better.",
+          "primary_keyword": "tulum condo prices 2026",
+          "tags": [
+            "tulum-prices"
+          ],
+          "category": "",
+          "quote_pull": "",
+          "sources": [
+            {
+              "id": "src_wire_prices",
+              "url": "https://evidence.example.test/tulum-prices",
+              "sha256": "sha256:082bbac43c9cb6acd5f41e4ef5596e3422056ea9a8aaf59c8e6eb4fbf1ddb8f0"
+            },
+            {
+              "id": "src_wire_supply",
+              "url": "https://evidence.example.test/tulum-supply",
+              "sha256": "sha256:f9a76fcc08aadd24c7a6d11ae1f4667eb50e2b50c645bb0dae6b8c6614df974e"
+            }
+          ],
+          "claims": [
+            {
+              "text": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+              "quote": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+              "source_id": "src_wire_prices",
+              "verdict": "supported",
+              "support": "supported"
+            },
+            {
+              "text": "No new tourism registrations were recorded for Tulum after August 2026.",
+              "quote": "No new tourism registrations were recorded for Tulum after August 2026.",
+              "source_id": "src_wire_supply",
+              "verdict": "supported",
+              "support": "supported"
+            }
+          ],
+          "assets": []
+        },
+        "evidence": {
+          "status": "supported",
+          "supported": 2,
+          "unassessed": 0,
+          "unsupported": 0,
+          "needs_input": []
+        },
+        "title": "What changed in tulum condo prices in 2026",
+        "dek": "The price correction is real; the rental case is not better.",
+        "slug": "what-changed-in-tulum-condo-prices-in-2026",
+        "body_markdown": "The price correction is real; the rental case is not better.\n\n## Demo Wire: Tulum price correction\n\nAverage condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. [Demo Wire: Tulum price correction](https://evidence.example.test/tulum-prices)\n\n## Demo Wire: Tulum supply and registration\n\nNo new tourism registrations were recorded for Tulum after August 2026. [Demo Wire: Tulum supply and registration](https://evidence.example.test/tulum-supply)\n\nWhat this changes for the reader is a narrower set of questions to verify before acting. The evidence above does not support a stronger conclusion.",
+        "outline": [
+          "Demo Wire: Tulum price correction",
+          "Demo Wire: Tulum supply and registration"
+        ],
+        "excerpt": "The price correction is real; the rental case is not better.",
+        "meta_title": "What changed in tulum condo prices in 2026",
+        "meta_description": "The price correction is real; the rental case is not better.",
+        "primary_keyword": "tulum condo prices 2026",
+        "tags": [
+          "tulum-prices"
+        ],
+        "category": "",
+        "quote_pull": "",
+        "sources": [
+          {
+            "id": "src_wire_prices",
+            "url": "https://evidence.example.test/tulum-prices",
+            "final_url": "https://evidence.example.test/tulum-prices",
+            "title": "Demo Wire: Tulum price correction",
+            "publisher": "Demo Wire",
+            "published_at": "2026-11-09",
+            "fetched_at": "2026-12-17T12:00:00+00:00",
+            "sha256": "sha256:082bbac43c9cb6acd5f41e4ef5596e3422056ea9a8aaf59c8e6eb4fbf1ddb8f0",
+            "passages": [
+              "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. Sales roughly halved over the same period. Gross rental yields reported by owners sit between 0 and 5 percent, while monthly condominium fees run about 29 percent above the comparison market. The dataset covers completed units only and excludes pre-construction contracts that were never delivered."
+            ],
+            "passage_ids": []
+          },
+          {
+            "id": "src_wire_supply",
+            "url": "https://evidence.example.test/tulum-supply",
+            "final_url": "https://evidence.example.test/tulum-supply",
+            "title": "Demo Wire: Tulum supply and registration",
+            "publisher": "Demo Wire",
+            "published_at": "2026-11-08",
+            "fetched_at": "2026-12-17T12:00:00+00:00",
+            "sha256": "sha256:f9a76fcc08aadd24c7a6d11ae1f4667eb50e2b50c645bb0dae6b8c6614df974e",
+            "passages": [
+              "No new tourism registrations were recorded for Tulum after August 2026. About 96 percent of registered units are already completed. The registry does not include projects that are still marketing lots, so the measure understates supply that is not yet legally sellable. Buyers should verify a project's registration before treating a listed price as a market price."
+            ],
+            "passage_ids": []
+          }
+        ],
+        "claims": [
+          {
+            "text": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+            "quote": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+            "source_id": "src_wire_prices",
+            "verdict": "supported",
+            "note": "",
+            "quote_status": "verbatim",
+            "support": "supported"
+          },
+          {
+            "text": "No new tourism registrations were recorded for Tulum after August 2026.",
+            "quote": "No new tourism registrations were recorded for Tulum after August 2026.",
+            "source_id": "src_wire_supply",
+            "verdict": "supported",
+            "note": "",
+            "quote_status": "verbatim",
+            "support": "supported"
+          }
+        ],
+        "coverage": {
+          "disposition": "new",
+          "existing_post_id": "",
+          "existing_url": "",
+          "similarity": 0.0,
+          "rationale": "No existing post is close enough (best 0.00 < 0.55); this is a new URL."
+        },
+        "assets": [],
+        "social": null,
+        "schema_hint": {},
+        "editorial": {
+          "model": "fake",
+          "writer": "fake",
+          "question": "What changed in Tulum condo prices in 2026?",
+          "angle": "The price correction is real; the rental case is not better.",
+          "started_at": "2026-12-17T12:00:00+00:00",
+          "finished_at": "2026-12-17T12:00:00+00:00"
+        },
+        "content_hash": "sha256:764e6795b11642251a571a1200072abe54dd0889bea1f69e65c7296e4441a15d"
+      }
+    },
+    "receipts": [],
+    "error": "",
+    "refusal": {},
+    "outcome": "completed",
+    "evidence": {
+      "status": "supported",
+      "supported": 2,
+      "unassessed": 0,
+      "unsupported": 0,
+      "needs_input": [],
+      "advisory": [],
+      "locales": {
+        "en": {
+          "status": "supported",
+          "supported": 2,
+          "unassessed": 0,
+          "unsupported": 0,
+          "needs_input": []
+        }
+      }
+    },
+    "delivery": {
+      "state": "not_requested"
+    },
+    "authority": {
+      "publish": false,
+      "actor": "fixture-reader"
+    },
+    "sources": [
+      {
+        "id": "src_wire_prices",
+        "url": "https://evidence.example.test/tulum-prices",
+        "final_url": "https://evidence.example.test/tulum-prices",
+        "title": "Demo Wire: Tulum price correction",
+        "publisher": "Demo Wire",
+        "published_at": "2026-11-09",
+        "fetched_at": "2026-12-17T12:00:00+00:00",
+        "sha256": "sha256:082bbac43c9cb6acd5f41e4ef5596e3422056ea9a8aaf59c8e6eb4fbf1ddb8f0",
+        "passages": [
+          "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. Sales roughly halved over the same period. Gross rental yields reported by owners sit between 0 and 5 percent, while monthly condominium fees run about 29 percent above the comparison market. The dataset covers completed units only and excludes pre-construction contracts that were never delivered."
+        ],
+        "passage_ids": []
+      },
+      {
+        "id": "src_wire_supply",
+        "url": "https://evidence.example.test/tulum-supply",
+        "final_url": "https://evidence.example.test/tulum-supply",
+        "title": "Demo Wire: Tulum supply and registration",
+        "publisher": "Demo Wire",
+        "published_at": "2026-11-08",
+        "fetched_at": "2026-12-17T12:00:00+00:00",
+        "sha256": "sha256:f9a76fcc08aadd24c7a6d11ae1f4667eb50e2b50c645bb0dae6b8c6614df974e",
+        "passages": [
+          "No new tourism registrations were recorded for Tulum after August 2026. About 96 percent of registered units are already completed. The registry does not include projects that are still marketing lots, so the measure understates supply that is not yet legally sellable. Buyers should verify a project's registration before treating a listed price as a market price."
+        ],
+        "passage_ids": []
+      }
+    ],
+    "evidence_source": {},
+    "created_at": "2026-12-17T12:00:00Z",
+    "updated_at": "2026-12-17T12:00:00Z",
+    "approval": {},
+    "events": [
+      {
+        "type": "state.planning",
+        "data": {},
+        "at": "2026-12-17T12:00:00+00:00"
+      },
+      {
+        "type": "coverage.decided",
+        "data": {
+          "disposition": "new",
+          "existing_post_id": "",
+          "existing_url": "",
+          "similarity": 0.0,
+          "rationale": "No existing post is close enough (best 0.00 < 0.55); this is a new URL."
+        },
+        "at": "2026-12-17T12:00:00+00:00"
+      },
+      {
+        "type": "state.researching",
+        "data": {},
+        "at": "2026-12-17T12:00:00+00:00"
+      },
+      {
+        "type": "research.done",
+        "data": {
+          "sources": [
+            {
+              "id": "src_wire_prices",
+              "url": "https://evidence.example.test/tulum-prices",
+              "title": "Demo Wire: Tulum price correction"
+            },
+            {
+              "id": "src_wire_supply",
+              "url": "https://evidence.example.test/tulum-supply",
+              "title": "Demo Wire: Tulum supply and registration"
+            }
+          ],
+          "errors": []
+        },
+        "at": "2026-12-17T12:00:00+00:00"
+      },
+      {
+        "type": "state.drafting",
+        "data": {},
+        "at": "2026-12-17T12:00:00+00:00"
+      },
+      {
+        "type": "state.verifying",
+        "data": {},
+        "at": "2026-12-17T12:00:00+00:00"
+      },
+      {
+        "type": "verification.pass",
+        "data": {
+          "locale": "en",
+          "round": 0,
+          "issues": 0,
+          "unsupported": []
+        },
+        "at": "2026-12-17T12:00:00+00:00"
+      },
+      {
+        "type": "artifact.verified",
+        "data": {
+          "locale": "en",
+          "revision": 1,
+          "content_hash": "sha256:764e6795b11642251a571a1200072abe54dd0889bea1f69e65c7296e4441a15d",
+          "claims": 2,
+          "unassessed": 0,
+          "words": 96
+        },
+        "at": "2026-12-17T12:00:00+00:00"
+      },
+      {
+        "type": "state.ready",
+        "data": {},
+        "at": "2026-12-17T12:00:00+00:00"
+      }
+    ],
+    "job": {
+      "id": "job_quality_wire_ready_then_evidence_deleted_en",
+      "post_id": "post_quality_wire_ready_then_evidence_deleted_en",
+      "state": "queued",
+      "attempts": 0,
+      "available_at": "2026-12-17T12:00:00+00:00",
+      "lease_until": "",
+      "error": ""
+    }
+  },
+  "rawPostState": "ready",
+  "envelope": {
+    "schemaVersion": "generation/1",
+    "requestId": "post_quality_wire_ready_then_evidence_deleted_en",
+    "tenant": "quality-wire-demo",
+    "state": "held",
+    "outcome": "held",
+    "artifactsAvailable": true,
+    "artifacts": [
+      {
+        "locale": "en",
+        "deliverable": "article",
+        "role": "original",
+        "parentRevision": "",
+        "hash": "sha256:764e6795b11642251a571a1200072abe54dd0889bea1f69e65c7296e4441a15d",
+        "status": "held",
+        "revision": 1,
+        "document": {
+          "schemaVersion": "deliverable/1",
+          "kind": "article",
+          "locale": "en",
+          "title": "What changed in tulum condo prices in 2026",
+          "dek": "The price correction is real; the rental case is not better.",
+          "slug": "what-changed-in-tulum-condo-prices-in-2026",
+          "body_markdown": "The price correction is real; the rental case is not better.\n\n## Demo Wire: Tulum price correction\n\nAverage condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. [Demo Wire: Tulum price correction](https://evidence.example.test/tulum-prices)\n\n## Demo Wire: Tulum supply and registration\n\nNo new tourism registrations were recorded for Tulum after August 2026. [Demo Wire: Tulum supply and registration](https://evidence.example.test/tulum-supply)\n\nWhat this changes for the reader is a narrower set of questions to verify before acting. The evidence above does not support a stronger conclusion.",
+          "outline": [
+            "Demo Wire: Tulum price correction",
+            "Demo Wire: Tulum supply and registration"
+          ],
+          "excerpt": "The price correction is real; the rental case is not better.",
+          "meta_title": "What changed in tulum condo prices in 2026",
+          "meta_description": "The price correction is real; the rental case is not better.",
+          "primary_keyword": "tulum condo prices 2026",
+          "tags": [
+            "tulum-prices"
+          ],
+          "category": "",
+          "quote_pull": "",
+          "sources": [
+            {
+              "id": "src_wire_prices",
+              "url": "https://evidence.example.test/tulum-prices",
+              "sha256": "sha256:082bbac43c9cb6acd5f41e4ef5596e3422056ea9a8aaf59c8e6eb4fbf1ddb8f0"
+            },
+            {
+              "id": "src_wire_supply",
+              "url": "https://evidence.example.test/tulum-supply",
+              "sha256": "sha256:f9a76fcc08aadd24c7a6d11ae1f4667eb50e2b50c645bb0dae6b8c6614df974e"
+            }
+          ],
+          "claims": [
+            {
+              "text": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+              "quote": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+              "source_id": "src_wire_prices",
+              "verdict": "supported",
+              "support": "supported"
+            },
+            {
+              "text": "No new tourism registrations were recorded for Tulum after August 2026.",
+              "quote": "No new tourism registrations were recorded for Tulum after August 2026.",
+              "source_id": "src_wire_supply",
+              "verdict": "supported",
+              "support": "supported"
+            }
+          ],
+          "assets": []
+        }
+      }
+    ],
+    "evidence": {
+      "status": "supported",
+      "supported": 2,
+      "unassessed": 0,
+      "unsupported": 0,
+      "needs_input": [],
+      "advisory": [],
+      "locales": {
+        "en": {
+          "status": "supported",
+          "supported": 2,
+          "unassessed": 0,
+          "unsupported": 0,
+          "needs_input": []
+        }
+      }
+    },
+    "evidenceSource": null,
+    "delivery": {
+      "state": "not_requested"
+    },
+    "error": "retained source evidence is missing or corrupt for 2 source(s) (src_wire_prices, src_wire_supply); this work cannot be verified or published",
+    "nextActions": [
+      "read_artifact"
+    ],
+    "refusal": {
+      "decision": "refuse",
+      "reason": "evidence_unavailable",
+      "retryable": false,
+      "rationale": "retained source evidence is missing or corrupt for 2 source(s) (src_wire_prices, src_wire_supply); this work cannot be verified or published",
+      "stage": "generation.observe"
+    }
+  },
+  "envelopeRefusal": {
+    "decision": "refuse",
+    "reason": "evidence_unavailable",
+    "retryable": false,
+    "rationale": "retained source evidence is missing or corrupt for 2 source(s) (src_wire_prices, src_wire_supply); this work cannot be verified or published",
+    "stage": "generation.observe"
+  },
+  "artifacts": {
+    "en": {
+      "id": "art_post_quality_wire_ready_then_evidence_deleted_en_en_r1",
+      "post_id": "post_quality_wire_ready_then_evidence_deleted_en",
+      "locale": "en",
+      "revision": 1,
+      "status": "verified",
+      "deliverable": "article",
+      "role": "original",
+      "parent_hash": "",
+      "document": {
+        "schemaVersion": "deliverable/1",
+        "kind": "article",
+        "locale": "en",
+        "title": "What changed in tulum condo prices in 2026",
+        "dek": "The price correction is real; the rental case is not better.",
+        "slug": "what-changed-in-tulum-condo-prices-in-2026",
+        "body_markdown": "The price correction is real; the rental case is not better.\n\n## Demo Wire: Tulum price correction\n\nAverage condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. [Demo Wire: Tulum price correction](https://evidence.example.test/tulum-prices)\n\n## Demo Wire: Tulum supply and registration\n\nNo new tourism registrations were recorded for Tulum after August 2026. [Demo Wire: Tulum supply and registration](https://evidence.example.test/tulum-supply)\n\nWhat this changes for the reader is a narrower set of questions to verify before acting. The evidence above does not support a stronger conclusion.",
+        "outline": [
+          "Demo Wire: Tulum price correction",
+          "Demo Wire: Tulum supply and registration"
+        ],
+        "excerpt": "The price correction is real; the rental case is not better.",
+        "meta_title": "What changed in tulum condo prices in 2026",
+        "meta_description": "The price correction is real; the rental case is not better.",
+        "primary_keyword": "tulum condo prices 2026",
+        "tags": [
+          "tulum-prices"
+        ],
+        "category": "",
+        "quote_pull": "",
+        "sources": [
+          {
+            "id": "src_wire_prices",
+            "url": "https://evidence.example.test/tulum-prices",
+            "sha256": "sha256:082bbac43c9cb6acd5f41e4ef5596e3422056ea9a8aaf59c8e6eb4fbf1ddb8f0"
+          },
+          {
+            "id": "src_wire_supply",
+            "url": "https://evidence.example.test/tulum-supply",
+            "sha256": "sha256:f9a76fcc08aadd24c7a6d11ae1f4667eb50e2b50c645bb0dae6b8c6614df974e"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+            "quote": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+            "source_id": "src_wire_prices",
+            "verdict": "supported",
+            "support": "supported"
+          },
+          {
+            "text": "No new tourism registrations were recorded for Tulum after August 2026.",
+            "quote": "No new tourism registrations were recorded for Tulum after August 2026.",
+            "source_id": "src_wire_supply",
+            "verdict": "supported",
+            "support": "supported"
+          }
+        ],
+        "assets": []
+      },
+      "evidence": {
+        "status": "supported",
+        "supported": 2,
+        "unassessed": 0,
+        "unsupported": 0,
+        "needs_input": []
+      },
+      "title": "What changed in tulum condo prices in 2026",
+      "dek": "The price correction is real; the rental case is not better.",
+      "slug": "what-changed-in-tulum-condo-prices-in-2026",
+      "body_markdown": "The price correction is real; the rental case is not better.\n\n## Demo Wire: Tulum price correction\n\nAverage condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. [Demo Wire: Tulum price correction](https://evidence.example.test/tulum-prices)\n\n## Demo Wire: Tulum supply and registration\n\nNo new tourism registrations were recorded for Tulum after August 2026. [Demo Wire: Tulum supply and registration](https://evidence.example.test/tulum-supply)\n\nWhat this changes for the reader is a narrower set of questions to verify before acting. The evidence above does not support a stronger conclusion.",
+      "outline": [
+        "Demo Wire: Tulum price correction",
+        "Demo Wire: Tulum supply and registration"
+      ],
+      "excerpt": "The price correction is real; the rental case is not better.",
+      "meta_title": "What changed in tulum condo prices in 2026",
+      "meta_description": "The price correction is real; the rental case is not better.",
+      "primary_keyword": "tulum condo prices 2026",
+      "tags": [
+        "tulum-prices"
+      ],
+      "category": "",
+      "quote_pull": "",
+      "sources": [
+        {
+          "id": "src_wire_prices",
+          "url": "https://evidence.example.test/tulum-prices",
+          "final_url": "https://evidence.example.test/tulum-prices",
+          "title": "Demo Wire: Tulum price correction",
+          "publisher": "Demo Wire",
+          "published_at": "2026-11-09",
+          "fetched_at": "2026-12-17T12:00:00+00:00",
+          "sha256": "sha256:082bbac43c9cb6acd5f41e4ef5596e3422056ea9a8aaf59c8e6eb4fbf1ddb8f0",
+          "passages": [
+            "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset. Sales roughly halved over the same period. Gross rental yields reported by owners sit between 0 and 5 percent, while monthly condominium fees run about 29 percent above the comparison market. The dataset covers completed units only and excludes pre-construction contracts that were never delivered."
+          ],
+          "passage_ids": []
+        },
+        {
+          "id": "src_wire_supply",
+          "url": "https://evidence.example.test/tulum-supply",
+          "final_url": "https://evidence.example.test/tulum-supply",
+          "title": "Demo Wire: Tulum supply and registration",
+          "publisher": "Demo Wire",
+          "published_at": "2026-11-08",
+          "fetched_at": "2026-12-17T12:00:00+00:00",
+          "sha256": "sha256:f9a76fcc08aadd24c7a6d11ae1f4667eb50e2b50c645bb0dae6b8c6614df974e",
+          "passages": [
+            "No new tourism registrations were recorded for Tulum after August 2026. About 96 percent of registered units are already completed. The registry does not include projects that are still marketing lots, so the measure understates supply that is not yet legally sellable. Buyers should verify a project's registration before treating a listed price as a market price."
+          ],
+          "passage_ids": []
+        }
+      ],
+      "claims": [
+        {
+          "text": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+          "quote": "Average condo prices in Tulum fell 48 percent from their 2023 peak, according to the demo dataset.",
+          "source_id": "src_wire_prices",
+          "verdict": "supported",
+          "note": "",
+          "quote_status": "verbatim",
+          "support": "supported"
+        },
+        {
+          "text": "No new tourism registrations were recorded for Tulum after August 2026.",
+          "quote": "No new tourism registrations were recorded for Tulum after August 2026.",
+          "source_id": "src_wire_supply",
+          "verdict": "supported",
+          "note": "",
+          "quote_status": "verbatim",
+          "support": "supported"
+        }
+      ],
+      "coverage": {
+        "disposition": "new",
+        "existing_post_id": "",
+        "existing_url": "",
+        "similarity": 0.0,
+        "rationale": "No existing post is close enough (best 0.00 < 0.55); this is a new URL."
+      },
+      "assets": [],
+      "social": null,
+      "schema_hint": {},
+      "editorial": {
+        "model": "fake",
+        "writer": "fake",
+        "question": "What changed in Tulum condo prices in 2026?",
+        "angle": "The price correction is real; the rental case is not better.",
+        "started_at": "2026-12-17T12:00:00+00:00",
+        "finished_at": "2026-12-17T12:00:00+00:00"
+      },
+      "content_hash": "sha256:764e6795b11642251a571a1200072abe54dd0889bea1f69e65c7296e4441a15d"
+    }
+  },
+  "expect": {
+    "postState": "ready",
+    "rawPostState": "ready",
+    "envelopeState": "held",
+    "envelopeRefusalReason": "evidence_unavailable",
+    "envelopeRefusalRetryable": false,
+    "envelopeNextActions": [
+      "read_artifact"
+    ],
+    "outcome": "held",
+    "artifactsAvailable": true,
+    "evidenceStatus": "supported",
+    "deliveryState": "not_requested",
+    "locales": [
+      "en"
+    ],
+    "artifactStatuses": {
+      "en": "held"
+    },
+    "rawArtifactStatuses": {
+      "en": "verified"
+    },
+    "artifactEvidenceStatuses": {
+      "en": "supported"
+    }
+  }
+}
