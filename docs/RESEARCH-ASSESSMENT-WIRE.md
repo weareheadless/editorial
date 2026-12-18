@@ -454,9 +454,10 @@ trimming the excerpt tail when needed), and overflow support quotes become
 bounded support-only passages carrying the same provenance record.
 
 When support is present, provider judgments replace the legacy source-quality
-path for that material. Eligibility is per support item: `issuer` and
-`original_reporting` entries are `primary`; a `republication` entry is not
-primary by itself. `issuer` entries produce
+path for that material. Eligibility is per support item: `issuer`,
+`original_reporting` and `republication` entries with a non-empty origin are
+eligible; a `republication` entry without a non-empty origin is not eligible.
+Only `issuer` entries produce
 `Authority(scope=<normalized issuer origin>, identity=<findingId>)` as
 controlling authority for that one finding only. Absent support keeps the
 previous legacy `sourceQuality`/pinned-attestation mapping and behavior, and
@@ -475,13 +476,13 @@ one finding or a pinned/support authority conflict is a finding-level semantic
 problem: that finding is excluded as `ambiguous_controlling_authority` while
 the rest of the report proceeds.
 
-A finding is kept plainly stated when it has two or more independent provenance
-roots or a controlling authority, and proceeds through the genuine
-`build_reporting_packet` / `decide_commission` decision. An external fact whose
-only failure is fewer than two independent roots, with at least one usable
-`original_reporting` or `republication` support entry having a non-empty
-origin, is kept as `attribution_required` instead of excluded. Its attribution
-text carries the support publisher and origin label (for example
+A finding is kept plainly stated when it has two or more independent eligible
+provenance roots or an issuer controlling authority, and proceeds through the
+genuine `build_reporting_packet` / `decide_commission` decision. An external
+fact whose only eligible support has fewer than two independent roots (for
+example one `original_reporting` root or `republication` support naming a
+non-empty origin) is kept as `attribution_required` instead of excluded. Its
+attribution text carries the support publisher and origin label (for example
 `Other Register (origin: cinderport HARBOUR authority)`), and the required
 fact/point carries `attribution_required: true` and that attribution text
 through commissioning, required-point derivation, writer prompt and
@@ -492,11 +493,11 @@ they cited, never as the writer's own assertion. Independent review treats a
 attribution as a `missing_attribution` failure; reviewer instructions also
 return omitted/contradicted for unattributed attribution-required claims.
 
-A finding with no primary support (including republication-only support or no
-support entry in a support-bearing story), incorrect pinned authority, or only
-the attribution-ineligible evidence remains excluded; stale reporting, fact
-scope mismatch and contradictory reporting remain policy failures even for
-attribution-required facts. Exclusions are recorded as
+A finding with no eligible support (no support entry in a support-bearing
+story, or only an ineligible republication), incorrect pinned authority, or
+an attribution-ineligible evidence item remains excluded; stale reporting,
+fact scope mismatch and contradictory reporting remain policy failures even
+for attribution-required facts. Exclusions are recorded as
 `{"finding_id": ..., "issue": ...}` and flow through the adapter material,
 document-set report, assessment, commissioning summary and provider result.
 Excluded findings contribute no required facts, passages, provenance records,

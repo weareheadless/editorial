@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -355,6 +356,23 @@ def _assert_incomplete(result: dict, code: str) -> None:
     assert result["blockers"][0]["code"] == code
     assert result["assertion_reviews"] == []
     assert result["required_point_reviews"] == []
+
+
+def _assert_localized_unresolved(
+    result: dict,
+    code: str,
+    *,
+    index: int = 0,
+    part: str = "calculation",
+) -> dict:
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    review = result["assertion_reviews"][index]
+    assert review["verdict"] == "unresolved"
+    assert review["local_error"]["part"] == part
+    assert review["local_error"]["code"] == code
+    assert code in review["reason"]
+    return review
 
 
 def test_genuine_positive_review_and_compact_request_without_writer_claims():
@@ -739,12 +757,31 @@ def test_bad_citation_offsets_literal_sources_and_missing_evidence_fail_closed()
         ("unknown_source", mutate_unknown_source),
         ("unknown_passage", mutate_unknown_passage),
         ("missing_evidence", mutate_supported_missing_citation),
-        ("missing_evidence", mutate_present_missing_citation),
         ("missing_evidence", mutate_contradicted_missing_citation),
+    ]
+    for expected, mutate in cases:
+        result = _result_from_mutation(sources, mutate)
+        assert result["complete"] is True
+        assert result["blockers"] == []
+        assert [item["id"] for item in result["assertion_reviews"]] == ["a0", "a1", "a2"]
+        review = _assert_localized_unresolved(
+            result, expected, index=1, part="citation"
+        )
+        assert review["citations"] == []
+        assert [item["verdict"] for item in result["assertion_reviews"] if item["id"] != "a1"] == [
+            "supported",
+            "supported",
+        ]
+        assert [item["verdict"] for item in result["required_point_reviews"]] == [
+            "present"
+        ]
+
+    fatal_cases = [
+        ("missing_evidence", mutate_present_missing_citation),
         ("missing_assertion", mutate_empty_review),
         ("invalid_reason", mutate_empty_reason),
     ]
-    for expected, mutate in cases:
+    for expected, mutate in fatal_cases:
         result = _result_from_mutation(sources, mutate)
         _assert_incomplete(result, expected)
 
@@ -854,6 +891,144 @@ def _difference_review_calc(result: str) -> dict:
     }
 
 
+def test_saved_run4c_review_response_localizes_a21_a79_and_keeps_rest():
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parent
+            / "fixtures"
+            / "run4c_review_regression.json"
+        ).read_text(encoding="utf-8")
+    )
+    request = fixture["request"]
+    raw_content = fixture["response_content"]
+    wire_sources = [
+        {
+            "id": source["id"],
+            "passages": [
+                {"passage_id": passage["passage_id"], "text": passage["text"]}
+                for passage in source["passages"]
+            ],
+        }
+        for source in request["sources"]
+    ]
+    reviews, points = claim_review._parse_response(
+        raw_content,
+        request,
+        passage_index=claim_review._passage_index(wire_sources),
+        frozen_sources=claim_review._calculation_sources(wire_sources),
+    )
+    raw = json.loads(raw_content)
+    raw_assertions = raw["assertions"]
+    assert len(reviews) == len(raw_assertions) == 116
+    assert [item["id"] for item in reviews] == [
+        item["id"] for item in raw_assertions
+    ]
+    assert [item["id"] for item in points] == [
+        item["id"] for item in raw["required_points"]
+    ]
+    assert [item["verdict"] for item in points] == [
+        item["verdict"] for item in raw["required_points"]
+    ]
+
+    for raw_assertion, review in zip(raw_assertions, reviews):
+        assert review["id"] == raw_assertion["id"]
+        assert len(review["citations"]) == len(raw_assertion["citations"])
+        assert [citation["literal"] for citation in review["citations"]] == [
+            citation["literal"] for citation in raw_assertion["citations"]
+        ]
+        if review["id"] in {"a21", "a79"}:
+            assert review["verdict"] == "unresolved"
+            assert raw_assertion["verdict"] == "unresolved"
+            assert review["reason"] == (
+                raw_assertion["reason"]
+                + " [local unresolved: malformed calculation "
+                + "(invalid_calculation: calculation input is invalid)]"
+            )
+            assert review["local_error"] == {
+                "part": "calculation",
+                "code": "invalid_calculation",
+                "detail": "calculation input is invalid",
+            }
+            assert review["scope"] == raw_assertion["scope"]
+            assert review["certainty"] == raw_assertion["certainty"]
+            assert review["inference"] == raw_assertion["inference"]
+            assert "calculation" not in review
+            assert "calculation_check" not in review
+            assert "result_span" not in review
+        else:
+            assert review["verdict"] == raw_assertion["verdict"]
+            assert review["reason"] == raw_assertion["reason"]
+            assert review["scope"] == raw_assertion["scope"]
+            assert review["certainty"] == raw_assertion["certainty"]
+            assert review["inference"] == raw_assertion["inference"]
+            assert "local_error" not in review
+            if "calculation" in raw_assertion:
+                assert review["calculation"] == raw_assertion["calculation"]
+                assert "calculation_check" in review
+            else:
+                assert "calculation" not in review
+
+
+def test_malformed_unresolved_calculation_is_local_without_other_assertions():
+    sources = _council_sources()
+    assertion_text = "The pool may reopen in June"
+    malformed = _assertion_review(
+        "unresolved",
+        reason="The date is not stated and the elapsed arithmetic is wrong.",
+        citations=[_cite(sources, "src_council", "p_council", assertion_text)],
+        calculation={"result_span": {"literal": "roughly four years"}},
+    )
+    valid = _assertion_review(
+        "supported",
+        citations=[_cite(sources, "src_council", "p_council", assertion_text)],
+    )
+
+    def factory(request):
+        specs = {}
+        for assertion in request["assertions"]:
+            if assertion["text"] == assertion_text:
+                specs[assertion["text"]] = malformed
+            else:
+                specs[assertion["text"]] = valid
+        return _review_response(
+            request,
+            specs,
+            {
+                point["id"]: _point_review(
+                    "present",
+                    citations=[_cite(sources, "src_council", "p_council", "pending inspection")],
+                    copy_spans=[_copy_span(request, "/body_markdown", "pending inspection")],
+                )
+                for point in request["required_points"]
+            },
+        )
+        return response_payload
+
+    result, _, _ = _run(_article(), sources, review_factory=factory)
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    sized = [
+        review
+        for review in result["assertion_reviews"]
+        if review.get("local_error")
+        == {
+            "part": "calculation",
+            "code": "invalid_calculation",
+            "detail": "calculation input is invalid",
+        }
+    ]
+    assert len(sized) == 1
+    localized = sized[0]
+    assert localized["verdict"] == "unresolved"
+    assert "elapsed arithmetic is wrong" in localized["reason"]
+    assert "invalid_calculation" in localized["reason"]
+    others = [
+        review for review in result["assertion_reviews"] if review is not localized
+    ]
+    assert others and all(review["verdict"] == "supported" for review in others)
+    assert result["required_point_reviews"][0]["verdict"] == "present"
+
+
 def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passes():
     sources = _calc_sources()
     decree_cite = _cite(sources, "src_decree", "p_decree", "MXN 27,000")
@@ -889,7 +1064,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {assertion_text: substituted}
         ),
     )
-    _assert_incomplete(result, "calculation_result_mismatch")
+    _assert_localized_unresolved(result, "calculation_result_mismatch")
 
     forged_span = {"literal": "MXN 5,350"}
     substituted_forged = _assertion_review(
@@ -908,7 +1083,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {assertion_text: substituted_forged}
         ),
     )
-    _assert_incomplete(result, "prose_span_mismatch")
+    _assert_localized_unresolved(result, "prose_span_mismatch")
 
     outside = {"literal": CALC_BODY}
     outside_review = _assertion_review(
@@ -927,7 +1102,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {assertion_text: outside_review}
         ),
     )
-    _assert_incomplete(result, "prose_span_outside_assertion")
+    _assert_localized_unresolved(result, "prose_span_outside_assertion")
 
     negative_body = (
         "The permit costs MXN 27,000 and the fee is MXN 21,650. "
@@ -961,7 +1136,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {negative_assertion: sign_mismatch}
         ),
     )
-    _assert_incomplete(result, "calculation_result_mismatch")
+    _assert_localized_unresolved(result, "calculation_result_mismatch")
 
     unit_body = "The difference is 5,350."
     unit_artifact = _article(
@@ -991,7 +1166,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {unit_body: unit_mismatch}
         ),
     )
-    _assert_incomplete(result, "calculation_result_mismatch")
+    _assert_localized_unresolved(result, "calculation_result_mismatch")
 
     prefix_body = (
         "The permit costs MXN 27,000 and the fee is MXN 21,650. "
@@ -1026,7 +1201,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {prefix_assertion: prefix_review}
         ),
     )
-    _assert_incomplete(result, "calculation_result_boundary")
+    _assert_localized_unresolved(result, "calculation_result_boundary")
 
     clipped_sign_review = _assertion_review(
         "supported",
@@ -1046,7 +1221,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {negative_assertion: clipped_sign_review}
         ),
     )
-    _assert_incomplete(result, "calculation_result_boundary")
+    _assert_localized_unresolved(result, "calculation_result_boundary")
 
     reversed_calc = _difference_review_calc("-5350")
     reversed_calc["minuend"], reversed_calc["subtrahend"] = (
@@ -1092,7 +1267,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {assertion_text: overconfident}
         ),
     )
-    _assert_incomplete(result, "calculation_inconsistent")
+    _assert_localized_unresolved(result, "calculation_inconsistent")
 
     missing_result_span = _assertion_review(
         "supported",
@@ -1109,7 +1284,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {assertion_text: missing_result_span}
         ),
     )
-    _assert_incomplete(result, "missing_key")
+    _assert_localized_unresolved(result, "missing_key")
 
     correct_artifact = _article(
         title="Fee difference",
@@ -1169,7 +1344,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             request, {correct_assertion: citation_mismatch}
         ),
     )
-    _assert_incomplete(result, "calculation_citation_mismatch")
+    _assert_localized_unresolved(result, "calculation_citation_mismatch")
 
     bad_calculation = _difference_review_calc("5350")
     bad_calculation["operation"] = "unknown"
@@ -1190,7 +1365,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             },
         ),
     )
-    _assert_incomplete(result, "invalid_calculation")
+    _assert_localized_unresolved(result, "invalid_calculation")
 
     extra_calculation = _difference_review_calc("5350")
     extra_calculation["extra"] = "unknown"
@@ -1214,7 +1389,7 @@ def test_calculation_result_span_blocks_reviewer_substitution_and_positive_passe
             },
         ),
     )
-    _assert_incomplete(result, "extra_key")
+    _assert_localized_unresolved(result, "extra_key")
 
 
 def _compare_sources() -> list[Source]:
@@ -1332,14 +1507,14 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
         smaller,
         _compare_review(smaller, operator="lt", relation="smaller than"),
     )
-    _assert_incomplete(result, "calculation_inconsistent")
+    _assert_localized_unresolved(result, "calculation_inconsistent")
 
     # Reviewer silently corrects only the operator to gt and claims support.
     result = run_review(
         smaller,
         _compare_review(smaller, operator="gt", relation="smaller than"),
     )
-    _assert_incomplete(result, "calculation_relation_mismatch")
+    _assert_localized_unresolved(result, "calculation_relation_mismatch")
 
     # Reviewer tries to rewrite the prose relation span to match its correction.
     result = run_review(
@@ -1351,7 +1526,7 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
             relation_literal="larger than",
         ),
     )
-    _assert_incomplete(result, "prose_span_mismatch")
+    _assert_localized_unresolved(result, "prose_span_mismatch")
 
     # Same source/passage pair is not enough: grounding spans must lie inside
     # the actual citation literal.
@@ -1364,7 +1539,7 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
             citations=[_cite(sources, "src_rates", "p_rates", "US$1,421")],
         ),
     )
-    _assert_incomplete(result, "calculation_citation_mismatch")
+    _assert_localized_unresolved(result, "calculation_citation_mismatch")
 
     # Unsupported prose relation phrase cannot be supported, but can be left
     # explicitly unresolved with exact spans.
@@ -1372,7 +1547,7 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
         cheaper,
         _compare_review(cheaper, operator="lt", relation="cheaper than"),
     )
-    _assert_incomplete(result, "calculation_relation_unsupported")
+    _assert_localized_unresolved(result, "calculation_relation_unsupported")
     result = run_review(
         cheaper,
         _compare_review(
@@ -1403,7 +1578,7 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
         relation_span=_span_in_text(smaller, "smaller than"),
     )
     result = run_review(smaller, swapped_review)
-    _assert_incomplete(result, "calculation_span_order")
+    _assert_localized_unresolved(result, "calculation_span_order")
 
     # "larger than" inside "not larger than" cannot be quoted as support.
     negated = (
@@ -1414,7 +1589,7 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
         negated,
         _compare_review(negated, operator="gt", relation="larger than"),
     )
-    _assert_incomplete(result, "calculation_relation_context")
+    _assert_localized_unresolved(result, "calculation_relation_context")
     result = run_review(
         negated,
         _compare_review(
@@ -1434,7 +1609,7 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
             clipped_comparator, operator="gt", relation="larger than"
         ),
     )
-    _assert_incomplete(result, "calculation_relation_context")
+    _assert_localized_unresolved(result, "calculation_relation_context")
 
     ambiguous = (
         "The permit costs US$1,421, which is more than about "
@@ -1444,7 +1619,7 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
         ambiguous,
         _compare_review(ambiguous, operator="gt", relation="more than"),
     )
-    _assert_incomplete(result, "calculation_relation_context")
+    _assert_localized_unresolved(result, "calculation_relation_context")
 
     # The grounding span is anchored in the retained passage, but the
     # citation points at a clipped numeric prefix inside it.
@@ -1489,7 +1664,7 @@ def test_directional_comparison_binds_prose_relation_and_operands_not_reviewer()
             request, {larger: clipped_review}
         ),
     )
-    _assert_incomplete(result, "calculation_citation_mismatch")
+    _assert_localized_unresolved(result, "calculation_citation_mismatch")
 
 
 def test_strict_response_protocol_rejections():
@@ -1512,21 +1687,6 @@ def test_strict_response_protocol_rejections():
         lambda r: r["required_points"][0].update({"approval": True}),
     )
     add("wrong version", "invalid_version", lambda r: r.update({"version": "claim-review/0"}))
-    add(
-        "citation offset rejected",
-        "extra_key",
-        lambda r: r["assertions"][1]["citations"][0].update({"start": 0}),
-    )
-    add(
-        "bool citation offset rejected",
-        "extra_key",
-        lambda r: r["assertions"][1]["citations"][0].update({"end": True}),
-    )
-    add(
-        "wrong citation literal type",
-        "wrong_type",
-        lambda r: r["assertions"][1]["citations"][0].update({"literal": 12}),
-    )
     add(
         "non-string reason",
         "wrong_type",
@@ -1630,6 +1790,36 @@ def test_strict_response_protocol_rejections():
         assert result["blockers"][0]["code"] == expected, (name, result["blockers"])
         assert result["assertion_reviews"] == []
         assert result["required_point_reviews"] == []
+
+    localized_citation_mutations = [
+        (
+            "citation offset rejected",
+            "extra_key",
+            lambda r: r["assertions"][1]["citations"][0].update({"start": 0}),
+        ),
+        (
+            "bool citation offset rejected",
+            "extra_key",
+            lambda r: r["assertions"][1]["citations"][0].update({"end": True}),
+        ),
+        (
+            "wrong citation literal type",
+            "wrong_type",
+            lambda r: r["assertions"][1]["citations"][0].update({"literal": 12}),
+        ),
+    ]
+    for name, expected, mutate in localized_citation_mutations:
+        result = _result_from_mutation(sources, mutate)
+        assert result["complete"] is True, name
+        assert result["blockers"] == []
+        _assert_localized_unresolved(result, expected, index=1, part="citation")
+        assert [item["verdict"] for item in result["assertion_reviews"] if item["id"] != "a1"] == [
+            "supported",
+            "supported",
+        ]
+        assert [item["verdict"] for item in result["required_point_reviews"]] == [
+            "present"
+        ]
 
 
 def test_malformed_duplicate_truncated_and_sentinel_safe_errors():

@@ -604,11 +604,33 @@ _CLAIM_REVIEW_SYSTEM_PROMPT = (
     "required point returns an empty copy_spans list. Citations and copy spans carry exact "
     "literals copied from the named passage or finished surface. Do not return "
     "start, end, offsets or any other key: code locates each literal and "
-    "computes its position. If an assertion involves an arithmetic "
-    "calculation, add a calculation object matching the calculation protocol "
-    "plus result_span for difference or percentage_change, or left_span, "
-    "relation_span and right_span for compare; each span object has only the "
-    'key literal and its value is an exact literal within the assertion text. '
+    "computes its position. Omit calculation and its span fields unless you "
+    "are checking explicit arithmetic in the assertion; never return a partial "
+    "calculation object.\n"
+    "When checking explicit arithmetic, include calculation with exactly one "
+    'of these full shapes: {"operation":"compare","operator":"gt|gte|lt|lte|eq|ne",'
+    '"left":<operand>,"right":<operand>} and assertion-review keys left_span, '
+    'relation_span and right_span; {"operation":"difference","minuend":<operand>,'
+    '"subtrahend":<operand>,"result":"<exact decimal string>","precision":0} and '
+    'assertion-review key result_span; or {"operation":"percentage_change",'
+    '"from":<operand>,"to":<operand>,"basis":"from|to",'
+    '"result":"<exact decimal string>","precision":0} and assertion-review key '
+    "result_span. An <operand> is exactly "
+    '{"value":"<exact decimal string>","currency":"<three-letter ISO currency>",'
+    '"grounding":<grounding>} or '
+    '{"value":"<exact decimal string>","unit":"<unit>",'
+    '"grounding":<grounding>} or '
+    '{"range":{"min":"<exact decimal string>","max":"<exact decimal string>",'
+    '"min_grounding":<grounding>,"max_grounding":<grounding>},'
+    '"currency":"<three-letter ISO currency>"} (or "unit":"<unit>" instead of '
+    "currency). A <grounding> is exactly "
+    '{"source_id":"<source id>","passage_id":"<passage id>",'
+    '"span":"<exact literal in that passage>"}. Difference and '
+    "percentage_change require exact operands; compare operands may be exact "
+    "values or closed ranges. Grounding spans must lie inside the "
+    "cited source literals at numeric token boundaries. Each span object has "
+    "only the key literal and its value is an exact literal within the "
+    "assertion text.\n"
     "For a required point with attribution_required true, judge it present "
     "only when the finished copy states the claim with in-text attribution to "
     "the named publisher/origin and never as the writer's own assertion; "

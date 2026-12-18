@@ -3027,7 +3027,7 @@ def test_review_replay_bad_extraction_response_stays_held_without_review_request
     assert info["draft_unchanged"] is True
 
 
-def test_review_replay_bad_citation_response_fails_closed_held(tmp_path):
+def test_review_replay_bad_citation_response_marks_assertion_unresolved_held(tmp_path):
     probe, _, _, _ = _synthetic_probe()
     stream_holder = {}
 
@@ -3060,8 +3060,10 @@ def test_review_replay_bad_citation_response_fails_closed_held(tmp_path):
     assert result["artifact_status"] == "held"
     assert result["published"] is False
     info = result["independent_review"]
-    assert info["status"] == "failed"
-    assert "invalid_citation" in info["blockers"] or "literal_mismatch" in info["blockers"]
+    assert info["status"] == "needs_reporting"
+    assert info["blockers"] == ["assertion_unresolved"]
+    assert info["report"]["verdicts"]["assertions"][0]["verdict"] == "unresolved"
+    assert info["report_valid"] is True
     assert bundle["review"].call_count == 1
     assert bundle["review"].actual_units is not None
     assert info["draft_unchanged"] is True
@@ -3537,9 +3539,28 @@ def test_checker_prompts_state_exact_response_shapes_without_model_offsets():
         '"passage_id"',
         '"literal"',
         '"copy_spans"',
+        '"operation":"compare"',
+        '"operator":"gt|gte|lt|lte|eq|ne"',
+        '"left":<operand>',
+        '"right":<operand>',
+        '"operation":"difference"',
+        '"minuend":<operand>',
+        '"subtrahend":<operand>',
+        '"operation":"percentage_change"',
+        '"from":<operand>',
+        '"to":<operand>',
+        '"basis":"from|to"',
+        '"result":"<exact decimal string>"',
+        '"precision":0',
         "result_span",
         "relation_span",
+        "left_span",
+        "right_span",
+        "<grounding>",
+        "min_grounding",
+        "max_grounding",
         "Do not return start, end, offsets",
+        "Omit calculation and its span fields unless you are checking explicit arithmetic",
         "attribution_required true",
     ):
         assert needle in review_prompt

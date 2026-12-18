@@ -71,11 +71,25 @@ prose relations/operands cannot be supported or contradicted; they may be left
 explicitly unresolved. A ``supported`` calculation verdict also requires a
 numerically consistent check result.
 
-The result is fail-closed: any inventory, input, transport, routing, protocol,
-citation, coverage or arithmetic violation sets ``complete`` false, records
-safe blockers, and returns no partial reviews. A completed result is still not
-an approval, publication, reviewability or truth verdict: it can contain
-contradicted, unresolved or omitted findings.
+Envelope problems still fail closed: invalid envelope shape, version or
+digest mismatch, missing/extra top-level keys, missing/unknown/duplicate
+assertion ids, missing assertion coverage, malformed assertion dimension
+fields or required-point coverage review fail the whole response. A malformed
+per-assertion calculation or citation is local to that assertion: it becomes
+`verdict: unresolved` with the reviewer's reason and a recorded local error
+describing the rejected calculation or citation, while the remaining
+assertions and required-point reviews proceed. This applies to calculation
+shape/grounding/span/arithmetic failures and assertion citation shape,
+unknown-source, literal-mismatch or missing-evidence failures. Malformed
+required-point reviews still fail the review.
+
+The result is fail-closed for envelope, inventory, input, transport, routing,
+protocol or coverage failures: any such violation sets `complete` false,
+records safe blockers, and returns no partial reviews. Per-assertion
+calculation or citation failures instead leave that assertion explicitly
+unresolved and never upgrade it to supported or contradicted. A completed
+result is still not an approval, publication, reviewability or truth verdict:
+it can contain contradicted, unresolved or omitted findings.
 
 Limitations: prose binding uses the existing exact literal grammar (punctuation
 outside the token, a trailing ``%`` symbol and reformatted range bounds are
@@ -130,6 +144,9 @@ _ASSERTION_REVIEW_COMPARE_KEYS = _ASSERTION_REVIEW_CALC_KEYS | {
     "right_span",
     "relation_span",
 }
+_ASSERTION_REVIEW_CALC_SHAPE_KEYS = frozenset(
+    {"calculation", "result_span", "left_span", "right_span", "relation_span"}
+)
 _REQUIRED_POINT_REVIEW_KEYS = frozenset(
     {"id", "verdict", "reason", "citations", "copy_spans"}
 )
@@ -1078,6 +1095,36 @@ def _validate_calculation(
     }
 
 
+def _local_unresolved_review(
+    *,
+    assertion_id: str,
+    reason: str,
+    scope: dict[str, str],
+    certainty: dict[str, str],
+    inference: dict[str, str],
+    citations: list[dict[str, Any]],
+    part: str,
+    error: ExtractionError,
+) -> dict[str, Any]:
+    detail = f"{error.code}: {error.detail}" if error.detail else error.code
+    return {
+        "id": assertion_id,
+        "verdict": "unresolved",
+        "reason": (
+            f"{reason} [local unresolved: malformed {part} ({detail})]"
+        ),
+        "scope": scope,
+        "certainty": certainty,
+        "inference": inference,
+        "citations": citations,
+        "local_error": {
+            "part": part,
+            "code": error.code,
+            "detail": error.detail,
+        },
+    }
+
+
 def _parse_assertion_review(
     raw: Any,
     *,
@@ -1121,7 +1168,25 @@ def _parse_assertion_review(
         expected_keys = _ASSERTION_REVIEW_RESULT_KEYS
     else:
         expected_keys = _ASSERTION_REVIEW_CALC_KEYS
-    _extraction._exact(raw, expected_keys, path, "assertion review")
+    shape_error: ClaimReviewError | None = None
+    keys = set(raw)
+    if keys != expected_keys:
+        changed = keys ^ expected_keys
+        if has_calculation and changed <= _ASSERTION_REVIEW_CALC_SHAPE_KEYS:
+            extra = sorted(keys - expected_keys)
+            missing = sorted(expected_keys - keys)
+            parts: list[str] = []
+            if extra:
+                parts.append("unexpected keys: " + ", ".join(extra))
+            if missing:
+                parts.append("missing keys: " + ", ".join(missing))
+            shape_error = ClaimReviewError(
+                "extra_key" if extra else "missing_key",
+                "assertion review calculation shape has " + "; ".join(parts),
+                path,
+            )
+        else:
+            _extraction._exact(raw, expected_keys, path, "assertion review")
     verdict = _extraction._require_string(
         raw["verdict"], path, "assertion review.verdict"
     )
@@ -1137,13 +1202,26 @@ def _parse_assertion_review(
     inference = _parse_dimension(
         raw["inference"], _INFERENCE_STATUSES, path, "assertion review.inference"
     )
-    citations = _parse_citations(raw["citations"], passage_index, path)
-    if verdict in {"supported", "contradicted"} and not citations:
-        raise ClaimReviewError(
-            "missing_evidence",
-            "a supported or contradicted assertion review needs at least one citation",
-            path,
+    try:
+        citations = _parse_citations(raw["citations"], passage_index, path)
+        if verdict in {"supported", "contradicted"} and not citations:
+            raise ClaimReviewError(
+                "missing_evidence",
+                "a supported or contradicted assertion review needs at least one citation",
+                path,
+            )
+    except ExtractionError as exc:
+        parsed[assertion_id] = _local_unresolved_review(
+            assertion_id=assertion_id,
+            reason=reason,
+            scope=scope,
+            certainty=certainty,
+            inference=inference,
+            citations=[],
+            part="citation",
+            error=exc,
         )
+        return
     if verdict == "supported":
         if scope["status"] not in _SUPPORTED_SCOPE:
             raise ClaimReviewError(
@@ -1163,6 +1241,18 @@ def _parse_assertion_review(
                 "a supported assertion rests on an unsupported inference",
                 path,
             )
+    if shape_error is not None:
+        parsed[assertion_id] = _local_unresolved_review(
+            assertion_id=assertion_id,
+            reason=reason,
+            scope=scope,
+            certainty=certainty,
+            inference=inference,
+            citations=citations,
+            part="calculation",
+            error=shape_error,
+        )
+        return
     entry: dict[str, Any] = {
         "id": assertion_id,
         "verdict": verdict,
@@ -1173,58 +1263,73 @@ def _parse_assertion_review(
         "citations": citations,
     }
     if has_calculation:
-        calculation = raw["calculation"]
-        if type(calculation) is not dict:
-            raise ClaimReviewError(
-                "wrong_type", "calculation must be an object", path
-            )
-        calculation = copy.deepcopy(calculation)
-        surface_text = surface_texts[assertion["path"]]
-        segment = surface_text[assertion["start"]:assertion["end"]]
-        assertion_ranges: list[tuple[int, int]] = []
-        cursor = 0
-        while True:
-            found = segment.find(assertion["text"], cursor)
-            if found < 0:
-                break
-            low = assertion["start"] + found
-            assertion_ranges.append((low, low + len(assertion["text"])))
-            cursor = found + 1
-        if not assertion_ranges:
-            raise ClaimReviewError(
-                "invalid_extraction",
-                "extraction assertion text is not inside its finished surface segment",
-                path,
-            )
-        prose_spans: dict[str, dict[str, Any]] = {}
-        operation = calculation.get("operation")
-        if operation in {"difference", "percentage_change"}:
-            prose_spans["result_span"] = _parse_finished_span(
-                raw["result_span"],
-                surface_text=surface_text,
-                assertion_ranges=assertion_ranges,
-                path=path,
-                label="assertion review.result_span",
-            )
-        elif operation == "compare":
-            for key in ("left_span", "right_span", "relation_span"):
-                prose_spans[key] = _parse_finished_span(
-                    raw[key],
+        try:
+            calculation = raw["calculation"]
+            if type(calculation) is not dict:
+                raise ClaimReviewError(
+                    "wrong_type", "calculation must be an object", path
+                )
+            calculation = copy.deepcopy(calculation)
+            surface_text = surface_texts[assertion["path"]]
+            segment = surface_text[assertion["start"]:assertion["end"]]
+            assertion_ranges: list[tuple[int, int]] = []
+            cursor = 0
+            while True:
+                found = segment.find(assertion["text"], cursor)
+                if found < 0:
+                    break
+                low = assertion["start"] + found
+                assertion_ranges.append((low, low + len(assertion["text"])))
+                cursor = found + 1
+            if not assertion_ranges:
+                raise ClaimReviewError(
+                    "invalid_extraction",
+                    "extraction assertion text is not inside its finished surface segment",
+                    path,
+                )
+            prose_spans: dict[str, dict[str, Any]] = {}
+            operation = calculation.get("operation")
+            if operation in {"difference", "percentage_change"}:
+                prose_spans["result_span"] = _parse_finished_span(
+                    raw["result_span"],
                     surface_text=surface_text,
                     assertion_ranges=assertion_ranges,
                     path=path,
-                    label=f"assertion review.{key}",
+                    label="assertion review.result_span",
                 )
-        calculation_check = _validate_calculation(
-            calculation,
-            citations,
-            frozen_sources,
-            verdict,
-            path,
-            prose_spans,
-            surface_text,
-            passage_index,
-        )
+            elif operation == "compare":
+                for key in ("left_span", "right_span", "relation_span"):
+                    prose_spans[key] = _parse_finished_span(
+                        raw[key],
+                        surface_text=surface_text,
+                        assertion_ranges=assertion_ranges,
+                        path=path,
+                        label=f"assertion review.{key}",
+                    )
+            calculation_check = _validate_calculation(
+                calculation,
+                citations,
+                frozen_sources,
+                verdict,
+                path,
+                prose_spans,
+                surface_text,
+                passage_index,
+            )
+        except ExtractionError as exc:
+            if exc.code == "invalid_extraction":
+                raise
+            parsed[assertion_id] = _local_unresolved_review(
+                assertion_id=assertion_id,
+                reason=reason,
+                scope=scope,
+                certainty=certainty,
+                inference=inference,
+                citations=citations,
+                part="calculation",
+                error=exc,
+            )
+            return
         entry["calculation"] = calculation
         entry["calculation_check"] = calculation_check
         for key, span in prose_spans.items():

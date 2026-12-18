@@ -1250,6 +1250,20 @@ def _normalized_origin(origin: str) -> str:
     return " ".join(origin.casefold().split())
 
 
+def _support_row_eligible(row: FindingSupport) -> bool:
+    """Return whether one receipt can supply eligible evidence.
+
+    Issuer and original-reporting rows are eligible. A republication row is
+    eligible only when it carries a non-empty origin (the party whose statement
+    is relayed), so it contributes a provenance root and, when it is the only
+    root, an attribution-required finding instead of a missing_reporting
+    exclusion.
+    """
+    if row.role in _SUPPORT_PRIMARY_ROLES:
+        return True
+    return row.role == "republication" and bool(_normalized_origin(row.origin))
+
+
 def _support_origin_root(run_id: str, origin: str) -> str:
     return f"research_origin:{run_id}:{_normalized_origin(origin)}"
 
@@ -2142,7 +2156,7 @@ def _build_packet_inputs(
                         )
                 else:
                     eligible = any(
-                        row.role in _SUPPORT_PRIMARY_ROLES for row in ref_rows
+                        _support_row_eligible(row) for row in ref_rows
                     )
                     record_plans[(finding.finding_id, citation.ref)] = (
                         ELIGIBILITY_PRIMARY if eligible else ELIGIBILITY_INELIGIBLE,
