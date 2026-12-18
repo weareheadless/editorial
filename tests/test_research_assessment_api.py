@@ -612,7 +612,7 @@ def test_findings_run_real_commissioning_decision_needs_reporting_single_source(
     assert_minimal(
         response,
         decision="needs_reporting",
-        reason="insufficient_independent_provenance",
+        reason="missing_reporting",
         run_id=load_fixture("findings")["runId"],
     )
     assert before == after
@@ -925,8 +925,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
         (
             "verified_empty_coverage",
             independent_coverage(),
-            "new",
-            "new_topic_uncovered",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             # Hypothetical policy-only same-key example. A realistic prior
@@ -938,8 +938,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     independent_coverage_item(fact_value=INDEPENDENT_OLD_TARIFF_FACT),
                 )
             ),
-            "update_existing",
-            "update_existing_fact_differs",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "realistic_prior_snapshot_distinct_fact_key",
@@ -952,8 +952,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "update_existing",
-            "update_existing_missing_facts",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "identical_statement_under_unrelated_key",
@@ -966,8 +966,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "update_existing",
-            "update_existing_missing_facts",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "accurate_coverage",
@@ -978,8 +978,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "skip",
-            "skip_coverage_current",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "qualified_prior_legacy_fact",
@@ -993,8 +993,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "update_existing",
-            "update_existing_missing_facts",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "scoped_prior_legacy_fact",
@@ -1008,8 +1008,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "update_existing",
-            "update_existing_missing_facts",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "qualified_aligned_current_key",
@@ -1023,8 +1023,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "update_existing",
-            "update_existing_fact_differs",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "ambiguous_prior_legacy_keys",
@@ -1045,8 +1045,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "update_existing",
-            "update_existing_missing_facts",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "legacy_key_only_outside_validated_target",
@@ -1066,8 +1066,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "update_existing",
-            "update_existing_missing_facts",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "cross_topic_only_legacy_key",
@@ -1081,8 +1081,8 @@ def test_independent_provenance_assessment_endpoint_coverage_decisions(
                     ),
                 )
             ),
-            "new",
-            "new_topic_uncovered",
+            "needs_reporting",
+            "missing_reporting",
         ),
         (
             "ambiguous_coverage_targets",
@@ -1216,14 +1216,14 @@ def test_realistic_prior_snapshot_preserves_target_revision_and_no_semantic_dedu
         )
         assert packet.hold is None, label
         assert packet.decision is not None, label
-        assert packet.decision.disposition == "update_existing", label
-        assert packet.decision.reason == reason, label
-        assert packet.decision.target is not None, label
-        assert packet.decision.target.canonical_id == INDEPENDENT_CANONICAL_ID, label
-        assert packet.decision.target.revision == revision, label
-        assert packet.decision.missing_refs == (
-            f"fact:{comparison_key}",
-        ), label
+        # Unverified sources remain ineligible, so the real policy must hold
+        # instead of acting on the synthetic prior coverage snapshot.
+        assert packet.decision.disposition == "needs_reporting", label
+        assert packet.decision.reason == "missing_reporting", label
+        assert packet.decision.target is None, label
+        assert packet.decision.missing_refs == (f"fact:{comparison_key}",), label
+        # The supplied prior snapshot itself remains untouched.
+        assert coverage.items[0].revision == revision, label
         if fact_key == UNRELATED_FACT_KEY:
             # The current statement is byte-identical under an unrelated
             # arbitrary key; opaque-key policy still sees the required stable
@@ -1320,8 +1320,8 @@ def test_refreshed_metadata_unchanged_statement_skips_via_prior_legacy_key(
     )
     assert packet.hold is None
     assert packet.decision is not None
-    assert packet.decision.disposition == "skip"
-    assert packet.decision.reason == "skip_coverage_current"
+    assert packet.decision.disposition == "needs_reporting"
+    assert packet.decision.reason == "missing_reporting"
 
     settings = make_settings(tmp_path)
     app = create_app(settings, start_worker=False)
@@ -1356,8 +1356,8 @@ def test_refreshed_metadata_unchanged_statement_skips_via_prior_legacy_key(
         after = db_counts(settings.db_path)
     assert_minimal(
         response,
-        decision="skip",
-        reason="skip_coverage_current",
+        decision="needs_reporting",
+        reason="missing_reporting",
         run_id=fixture["runId"],
     )
     assert "cinderport" not in response.text.lower()
@@ -1445,8 +1445,8 @@ def test_independent_provenance_uncertainty_and_advice_stay_non_fact(deny_extern
     )
     assert packet.hold is None
     assert packet.decision is not None
-    assert packet.decision.disposition == "new"
-    assert packet.decision.reason == "new_topic_uncovered"
+    assert packet.decision.disposition == "needs_reporting"
+    assert packet.decision.reason == "missing_reporting"
     for source in packet.sources:
         for passage in source.passages:
             lowered = passage.lower()

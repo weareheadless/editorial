@@ -423,8 +423,8 @@ def test_one_eligible_assignment_resolves_even_with_another_ineligible_same_repo
         )
     assert_decision(
         response,
-        decision="skip",
-        reason="skip_coverage_current",
+        decision="needs_reporting",
+        reason="missing_reporting",
     )
 
 
@@ -576,8 +576,8 @@ def test_fresh_accurate_coverage_skips_and_empty_coverage_is_new(tmp_path, deny_
         after = db_counts(settings.db_path)
     assert_decision(
         response,
-        decision="skip",
-        reason="skip_coverage_current",
+        decision="needs_reporting",
+        reason="missing_reporting",
     )
     assert accurate.calls == [(TENANT, INDEPENDENT_RUN_ID)]
     assert before == after
@@ -595,8 +595,8 @@ def test_fresh_accurate_coverage_skips_and_empty_coverage_is_new(tmp_path, deny_
         )
     assert_decision(
         empty_response,
-        decision="new",
-        reason="new_topic_uncovered",
+        decision="needs_reporting",
+        reason="missing_reporting",
     )
     assert deny_external == []
 
@@ -621,7 +621,7 @@ def test_valid_target_pins_are_required_for_actionable_coverage(tmp_path):
             json=request_for(INDEPENDENT_SCENARIO),
             headers=auth(),
         )
-    assert_decision(response, decision="skip", reason="skip_coverage_current")
+    assert_decision(response, decision="needs_reporting", reason="missing_reporting")
 
     for target in (
         {"canonicalId": CANONICAL_ID, "revision": "wrong_revision"},
@@ -703,7 +703,7 @@ def test_coverage_observed_at_boundary_is_inclusive_and_expiry_exclusive(tmp_pat
             json=request_for(INDEPENDENT_SCENARIO),
             headers=auth(),
         )
-    assert_decision(allowed, decision="skip", reason="skip_coverage_current")
+    assert_decision(allowed, decision="needs_reporting", reason="missing_reporting")
 
     at_expiry = SyntheticLookup(
         lookup_response(

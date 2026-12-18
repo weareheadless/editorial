@@ -50,6 +50,14 @@ explicitly scoped evidence snapshot id, not a provider authority. It does not
 edit, decide approval for, or bypass existing commissioning; findings are
 consideration material only and never trigger a write.
 
+Source trust mapping is explicit: only provider ``sourceQuality`` of
+``official`` or ``primary`` may map to a primary provenance record; missing,
+secondary, untrusted, search-grounding and unverified rows are ineligible.
+The provider contract supplies no independently attested provenance root, so
+URLs/source ids/publishers are never promoted into independent roots; external
+findings therefore fail closed at the real commissioning gate until a contract
+supplies that attestation.
+
 Provider outcomes stay distinct:
 
 - ``findings`` -> ``consideration`` with inputs and citeable findings;
@@ -87,6 +95,7 @@ from .commission import (
 )
 from .reporting_packet import (
     DELIVERABLE_KINDS,
+    ELIGIBILITY_INELIGIBLE,
     ELIGIBILITY_PRIMARY,
     ManifestExpectation,
     ProvenanceRecord,
@@ -120,6 +129,17 @@ _SOURCE_KINDS = frozenset({"search", "fetch", "crawl"})
 _SOURCE_QUALITIES = frozenset(
     {"official", "primary", "secondary", "untrusted", "search grounding", "unverified"}
 )
+# Only an explicit verified quality tier may supply primary observations.
+# Missing/unknown/secondary/untrusted/search-grounding/unverified sources are
+# recorded as ineligible instead of being promoted to primary evidence.
+_VERIFIED_PRIMARY_QUALITIES = frozenset({"official", "primary"})
+# research-run/1 carries no independently attested provenance-root identity:
+# url, sourceId, publisher and the numeric search authority tier are not
+# independent attestations (two syndicated URLs cannot prove two origins).
+# Until the provider contract supplies an explicit attested root, every
+# mapped observation shares this truthful non-attestation root and therefore
+# cannot satisfy an independent-provenance gate from URLs alone.
+_UNATTESTED_PROVENANCE_ROOT = "unattested_provider_provenance_root"
 _OUTCOMES = frozenset({OUTCOME_FINDINGS, OUTCOME_NO_MATERIAL_CHANGE, OUTCOME_NEEDS_RESEARCH})
 _CONFIDENCES = frozenset({"high", "medium", "low"})
 _STOP_REASONS = frozenset({"budget_exhausted", "max_rounds", "no_progress", "blocked"})
@@ -1557,13 +1577,19 @@ def _build_packet_inputs(
                 "internalUseOnly": False,
             }
         )
+        source_quality = source.get("sourceQuality")
+        eligibility = (
+            ELIGIBILITY_PRIMARY
+            if source_quality in _VERIFIED_PRIMARY_QUALITIES
+            else ELIGIBILITY_INELIGIBLE
+        )
         records: list[ProvenanceRecord] = []
         for fact in facts_by_ref.get(citation.ref, []):
             records.append(
                 ProvenanceRecord(
                     authority=None,
-                    root=citation.url,
-                    eligibility=ELIGIBILITY_PRIMARY,
+                    root=_UNATTESTED_PROVENANCE_ROOT,
+                    eligibility=eligibility,
                     fact=fact,
                     quote_start=citation.quote_start,
                     quote_end=citation.quote_end,

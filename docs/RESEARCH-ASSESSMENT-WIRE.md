@@ -269,7 +269,7 @@ Success is `200` with a minimal versioned decision only:
   "tenantId": "t_api_fixture",
   "runId": "run_api_fixture_findings",
   "decision": "needs_reporting",
-  "reason": "insufficient_independent_provenance"
+  "reason": "missing_reporting"
 }
 ```
 
@@ -283,16 +283,25 @@ the real `build_research_commissioning_input` and then the real existing
 `reporting_packet.build_reporting_packet` decision; it never returns an
 approval, publish instruction, artifact, evidence body or provider prose.
 
-## Independent-provenance fixture and coverage outcomes
+## Provider source trust and coverage outcomes
 
 `tests/fixtures/research_api/findings_independent_provenance.json` is copied
 byte-identically from the shared provider repository at commit
 `37fc3582260de22c3dae330cb41be733604f1d5e` (`37fc358`, "Add independent-provenance
 API fixture"), sha256
-`0e5dcefc7e6edf4b2892128a4084904998a0f052b03b69db4d85f44efd4766ab`. Its two
-retained primary sources have distinct URLs/provenance roots, so the existing
-commissioning policy can reach actionable outcomes instead of the single-source
-`needs_reporting` / `insufficient_independent_provenance` result.
+`0e5dcefc7e6edf4b2892128a4084904998a0f052b03b69db4d85f44efd4766ab`. Despite its
+historical name, its two retained sources carry provider `sourceQuality:
+"unverified"`, and the `research-run/1` contract supplies no independently
+attested provenance root. URLs, source ids, publisher text and numeric search
+authority tiers are not independent attestations.
+
+The adapter therefore preserves actual trust: only provider `sourceQuality`
+`official` or `primary` maps to a primary observation; missing, `unverified`,
+`secondary`, `untrusted` and `search grounding` rows map to
+`eligibility=ineligible`. No URL is promoted into an independent provenance
+root, so two URLs alone can never satisfy `MIN_INDEPENDENT_ROOTS=2`; until the
+provider contract supplies independently attested roots, external findings
+hold truthfully through the real commissioning policy.
 
 The HTTP test pins an independent synthetic trusted context for this run:
 tenant `t_api_fixture`, site `s_api_fixture`, profile revision `4`, the
@@ -304,23 +313,25 @@ and supplied only by the resolver, never by the request:
 
 | Trusted coverage snapshot | HTTP decision | Reason |
 |---|---|---|
-| Complete, verified empty (`complete=True`, no items) | `new` | `new_topic_uncovered` |
-| Refreshed metadata, unchanged statement, prior legacy `mkt_find` assertion in the same validated target | `skip` | `skip_coverage_current` |
-| Hypothetical same-key older-tariff fact (not a realistic prior snapshot) | `update_existing` | `update_existing_fact_differs` |
-| Realistic prior snapshot: same topic, older tariff under a distinct prior content-derived fact key | `update_existing` | `update_existing_missing_facts` |
-| Identical current statement under an unrelated arbitrary key only | `update_existing` | `update_existing_missing_facts` |
-| Qualified/scoped prior legacy assertion, or ambiguous prior legacy assertions | `update_existing` | `update_existing_missing_facts` |
-| Topic match with the accurate finding fact under the current finding key | `skip` | `skip_coverage_current` |
+| Complete, verified empty (`complete=True`, no items) | `needs_reporting` | `missing_reporting` |
+| Refreshed metadata, unchanged statement, prior legacy `mkt_find` assertion in the same validated target | `needs_reporting` | `missing_reporting` |
+| Hypothetical same-key older-tariff fact (not a realistic prior snapshot) | `needs_reporting` | `missing_reporting` |
+| Realistic prior snapshot: same topic, older tariff under a distinct prior content-derived fact key | `needs_reporting` | `missing_reporting` |
+| Identical current statement under an unrelated arbitrary key only | `needs_reporting` | `missing_reporting` |
+| Qualified/scoped prior legacy assertion, or ambiguous prior legacy assertions | `needs_reporting` | `missing_reporting` |
+| Topic match with the accurate finding fact under the current finding key | `needs_reporting` | `missing_reporting` |
 | Absent (`coverage=None`) | `needs_reporting` | `unknown_coverage` |
 | Incomplete (`complete=False`) | `needs_reporting` | `unknown_coverage` |
 | Scope-mismatched snapshot | `needs_reporting` | `scope_mismatch` |
 | Multiple coverage items matching the topic without an explicit target | `needs_reporting` | `ambiguous_target` |
 
-For the realistic prior-snapshot and unrelated-key cases, the test also checks
-the underlying commissioning decision target directly: `target.canonical_id`
-is the matched coverage item and `target.revision` is preserved exactly (the
-synthetic prior revision is not replaced with a guessed or current revision).
-The HTTP response remains minimal and does not expose target details.
+The comparison-key and target-revision assertions still exercise the adapter's
+stable Editorial keys and preserve the synthetic prior revision exactly, while
+the genuine decision remains a truthful provenance hold rather than acting on
+unverified sources. Coverage action outcomes (`new`, `update_existing`, `skip`)
+remain covered by direct `decide_commission` and reporting-packet tests with
+trusted provenance records. The HTTP response remains minimal and does not
+expose target details.
 
 The fixture's bounded uncertainty and advice stay non-fact material:
 `unresolvedQuestions` / `unresolved_questions` (the outer waiting-pontoon

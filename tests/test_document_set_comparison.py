@@ -338,6 +338,15 @@ def test_successful_capture_returns_genuine_needs_reporting_without_forced_draft
     assert assessment["terminal"] is True
     assert assessment["decision_source"] == "editorial.providers.commission.decide_commission"
     assert assessment["decision_override"] is False
+    limitations = report["limitations"]
+    assert limitations == report["corpus"]["limitations"]
+    assert limitations["selected_url_count"] == 2
+    assert limitations["usable_document_count"] == 2
+    assert limitations["excluded_document_count"] == 0
+    assert limitations["site_history_complete"] is False
+    assert limitations["corpus_exhaustive"] is False
+    assert limitations["prior_document_outside_corpus"] is True
+    assert any("2 usable supplied documents out of 2 selected URLs" in note for note in limitations["notes"])
     boundary = assessment["coverage_boundary"]
     assert boundary["site_history_complete"] is False
     assert boundary["coverage_snapshot_complete"] is False
@@ -488,8 +497,11 @@ def test_offline_paraphrase_coverage_yields_real_skip_through_bounded_checker(tm
     )
     assert report["blockers"] == []
     assert report["status"] == "no_draft"
-    assert report["assessment"]["disposition"] == "skip"
-    assert report["assessment"]["reason"] == "skip_coverage_current"
+    # The supplied-document judgment is available diagnostically, but the
+    # fixture's two unverified sources remain ineligible/inattested so the real
+    # commissioning decision stays a truthful provenance hold instead of skip.
+    assert report["assessment"]["disposition"] == "needs_reporting"
+    assert report["assessment"]["reason"] == "missing_reporting"
     assert report["assessment"]["target"] is None
     assert report["assessment"]["decision_source"] == (
         "editorial.providers.commission.decide_commission"
@@ -506,8 +518,14 @@ def test_offline_paraphrase_coverage_yields_real_skip_through_bounded_checker(tm
     assert summary["verified_prior_excerpt_count"] == 1
     assert summary["coverage_complete_flag"] is False
     assert summary["site_history_complete"] is False
-    assert summary["provenance_gate"]["all_required_facts_satisfied"] is True
-    assert summary["provenance_gate"]["facts"][0]["root_count"] == 2
+    assert summary["diagnostic_only"] is True
+    assert summary["decision_disposition"] == "needs_reporting"
+    assert summary["decision_reason"] == "missing_reporting"
+    gate = summary["provenance_gate"]
+    assert gate["all_required_facts_satisfied"] is False
+    assert gate["facts"][0]["root_count"] == 0
+    assert gate["facts"][0]["record_eligibilities"] == ["ineligible"]
+    assert summary["judgments"][0]["judgment"] == "covered"
     assert report["review_inputs"]["required_points"] == []
     assert report["review_inputs"]["required_points_source"] == "not_needed_no_draft"
     assert evaluated is not None
@@ -520,9 +538,10 @@ def test_offline_paraphrase_coverage_yields_real_skip_through_bounded_checker(tm
     reference = config["referenceArticle"]
     for value in (reference["url"], reference["slug"], reference["domain"], reference["path"]):
         assert value not in prompt_text
-    # Real decide_commission reached skip through the bound assessment, no draft.
+    # Real decide_commission keeps the truthful provenance hold, no draft.
     terminal = dsc.run_prepared_draft(evaluated, tmp_path / "work-skip")
-    assert terminal["refusal_decision"] == "skip"
+    assert terminal["refusal_decision"] == "needs_reporting"
+    assert terminal["refusal_reason"] == "missing_reporting"
     assert terminal["artifact_revision"] is None
     assert terminal["model_calls"] == 0
 
@@ -557,20 +576,24 @@ def test_offline_useful_change_coverage_yields_real_update_through_bounded_check
         tmp_path, prepared, builder
     )
     assert report["blockers"] == []
-    assert report["status"] == "ready"
-    assert report["assessment"]["disposition"] == "update_existing"
-    assert report["assessment"]["reason"] == "update_existing_missing_facts"
-    assert report["assessment"]["target"]["canonical_id"] == report["assembly"]["target_id"]
-    assert report["assessment"]["target"]["revision"] == report["assembly"]["target_revision"]
+    assert report["status"] == "no_draft"
+    # Actionable difference is diagnostic comparison only; unverified sources
+    # cannot satisfy the provenance gate, so no update or draft is forced.
+    assert report["assessment"]["disposition"] == "needs_reporting"
+    assert report["assessment"]["reason"] == "missing_reporting"
+    assert report["assessment"]["target"] is None
     boundary = report["assessment"]["coverage_boundary"]
     assert boundary["coverage_snapshot_complete"] is False
     assert boundary["document_set_assessment_bound"] is True
     summary = report["document_set_coverage_assessment"]
     assert summary["complete"] is True and summary["bound"] is True
     assert summary["judgments"][0]["judgment"] == "materially_new"
-    assert summary["provenance_gate"]["all_required_facts_satisfied"] is True
-    assert report["review_inputs"]["required_points_source"] == "derived_from_validated_findings"
-    assert len(report["review_inputs"]["required_points"]) == 1
+    assert summary["judgments"][0]["actionable_difference"]
+    assert summary["diagnostic_only"] is True
+    assert summary["provenance_gate"]["all_required_facts_satisfied"] is False
+    assert summary["provenance_gate"]["facts"][0]["root_count"] == 0
+    assert report["review_inputs"]["required_points_source"] == "not_needed_no_draft"
+    assert report["review_inputs"]["required_points"] == []
     assert transport.call_count == 1
     assert evaluated is not None
 
@@ -812,6 +835,63 @@ def test_preflight_rejects_site_history_completeness_and_prior_inside_corpus(tmp
         paired_path=paired_path,
     )
     assert "prior_document_inside_corpus" in {b["code"] for b in report["blockers"]}
+
+
+def test_corpus_limitations_count_excluded_documents_with_reasons(tmp_path):
+    config_path, corpus, prior_path, paired_path, config, _fixture = _setup_success(tmp_path)
+    manifest_path = corpus / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    excluded_data = b"Excluded post-cutoff update body."
+    (corpus / "extracted" / "d3.txt").write_bytes(excluded_data)
+    manifest["sources"].append(
+        {
+            "id": "d3",
+            "cited_url": "https://excluded.example.test/post/updated",
+            "usable": False,
+            "exclusion_reason": "post_cutoff_update",
+            "fetch": {
+                "http_status": 200,
+                "final_url": "https://excluded.example.test/post/updated",
+                "fetched_at_utc": "2027-04-05T09:00:00Z",
+            },
+            "source_metadata": {
+                "published_at_utc": "2027-04-04T09:00:00Z",
+                "modified_at_utc": "2027-04-05T08:00:00Z",
+            },
+            "temporal_check": {"status": "excluded_post_cutoff_update"},
+        }
+    )
+    manifest["summary"]["excluded_ids"] = ["d3"]
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    manifest_path.write_bytes(manifest_bytes)
+    lines = (corpus / "checksums.sha256").read_text(encoding="utf-8").splitlines()
+    new_hash = _sha(manifest_bytes)
+    lines = [
+        f"{new_hash}  ./manifest.json" if line.endswith("./manifest.json") else line
+        for line in lines
+    ]
+    lines.append(f"{_sha(excluded_data)}  ./extracted/d3.txt")
+    (corpus / "checksums.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    config["corpus"]["expectedManifestSha256"] = new_hash
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    report = dsc.preflight(
+        config_path=config_path,
+        corpus_dir=corpus,
+        prior_document=prior_path,
+        paired_path=paired_path,
+    )
+    assert report["status"] != "blocked", report["blockers"]
+    limitations = report["corpus"]["limitations"]
+    assert report["limitations"] == limitations
+    assert limitations["selected_url_count"] == 3
+    assert limitations["usable_document_count"] == 2
+    assert limitations["excluded_document_count"] == 1
+    assert limitations["exclusion_reason_counts"] == {"post_cutoff_update": 1}
+    assert limitations["excluded_documents"][0]["id"] == "d3"
+    assert limitations["excluded_documents"][0]["reason"] == "post_cutoff_update"
+    assert limitations["site_history_complete"] is False
+    assert any("2 usable supplied documents out of 3 selected URLs" in note for note in limitations["notes"])
+    assert any("excluded for post_cutoff_update: d3" in note for note in limitations["notes"])
 
 
 def test_missing_paired_capture_names_exact_missing_data(tmp_path):

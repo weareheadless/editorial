@@ -562,8 +562,18 @@ def _synthetic_contract_bundle(fixture=None):
     return fixture, digest, lookup, clock, tenant, site, question, topic
 
 
-def _synthetic_probe(original_body_marker: str | None = None, fixture=None):
-    """Build the disposable commissioned probe from the existing fixture."""
+def _synthetic_probe(
+    original_body_marker: str | None = None,
+    fixture=None,
+    *,
+    trusted_provenance: bool = True,
+):
+    """Build the disposable commissioned probe from the existing fixture.
+
+    ``trusted_provenance=True`` is a test-only downstream replay fixture for
+    writer/review tests; trust regressions pass ``False`` or use the real
+    untrusted capture path.
+    """
     import asyncio
 
     from editorial.models import Brief
@@ -667,6 +677,8 @@ def _synthetic_probe(original_body_marker: str | None = None, fixture=None):
         "trusted_lookup": lookup,
         "trusted_clock": clock,
     }
+    if trusted_provenance:
+        raw_inputs["synthetic_trusted_provenance"] = True
     probe = dec7_replay._probe_commissioning(
         raw_inputs, brief, descriptor, execution_scope
     )
@@ -770,26 +782,34 @@ def _write_assessment_inputs(directory: Path, raw_inputs, brief) -> None:
     }
     for filename, value in values.items():
         (directory / filename).write_text(json.dumps(value), encoding="utf-8")
+    if raw_inputs.get("synthetic_trusted_provenance") is True:
+        (directory / "synthetic_trusted_provenance.json").write_text(
+            "true", encoding="utf-8"
+        )
 
 
 def test_real_commissioning_adapter_and_api_contract_probe_are_wired():
     """Prove the harness invokes the real adapter and wire contract in-process."""
-    probe, raw_inputs, descriptor, execution_scope = _synthetic_probe()
+    probe, raw_inputs, descriptor, execution_scope = _synthetic_probe(
+        trusted_provenance=False
+    )
     assert execution_scope["tenant"] != "susimacdonald"
     assert probe["post"].brief.voice == "susi"
-    assert probe["summary"]["disposition"] == "new"
-    assert probe["summary"]["decision_reason"] == "new_topic_uncovered"
+    # Real provider captures with unverified sources hold truthfully through
+    # the genuine adapter and API route instead of becoming actionable.
+    assert probe["summary"]["disposition"] == "needs_reporting"
+    assert probe["summary"]["decision_reason"] == "missing_reporting"
     assert probe["blockers"] == []
-    assert probe["assessment"]["disposition"] == "new"
-    assert probe["assessment"]["terminal"] is False
-    assert probe["drafting"]["required"] is True
-    assert probe["drafting"]["ready"] is True
+    assert probe["assessment"]["disposition"] == "needs_reporting"
+    assert probe["assessment"]["terminal"] is True
+    assert probe["drafting"]["required"] is False
+    assert probe["drafting"]["ready"] is False
     assert probe["drafting"]["blockers"] == []
     api = dec7_replay._probe_api_contract(raw_inputs, descriptor, probe)
     assert api["blockers"] == []
     assert api["summary"]["status_code"] == 200
-    assert api["summary"]["decision"] == "new"
-    assert api["summary"]["reason"] == "new_topic_uncovered"
+    assert api["summary"]["decision"] == "needs_reporting"
+    assert api["summary"]["reason"] == "missing_reporting"
 
 
 def test_disposable_scope_is_explicit_and_customer_identity_is_rejected(tmp_path):

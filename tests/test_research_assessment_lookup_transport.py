@@ -155,8 +155,8 @@ def test_transport_posts_only_tenant_run_to_fixed_origin_and_endpoint_skips(
         after = db_counts(settings.db_path)
     assert_decision(
         response,
-        decision="skip",
-        reason="skip_coverage_current",
+        decision="needs_reporting",
+        reason="missing_reporting",
     )
     assert len(seen) == 1
     request = seen[0]

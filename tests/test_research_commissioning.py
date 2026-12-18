@@ -352,8 +352,9 @@ def test_findings_build_validated_consideration_input_compatible_with_commission
     assert records[0].fact.scope == ""
     assert records[0].quote_start == 0
     assert records[0].quote_end == len(citation.excerpt)
-    assert records[0].eligibility == "primary"
-    assert records[0].root == citation.url
+    assert records[0].eligibility == "ineligible"
+    assert records[0].root != citation.url
+    assert records[0].root
     assert records[0].authority is None
     assert inputs.provenance.complete is True
     assert inputs.provenance.manifest_hash == manifest["hash"]
@@ -381,12 +382,11 @@ def test_findings_build_validated_consideration_input_compatible_with_commission
     )
     assert packet.hold is None
     assert packet.decision is not None
-    assert [source.id for source in packet.sources] == [
-        "deepseek:95317cd4f3877c88"
-    ]
-    assert packet.sources[0].sha256 == legacy_source["contentHash"]
-    assert packet.sources[0].passages == [legacy_source["excerpt"]]
-    assert packet.sources[0].passage_ids == ["ev_4817c55d6864db8b"]
+    # The unverified source is mapped ineligible, so no observation (and no
+    # selected source) is promoted through the packet.
+    assert list(packet.sources) == []
+    assert packet.decision.disposition == "needs_reporting"
+    assert packet.decision.reason == "missing_reporting"
 
 
 def test_expected_companion_digest_matches_authenticated_capture():
@@ -513,14 +513,15 @@ def test_findings_with_existing_coverage_remain_consideration_only():
         request=result.inputs.request,
         provenance=result.inputs.provenance,
     )
-    # Existing policy still fails closed on single-source provenance; the
-    # adapter itself only supplies consideration material and never writes. No
-    # legacy fact key exists in this coverage target, so comparison uses the
+    # The fixture's source is provider-declared unverified, so the adapter
+    # maps it as ineligible and the real policy holds with missing_reporting;
+    # the adapter itself only supplies consideration material and never writes.
+    # No legacy fact key exists in this coverage target, so comparison uses the
     # stable Editorial key while material/provenance retain the provider finding
     # id.
     assert packet.decision is not None
     assert packet.decision.disposition == "needs_reporting"
-    assert packet.decision.reason == "insufficient_independent_provenance"
+    assert packet.decision.reason == "missing_reporting"
     stable_key = editorial_comparison_key(
         tenant=TENANT,
         site_id=SITE,
@@ -532,6 +533,125 @@ def test_findings_with_existing_coverage_remain_consideration_only():
     assert result.material.findings[0].finding_id == report_fact_key
     assert result.provenance.finding_ids == (report_fact_key,)
     assert packet.hold is None
+
+
+# -- source trust and independent provenance mapping --------------------------
+
+
+def _mutated_fixture(name: str, mutate) -> tuple[dict, str]:
+    fixture = load(name)
+    mutate(fixture["legacy"]["body"])
+    digest = text_digest(canonical_json(fixture["legacy"]["body"]))
+    fixture["companion"]["body"]["researchResultDigest"] = digest
+    return fixture, text_digest(canonical_json(fixture["companion"]["body"]))
+
+
+def _decision_for(result) -> object:
+    assert result.consideration and result.inputs is not None
+    return build_reporting_packet(
+        result.inputs.manifest,
+        expected=result.inputs.expected,
+        request=result.inputs.request,
+        provenance=result.inputs.provenance,
+    )
+
+
+def test_two_unverified_urls_are_not_primary_or_independent_provenance_roots():
+    fixture = load("findings_independent_provenance")
+    companion_digest = text_digest(canonical_json(fixture["companion"]["body"]))
+    result = invoke(
+        fixture,
+        expected_companion_digest=companion_digest,
+        coverage=empty_coverage(),
+    )
+    assert result.consideration and result.inputs is not None
+    records = [
+        record
+        for entries in result.inputs.provenance.records.values()
+        for record in entries
+    ]
+    source_urls = {source["url"] for source in fixture["legacy"]["body"]["sources"]}
+    assert len(source_urls) == 2
+    assert records
+    assert {record.eligibility for record in records} == {"ineligible"}
+    assert all(record.root not in source_urls for record in records)
+    assert len({record.root for record in records}) == 1
+
+    packet = _decision_for(result)
+    assert packet.hold is None and packet.decision is not None
+    assert packet.decision.disposition == "needs_reporting"
+    assert packet.decision.reason == "missing_reporting"
+
+
+@pytest.mark.parametrize(
+    "quality",
+    [None, "secondary", "untrusted", "search grounding", "unverified"],
+)
+def test_missing_or_unverified_or_secondary_quality_never_maps_primary(quality):
+    def mutate(body):
+        source = body["sources"][0]
+        if quality is None:
+            source.pop("sourceQuality", None)
+            source["sourceType"] = "Official"
+            source["publisher"] = "Official-looking self-description"
+        else:
+            source["sourceQuality"] = quality
+
+    fixture, companion_digest = _mutated_fixture("findings", mutate)
+    result = invoke(
+        fixture,
+        expected_companion_digest=companion_digest,
+        coverage=empty_coverage(),
+    )
+    assert result.consideration and result.inputs is not None
+    records = [
+        record
+        for entries in result.inputs.provenance.records.values()
+        for record in entries
+    ]
+    assert records and {record.eligibility for record in records} == {"ineligible"}
+    assert all(record.root != fixture["legacy"]["body"]["sources"][0]["url"] for record in records)
+    packet = _decision_for(result)
+    assert packet.decision is not None
+    assert packet.decision.disposition == "needs_reporting"
+    assert packet.decision.reason == "missing_reporting"
+
+
+def test_verified_primary_sources_need_contract_attested_independent_roots():
+    def mutate(body):
+        qualities = ("official", "primary")
+        for index, source in enumerate(body["sources"]):
+            source["sourceQuality"] = qualities[index % 2]
+            source["sourceType"] = "Official"
+            source["publisher"] = "Shared Wire Publisher"
+
+    fixture, companion_digest = _mutated_fixture(
+        "findings_independent_provenance", mutate
+    )
+    result = invoke(
+        fixture,
+        expected_companion_digest=companion_digest,
+        coverage=empty_coverage(),
+    )
+    assert result.consideration and result.inputs is not None
+    records = [
+        record
+        for entries in result.inputs.provenance.records.values()
+        for record in entries
+    ]
+    assert records and {record.eligibility for record in records} == {"primary"}
+    assert all(
+        record.root != source["url"]
+        for record in records
+        for source in fixture["legacy"]["body"]["sources"]
+    )
+    # Two distinct URLs (or a shared syndication publisher) do not by
+    # themselves attest two independent provenance roots.
+    assert len({record.root for record in records}) == 1
+    packet = _decision_for(result)
+    assert packet.decision is not None
+    assert packet.decision.disposition == "needs_reporting"
+    assert packet.decision.reason == "insufficient_independent_provenance"
 
 
 # -- explicit non-fact separation ---------------------------------------------

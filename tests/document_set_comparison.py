@@ -571,6 +571,7 @@ def validate_corpus(
         "usable_ids": [],
         "excluded_ids": [],
         "sources": {},
+        "limitations": None,
     }
     manifest_path = path / "manifest.json"
     checksums_path = path / "checksums.sha256"
@@ -667,6 +668,7 @@ def validate_corpus(
         return summary, blockers
     usable_ids: list[str] = []
     excluded_ids: list[str] = []
+    excluded_records: list[dict[str, Any]] = []
     docs: dict[str, Any] = {}
     for source in sources:
         if not isinstance(source, Mapping) or not isinstance(source.get("id"), str) or not source["id"].strip():
@@ -744,6 +746,20 @@ def validate_corpus(
                     _issue("invalid_corpus_manifest", "corpus", f"excluded source {sid} lacks exclusion_reason")
                 )
             excluded_ids.append(sid)
+            fetch = source.get("fetch") if isinstance(source.get("fetch"), Mapping) else {}
+            meta = source.get("source_metadata") if isinstance(source.get("source_metadata"), Mapping) else {}
+            temporal = source.get("temporal_check") if isinstance(source.get("temporal_check"), Mapping) else {}
+            excluded_records.append(
+                {
+                    "id": sid,
+                    "url": source.get("cited_url"),
+                    "reason": source.get("exclusion_reason"),
+                    "http_status": fetch.get("http_status"),
+                    "published_at_utc": meta.get("published_at_utc"),
+                    "modified_at_utc": meta.get("modified_at_utc"),
+                    "temporal_status": temporal.get("status"),
+                }
+            )
     expected_summary = manifest.get("summary") if isinstance(manifest.get("summary"), Mapping) else {}
     if list(expected_summary.get("usable_ids") or []) != usable_ids:
         blockers.append(
@@ -758,11 +774,62 @@ def validate_corpus(
     summary["usable_ids"] = usable_ids
     summary["excluded_ids"] = excluded_ids
     summary["sources"] = docs
+    summary["excluded_sources"] = excluded_records
     summary["excluded_source_urls"] = [
         source.get("cited_url")
         for source in sources
         if isinstance(source, Mapping) and source.get("usable") is False and isinstance(source.get("cited_url"), str)
     ]
+    reason_counts: dict[str, int] = {}
+    for record in excluded_records:
+        reason = str(record.get("reason") or "unspecified")
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    exclusion_lines = [
+        f"{count} document(s) excluded for {reason}: "
+        + ", ".join(
+            sorted(
+                str(record["id"])
+                for record in excluded_records
+                if str(record.get("reason") or "unspecified") == reason
+            )
+        )
+        for reason, count in sorted(reason_counts.items())
+    ]
+    notes = [
+        f"{len(usable_ids)} usable supplied documents out of {len(sources)} selected URLs; "
+        "the supplied corpus is not complete site history.",
+        *exclusion_lines,
+        "Comparison is bounded to the supplied usable documents and the supplied prior document; "
+        "the prior document is outside the evidence corpus and is not evidence.",
+        "Retrieved copies preserve their actual fetch times; supplied citations are not credited as discovery.",
+    ]
+    exclusion_details = []
+    for record in excluded_records:
+        detail = {
+            "id": record["id"],
+            "url": record["url"],
+            "reason": record["reason"],
+            "http_status": record["http_status"],
+        }
+        if record.get("published_at_utc") is not None:
+            detail["published_at_utc"] = record["published_at_utc"]
+        if record.get("modified_at_utc") is not None:
+            detail["modified_at_utc"] = record["modified_at_utc"]
+        if record.get("temporal_status") is not None:
+            detail["temporal_status"] = record["temporal_status"]
+        exclusion_details.append(detail)
+    summary["limitations"] = {
+        "selected_url_count": len(sources),
+        "usable_document_count": len(usable_ids),
+        "excluded_document_count": len(excluded_ids),
+        "exclusion_reason_counts": reason_counts,
+        "excluded_documents": exclusion_details,
+        "site_history_complete": False,
+        "corpus_exhaustive": False,
+        "prior_document_outside_corpus": True,
+        "citations_not_credited_as_discovery": True,
+        "notes": notes,
+    }
     summary["checks"]["sources"] = not blockers
     return summary, blockers
 
@@ -1763,6 +1830,7 @@ def _prepare(
         "profile": None,
         "model_plan": None,
         "corpus": None,
+        "limitations": None,
         "prior_document": None,
         "paired": None,
         "assembly": None,
@@ -1876,6 +1944,8 @@ def _prepare(
             expected_cutoff_utc=config["corpus"].get("cutoffUtc"),
         )
         report["corpus"] = corpus
+        if isinstance(corpus, Mapping):
+            report["limitations"] = copy.deepcopy(corpus.get("limitations"))
         if corpus_blockers:
             report["blockers"].extend(corpus_blockers)
         else:
@@ -2114,17 +2184,24 @@ def _prepare(
 
 def _provenance_gate_summary(inputs: Any) -> dict[str, Any]:
     from editorial.providers.commission import MIN_INDEPENDENT_ROOTS, OWNERSHIP_EXTERNAL
+    from editorial.providers.reporting_packet import ELIGIBILITY_PRIMARY
 
     roots_by_key: dict[str, set[str]] = {}
+    eligibilities_by_key: dict[str, list[str]] = {}
     for records in inputs.provenance.records.values():
         for record in records:
-            roots_by_key.setdefault(record.fact.key, set()).add(record.root)
+            eligibilities_by_key.setdefault(record.fact.key, []).append(
+                record.eligibility
+            )
+            if record.eligibility == ELIGIBILITY_PRIMARY:
+                roots_by_key.setdefault(record.fact.key, set()).add(record.root)
     facts: list[dict[str, Any]] = []
     for required in inputs.request.required_facts:
         roots = sorted(roots_by_key.get(required.key, set()))
+        eligibilities = sorted(set(eligibilities_by_key.get(required.key, [])))
         if required.ownership == OWNERSHIP_EXTERNAL:
             if required.controlling_authority is not None:
-                satisfied = True
+                satisfied = bool(roots)
                 basis = "controlling_authority"
             else:
                 satisfied = len(roots) >= MIN_INDEPENDENT_ROOTS
@@ -2144,6 +2221,7 @@ def _provenance_gate_summary(inputs: Any) -> dict[str, Any]:
                     if required.controlling_authority is not None
                     else None
                 ),
+                "record_eligibilities": eligibilities,
                 "provenance_roots": roots,
                 "root_count": len(roots),
                 "satisfies_gate": satisfied,
@@ -2187,6 +2265,9 @@ def _document_set_assessment_summary(
         "coverage_complete_flag": False,
         "site_history_complete": False,
         "provenance_gate": _provenance_gate_summary(inputs),
+        "diagnostic_only": True,
+        "decision_disposition": None,
+        "decision_reason": None,
     }
 
 
@@ -2275,7 +2356,12 @@ def evaluate_prepared_document_set_coverage(
     )
     report["document_set_coverage_assessment"] = summary
     if bound_coverage is None:
-        # The existing genuine needs_reporting/unknown_coverage decision stands.
+        # The existing genuine needs_reporting decision stands; the unfinished
+        # assessment remains available only as diagnostic evidence.
+        baseline_assessment = report.get("assessment") or {}
+        summary["decision_disposition"] = baseline_assessment.get("disposition")
+        summary["decision_reason"] = baseline_assessment.get("reason")
+        summary["diagnostic_only"] = True
         return report, dict(prepared)
 
     new_request = replace(inputs.request, coverage=bound_coverage)
@@ -2317,6 +2403,13 @@ def evaluate_prepared_document_set_coverage(
     new_prepared["required_findings"] = copy.deepcopy(prepared.get("required_findings"))
     new_prepared["prior_document_bodies"] = copy.deepcopy(
         prepared.get("prior_document_bodies")
+    )
+    final_assessment = report.get("assessment") or {}
+    summary["decision_disposition"] = final_assessment.get("disposition")
+    summary["decision_reason"] = final_assessment.get("reason")
+    summary["diagnostic_only"] = (
+        final_assessment.get("disposition") == "needs_reporting"
+        or not summary["provenance_gate"]["all_required_facts_satisfied"]
     )
     report["document_set_coverage_assessment"] = summary
     return report, new_prepared
@@ -2487,12 +2580,14 @@ def _run_prepared_comparison(
             "status": "held",
             "provider_result": report["provider_result"],
             "boundary": report["boundary"],
+            "limitations": copy.deepcopy(report.get("limitations")),
             "model_plan": report["model_plan"],
             "outputs": copy.deepcopy(report["outputs"]),
         }
     result: dict[str, Any] = {
         "schema": RUN_SCHEMA,
         "boundary": report["boundary"],
+        "limitations": copy.deepcopy(report.get("limitations")),
         "model_plan": report["model_plan"],
         "assessment": report["assessment"],
         "drafting": report["drafting"],
@@ -2515,10 +2610,13 @@ def _run_prepared_comparison(
         report["status"] == "no_draft"
         and report.get("assessment")
         and report["assessment"].get("disposition") == "needs_reporting"
-        and report["assessment"].get("reason") == "unknown_coverage"
+        and report.get("document_set_coverage_assessment") is None
     ):
-        # Opt-in isolated evaluation: one bounded checker call before deciding;
-        # no live call is made when preflight is held (for example run 1).
+        # Opt-in isolated diagnostic comparison: one bounded checker call may
+        # assess the supplied documents even when the genuine commissioning
+        # decision is held for coverage or provenance reasons. It never forces
+        # an actionable decision or draft; no live call is made when preflight
+        # is held (for example run 1).
         transports = build_gateway_transports(
             config=prepared["config"],
             work_dir=work_dir,
@@ -2534,6 +2632,7 @@ def _run_prepared_comparison(
         result = {
             "schema": RUN_SCHEMA,
             "boundary": report["boundary"],
+            "limitations": copy.deepcopy(report.get("limitations")),
             "model_plan": report["model_plan"],
             "assessment": report["assessment"],
             "drafting": report["drafting"],
