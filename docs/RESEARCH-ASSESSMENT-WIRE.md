@@ -497,6 +497,23 @@ root. The offline constructed fixture and coverage are in
 `tests/fixtures/research_api/support_paired.json` and
 `tests/test_finding_support.py`.
 
+### Disclosed unresolved conflicts with findings
+
+Provider `findings` outcomes may carry non-empty `report.unresolvedConflicts`
+(disclosed disagreements between sources, for example two accounts of who
+ordered an action). The adapter accepts that capture shape and carries every
+conflict into `ResearchMaterial.unresolved_conflicts` and the bounded
+`ReportingPacketInputs.analysis.unresolved_conflicts` as mandatory analysis.
+Each conflict must fit whole within the existing 6-item, 500-character and
+2400-total bounds; overflow produces the existing `overflow_fields` marker and
+`commission_writer_brief` holds drafting with `bounded_analysis_overflow`
+rather than partially rendering or dropping a conflict. When conflicts are
+present, the writer prompt includes the whole conflict text plus an instruction
+to present the competing accounts and not resolve them. Per-fact
+`contradictory_reporting` in `decide_commission` is unchanged, and
+`no_material_change` outcomes with unresolved conflicts remain invalid
+(`outcome_invalid`, `report.unresolvedConflicts`).
+
 ### Explicitly pinned reconstructed public documents
 
 Strict historical replay remains the default and never changes eligibility of

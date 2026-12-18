@@ -1620,3 +1620,85 @@ def test_all_cases_make_zero_writer_research_adapter_or_network_calls(deny_exter
         invoke(changed)
     invoke(fixture, coverage=empty_coverage())
     assert deny_external == []
+
+
+def test_findings_with_disclosed_unresolved_conflicts_are_mandatory_analysis():
+    fixture = load("findings")
+    companion = fixture["companion"]["body"]
+    conflicts = [
+        "Notice A attributes the closure to the harbour authority, while body B attributes it to the municipal board.",
+        "One source dates the fee change from January; another dates the same change from May.",
+    ]
+    companion["report"]["unresolvedConflicts"] = list(conflicts)
+    digest = "sha256:" + hashlib.sha256(
+        canonical_json(companion).encode("utf-8")
+    ).hexdigest()
+    result = invoke(fixture, expected_companion_digest=digest)
+    assert result.status == STATUS_CONSIDERATION
+    assert result.inputs is not None and result.material is not None
+    assert result.material.unresolved_conflicts == tuple(conflicts)
+    assert result.inputs.analysis is not None
+    assert result.inputs.analysis.unresolved_conflicts == tuple(conflicts)
+    assert result.inputs.analysis.overflow_fields == ()
+    rendered = render_bounded_analysis(result.inputs.analysis)
+    for conflict in conflicts:
+        assert conflict in rendered
+    post = post_for(result.inputs, fixture["legacy"]["body"]["question"])
+    brief, problem = commissioning.commission_writer_brief(
+        post,
+        result.inputs.request,
+        None,
+        result.inputs.analysis,
+        result.inputs.companion_digest,
+        provenance=result.inputs.provenance,
+    )
+    assert problem is None and brief is not None
+    action = brief.requirements.action
+    for conflict in conflicts:
+        assert conflict in action
+    assert "present the competing accounts" in action
+    assert "do not resolve them" in action
+
+
+def test_long_disclosed_conflict_overflows_whole_and_holds_writer_brief():
+    fixture = load("findings")
+    companion = fixture["companion"]["body"]
+    conflict = "CONFLICT_START_" + "c" * 520 + " CONFLICT_END"
+    companion["report"]["unresolvedConflicts"] = [conflict]
+    digest = "sha256:" + hashlib.sha256(
+        canonical_json(companion).encode("utf-8")
+    ).hexdigest()
+    result = invoke(fixture, expected_companion_digest=digest)
+    assert result.status == STATUS_CONSIDERATION
+    assert result.inputs is not None
+    analysis = result.inputs.analysis
+    assert analysis is not None
+    assert analysis.overflow_fields == ("unresolved_conflicts",)
+    assert analysis.unresolved_conflicts == ()
+    assert conflict not in json.dumps(
+        dataclasses.asdict(analysis), ensure_ascii=False
+    )
+    post = post_for(result.inputs, fixture["legacy"]["body"]["question"])
+    brief, problem = commissioning.commission_writer_brief(
+        post,
+        result.inputs.request,
+        None,
+        analysis,
+        result.inputs.companion_digest,
+        provenance=result.inputs.provenance,
+    )
+    assert brief is None and problem == "bounded_analysis_overflow"
+
+
+def test_no_material_change_with_unresolved_conflicts_remains_invalid():
+    fixture = load("no_material_change")
+    companion = fixture["companion"]["body"]
+    companion["report"]["unresolvedConflicts"] = [
+        "Source A and source B disagree on who ordered the change."
+    ]
+    digest = "sha256:" + hashlib.sha256(
+        canonical_json(companion).encode("utf-8")
+    ).hexdigest()
+    result = invoke(fixture, expected_companion_digest=digest)
+    assert_held(result, "outcome_invalid")
+    assert "report.unresolvedConflicts" in result.missing_refs

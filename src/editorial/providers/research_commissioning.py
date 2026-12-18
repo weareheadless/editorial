@@ -1529,8 +1529,8 @@ def _validate_companion(body: Any) -> Mapping[str, Any]:
                 _fail("outcome_invalid", "report.findings")
             if any(not finding["sourceRefs"] for finding in report["findings"]):
                 _fail("outcome_invalid", "report.findings.sourceRefs")
-            if report["unresolvedConflicts"]:
-                _fail("outcome_invalid", "report.unresolvedConflicts")
+            # Disclosed disagreements between sources are valid with findings;
+            # each unresolved conflict is carried as mandatory bounded analysis.
         if report["outcome"] == OUTCOME_NO_MATERIAL_CHANGE:
             baseline = report["comparisonBaseline"]
             if not isinstance(baseline, str) or not baseline.strip():

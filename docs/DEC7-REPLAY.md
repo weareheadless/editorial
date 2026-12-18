@@ -123,7 +123,11 @@ service DB/files.
   `overflow_fields` marker and the real commissioned path holds before any
   writer call with reason `bounded_analysis_overflow` (and explicit field refs).
   Optional interpretation/baseline omits whole items that do not fit and marks
-  `truncated`; no partial item is ever rendered. Terminal `skip` /
+  `truncated`; no partial item is ever rendered. Findings outcomes with
+  non-empty disclosed `unresolvedConflicts` are accepted (while
+  `no_material_change` with conflicts stays invalid); each conflict is
+  mandatory analysis and reaches the writer whole with an instruction to
+  present the competing accounts and not resolve them. Terminal `skip` /
   `needs_reporting` decisions are checked before the writer-brief step and stay
   independent even if an overflow marker is attached. `commissioning.validate_commission_inputs`
   rejects malformed or cross-tenant/scope/manifest/companion-digest analysis,

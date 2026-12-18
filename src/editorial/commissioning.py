@@ -319,6 +319,12 @@ def commission_writer_brief(
         if len(block) > ANALYSIS_PROMPT_MAX_CHARS:
             return None, "analysis_too_long"
         context = f"{context}\n\n{block}"
+        if analysis.unresolved_conflicts:
+            context = (
+                context
+                + "\n\nUnresolved conflicts: present the competing accounts "
+                "for each conflict and do not resolve them."
+            )
     brief = post.brief.model_copy(deep=True)
     brief.topic.question = question
     action = brief.requirements.action.strip()

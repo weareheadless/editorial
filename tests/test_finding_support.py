@@ -993,3 +993,57 @@ def test_one_root_claim_fails_independent_review_when_stated_without_attribution
     assert review["complete"] is False
     assert review["blockers"][0]["code"] == "missing_attribution"
     assert review["required_point_reviews"] == []
+
+
+def test_findings_with_disclosed_conflicts_and_one_root_support_reach_writer():
+    from editorial import commissioning
+    from editorial.models import Brief, Post, PostState
+
+    fixture = _load_support()
+    conflict = (
+        "One source attributes the closure to Profepa, while another attributes "
+        "it to the state environmental prosecutor; the accounts conflict."
+    )
+    fixture["companion"]["body"]["report"]["unresolvedConflicts"] = [conflict]
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    assert result.material.unresolved_conflicts == (conflict,)
+    assert result.inputs.analysis is not None
+    assert result.inputs.analysis.unresolved_conflicts == (conflict,)
+    assert result.inputs.analysis.overflow_fields == ()
+    post = Post(
+        id="post_support",
+        tenant=TENANT,
+        state=PostState.QUEUED,
+        brief=Brief.model_validate(
+            {
+                "tenant": TENANT,
+                "destination": {
+                    "adapter": "filesystem",
+                    "site_id": SITE,
+                    "domain": "cinderport.example",
+                },
+                "locales": ["en"],
+                "target": {"mode": "new"},
+                "topic": {"question": "What changed in Cinderport berthing fees?"},
+                "evidence": {
+                    "manifest_hash": result.inputs.expected.manifest_hash,
+                    "min_sources": 1,
+                },
+                "policy": {"approval": "none", "publish": False},
+            }
+        ),
+    )
+    brief, problem = commissioning.commission_writer_brief(
+        post,
+        result.inputs.request,
+        None,
+        result.inputs.analysis,
+        result.inputs.companion_digest,
+        provenance=result.inputs.provenance,
+    )
+    assert problem is None and brief is not None
+    action = brief.requirements.action
+    assert conflict in action
+    assert "present the competing accounts" in action
+    assert "do not resolve them" in action
