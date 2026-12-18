@@ -19,6 +19,16 @@ EVIDENCE = ROOT / "examples" / "evidence.json"
 
 
 @pytest.fixture(autouse=True)
+def _reset_exhausted_providers():
+    """A 402/429 remembered by one test must not skip a provider in the next."""
+    from editorial.providers import llm
+
+    llm.reset_exhausted_providers()
+    yield
+    llm.reset_exhausted_providers()
+
+
+@pytest.fixture(autouse=True)
 def _no_host_llm_credentials(tmp_path_factory, monkeypatch):
     """Tests never reach a host key file or the network by accident."""
     monkeypatch.setenv(
