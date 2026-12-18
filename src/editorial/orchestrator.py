@@ -99,6 +99,42 @@ class Refused(Hold):
         )
 
 
+class RetentionRefused(Hold):
+    """Required retained source evidence is absent or corrupt in the Store.
+
+    This is a publication-integrity refusal, not an outage: retrying unchanged
+    cannot restore text that is no longer retained, and there is no writer,
+    repair or research fallback. The message is safe to expose: it names only
+    the count and source ids, never source text.
+    """
+
+    def __init__(self, issues: list[dict[str, str]], *, stage: str) -> None:
+        self.issues = issues
+        self.stage = stage
+        ids = sorted(
+            {
+                str(issue.get("source_id") or "")
+                for issue in issues
+                if issue.get("source_id")
+            }
+        )
+        detail = ""
+        if ids:
+            shown = ", ".join(ids[:4])
+            detail = f" ({shown}{'...' if len(ids) > 4 else ''})"
+        reason = (
+            f"retained source evidence is missing or corrupt for "
+            f"{len(issues)} source(s){detail}; this work cannot be verified or published"
+        )
+        self.refusal = {
+            "decision": "refuse",
+            "reason": "evidence_unavailable",
+            "retryable": False,
+            "rationale": reason,
+        }
+        super().__init__(reason)
+
+
 class Timeout(RuntimeError):
     pass
 
@@ -363,19 +399,120 @@ class Orchestrator:
         return sources
 
     # -- persisted stage results -----------------------------------------
+    def _retained_sources(self, post: Post) -> list[Source]:
+        """Every source whose retained text this post or its artifacts rely on."""
+        sources: list[Source] = []
+        seen: set[tuple[str, str, str]] = set()
+        candidates = list(post.sources)
+        for artifact in post.artifacts.values():
+            candidates.extend(artifact.sources)
+        for source in candidates:
+            key = (source.id, source.excerpt_digest, source.sha256)
+            if key in seen:
+                continue
+            seen.add(key)
+            sources.append(source)
+        return sources
+
+    def _retention_issues(self, sources: list[Source]) -> list[dict[str, str]]:
+        return self.store.check_retained_evidence(sources)
+
+    def _hold_for_retention(
+        self, post: Post, issues: list[dict[str, str]], *, stage: str
+    ) -> Post:
+        """Refuse a stale or unverifiable piece without destroying receipts."""
+        if post.state == PostState.PUBLISHED and not state.can(
+            post.state, PostState.HELD
+        ):
+            # The state machine has one legal route back to a hold: through the
+            # publishing state (used only for an update revision). Receipts and
+            # artifact history are left intact.
+            self._move(post, PostState.PUBLISHING)
+        for artifact in post.artifacts.values():
+            if artifact.status in {"verified", "incomplete"}:
+                # Withdraw verified clearance while keeping the document, hash
+                # and any earlier receipt readable as history.
+                artifact.status = "held"
+                self.store.put_artifact(artifact)
+        if post.state == PostState.PUBLISHING or post.receipts:
+            # A hold must not hide which locales already landed; reconciliation
+            # of existing receipts stays visible without inventing new writes.
+            post.delivery = self._delivery_state(post)
+        refusal = RetentionRefused(issues, stage=stage)
+        return self._hold(
+            post, str(refusal), refusal=refusal.refusal, stage=stage
+        )
+
     def _stored_sources(self, post: Post) -> list[Source]:
         """The sources a previous attempt read, with their text restored.
 
         Research is the expensive stage. A worker killed after it does not buy it
         again; the source list is part of the post and the text is content
-        addressed in the store.
+        addressed in the store. Integrity was checked against the Store by the
+        caller before this reuse; cached source text/passages are never trusted.
         """
         sources: list[Source] = []
         for source in post.sources:
-            if not source.text:
-                source.text = self.store.load_source_text(source)
-            sources.append(source)
+            copy = source.model_copy(deep=True)
+            # Restore canonical text AND passage ids/texts from the Store row.
+            # The post row's cached passages are not trusted even when the
+            # Store row itself proves valid.
+            self.store.restore_source(copy)
+            sources.append(copy)
         return sources
+
+    def enforce_observed_retention(self, post: Post) -> Post:
+        """Return a detached, read-only observation projection.
+
+        GET/replay must not write to the Store, overwrite an active worker or
+        rewrite published history. When missing/corrupt evidence affects a
+        result that would otherwise convey new readiness or verified clearance,
+        the returned copy is projected to a non-clearance ``held``/refusal
+        result with verified/incomplete artifacts withdrawn to ``held``. The
+        stored post, artifacts, job lease, events and receipts are untouched;
+        approval, resume and publish are what persist a refusal through their
+        own mutation paths.
+
+        Published history keeps its state, outcome, delivery and receipts. If it
+        carries stale verified/incomplete artifact clearance, that clearance is
+        withdrawn in the projection and the refusal is attached without
+        changing the historical state.
+        """
+        issues = self._retention_issues(self._retained_sources(post))
+        if not issues:
+            return post
+        projection = post.model_copy(deep=True)
+        refusal = RetentionRefused(issues, stage="generation.observe")
+        refusal_payload = {**refusal.refusal, "stage": "generation.observe"}
+        cleared_clearance = False
+        for artifact in projection.artifacts.values():
+            if artifact.status in {"verified", "incomplete"}:
+                artifact.status = "held"
+                cleared_clearance = True
+        if post.state == PostState.PUBLISHED:
+            # Historical truth: state, outcome, delivery and receipts stay as
+            # recorded. Only residual verified/incomplete clearance is withdrawn
+            # and the missing-evidence refusal is noted on this projection.
+            projection.refusal = refusal_payload
+            projection.error = str(refusal)[:2000]
+            return projection
+        ready_or_awaiting = post.state in {
+            PostState.READY,
+            PostState.AWAITING_APPROVAL,
+        }
+        if not (ready_or_awaiting or cleared_clearance):
+            # Terminal or non-clearance work (a draft/drafting observation with
+            # no verified artifact) is not newly conveying clearance.
+            return post
+        if state.can(projection.state, PostState.HELD):
+            projection.state = PostState.HELD
+        projection.outcome = "held" if projection.artifacts else "needs_input"
+        projection.error = str(refusal)[:2000]
+        projection.refusal = refusal_payload
+        if post.state == PostState.PUBLISHING or projection.receipts:
+            # Keep receipt-backed delivery state truthful in the projection.
+            projection.delivery = self._delivery_state(post)
+        return projection
 
     def _persist_draft(self, post: Post, artifact: Artifact) -> None:
         """Store a draft the moment it exists, so a kill cannot lose it."""
@@ -452,6 +589,21 @@ class Orchestrator:
             if post.brief.format == "page_update" and coverage.disposition != "update_existing":
                 raise Hold("format=page_update needs an existing target or a close match")
 
+            if post.sources:
+                # Reusing a previous research pass is only sound while the
+                # Store still holds the required text; a missing/corrupt row is
+                # a hold, never a reason to research, repair or draft again.
+                issues = self._retention_issues(list(post.sources))
+                if issues:
+                    raise RetentionRefused(issues, stage="resume.sources")
+            # Any stored artifact is checked before research or a single locale
+            # is drafted/reused, so one stale artifact cannot cause research,
+            # writer or repair calls before the hold is raised.
+            for existing in post.artifacts.values():
+                if existing.sources:
+                    issues = self._retention_issues(list(existing.sources))
+                    if issues:
+                        raise RetentionRefused(issues, stage="resume.artifact")
             sources = self._stored_sources(post)
             if not sources:
                 if post.state == PostState.PLANNING:
@@ -658,6 +810,8 @@ class Orchestrator:
 
         except Refused as exc:
             return self._hold(post, str(exc), refusal=exc.verdict, stage=exc.stage)
+        except RetentionRefused as exc:
+            return self._hold_for_retention(post, exc.issues, stage=exc.stage)
         except Hold as exc:
             return self._hold(post, str(exc))
         except WriterHold as exc:
@@ -866,6 +1020,9 @@ class Orchestrator:
                 f"no artifact with content hash {post.brief.parent_artifact_hash!r} "
                 f"is stored for tenant {post.tenant!r}, so there is nothing to localise"
             )
+        issues = self._retention_issues(list(parent.sources))
+        if issues:
+            raise RetentionRefused(issues, stage="translation.parent")
         if post.state == PostState.QUEUED:
             self._move(post, PostState.PLANNING)
         self._event(
@@ -1725,7 +1882,7 @@ class Orchestrator:
         post: Post,
         reason: str,
         *,
-        refusal: Verdict | None = None,
+        refusal: Verdict | dict[str, Any] | None = None,
         stage: str = "",
     ) -> Post:
         post.error = reason[:2000]
@@ -1733,7 +1890,10 @@ class Orchestrator:
             # The typed reason travels in the post, not just in its prose, so the
             # caller can tell a standing problem from a research gap. The prose
             # stays as the human-readable summary.
-            post.refusal = {**refusal.model_dump(), "stage": stage}
+            payload = (
+                refusal.model_dump() if isinstance(refusal, Verdict) else dict(refusal)
+            )
+            post.refusal = {**payload, "stage": stage}
         self._record_evidence(post)
         post.outcome = "held" if post.artifacts else "needs_input"
         self.store.update_post(post)
@@ -1788,6 +1948,9 @@ class Orchestrator:
             raise state.TransitionError(
                 f"post {post_id} is {post.state.value}, not awaiting_approval"
             )
+        issues = self._retention_issues(self._retained_sources(post))
+        if issues:
+            return self._hold_for_retention(post, issues, stage="approval")
         post.approval = {
             "approved_by": approved_by,
             "reference": reference,
@@ -1835,6 +1998,22 @@ class Orchestrator:
         # when the *request itself* asks to publish. An explicit publish call is
         # authorised by the caller making it, which the service checks.
         self._approval_gate(post)
+        # A new destination write is allowed only while every source whose text
+        # backs the post still proves itself in the Store. Already-receipted
+        # locales are not new effects, and their receipts are deliberately kept.
+        pending_locales = [
+            locale
+            for locale in post.brief.locales
+            if post.artifacts.get(locale) is not None
+            and self.store.receipt_for(
+                post.id, locale, post.artifacts[locale].content_hash
+            )
+            is None
+        ]
+        if pending_locales:
+            issues = self._retention_issues(self._retained_sources(post))
+            if issues:
+                return self._hold_for_retention(post, issues, stage="publish")
         if post.state != PostState.PUBLISHING:
             self._move(post, PostState.PUBLISHING)
         adapter = self.adapters.get(post.brief.destination.adapter)

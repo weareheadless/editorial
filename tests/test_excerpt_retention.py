@@ -263,6 +263,8 @@ def test_fresh_db_keeps_original_source_texts_schema_and_adds_source_excerpts(tm
             ("sha256", "TEXT", 0),
             ("url", "TEXT", 0),
             ("text", "TEXT", 0),
+            ("passage_ids", "TEXT", 0),
+            ("passages", "TEXT", 0),
             ("at", "TEXT", 0),
         ]
 

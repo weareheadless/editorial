@@ -8,7 +8,7 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .models import (
     Artifact,
@@ -128,6 +128,8 @@ CREATE TABLE IF NOT EXISTS source_excerpts (
     sha256 TEXT NOT NULL DEFAULT '',
     url TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
+    passage_ids TEXT NOT NULL DEFAULT '[]',
+    passages TEXT NOT NULL DEFAULT '[]',
     at TEXT NOT NULL
 );
 """
@@ -154,6 +156,12 @@ COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("posts", "authority", "TEXT NOT NULL DEFAULT '{}'"),
     ("posts", "sources", "TEXT NOT NULL DEFAULT '[]'"),
     ("posts", "evidence_source", "TEXT NOT NULL DEFAULT '{}'"),
+    # The additive excerpt table gained self-proving passage metadata. An
+    # existing source_excerpts from the previous release gets the columns with
+    # fail-closed defaults; a row written without that metadata cannot prove
+    # its digest, which is exactly what the retention check must detect.
+    ("source_excerpts", "passage_ids", "TEXT NOT NULL DEFAULT '[]'"),
+    ("source_excerpts", "passages", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 
@@ -550,6 +558,8 @@ class Store:
                         source.sha256,
                         url,
                         source.text,
+                        json.dumps(list(source.passage_ids or []), ensure_ascii=False),
+                        json.dumps(list(source.passages or []), ensure_ascii=False),
                         _iso(),
                     )
                 )
@@ -569,30 +579,71 @@ class Store:
             if excerpt_rows:
                 self._conn.executemany(
                     "INSERT INTO source_excerpts"
-                    " (digest, sha256, url, text, at) VALUES (?, ?, ?, ?, ?)"
+                    " (digest, sha256, url, text, passage_ids, passages, at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)"
                     " ON CONFLICT(digest) DO NOTHING",
                     excerpt_rows,
                 )
+
+    def _excerpt_row_payload(
+        self, row: sqlite3.Row
+    ) -> tuple[str, list[str], list[str]] | None:
+        """Canonical text/passages from a row that proves its own digest."""
+        try:
+            passage_ids = json.loads(str(row["passage_ids"] or "[]"))
+            passages = json.loads(str(row["passages"] or "[]"))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        if not isinstance(passage_ids, list) or not isinstance(passages, list):
+            return None
+        if not all(isinstance(item, str) for item in [*passage_ids, *passages]):
+            return None
+        text = str(row["text"] or "")
+        if (
+            compute_excerpt_digest(passage_ids, passages, text)
+            != str(row["digest"] or "")
+        ):
+            return None
+        return text, list(passage_ids), list(passages)
+
+    def _excerpt_row_valid(self, row: sqlite3.Row) -> bool:
+        """Whether a stored excerpt row proves its own digest from Store fields.
+
+        The canonical passage ids/texts are read from the row, not from the
+        caller's cached ``Source.passages``; a tampered or incomplete store row
+        fails closed even if the in-memory Source still carries text.
+        """
+        return self._excerpt_row_payload(row) is not None
+
+    def _valid_excerpt_payload(
+        self, source: Source
+    ) -> tuple[str, list[str], list[str]] | None:
+        digest = (source.excerpt_digest or "").strip()
+        if not digest:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT digest, sha256, text, passage_ids, passages"
+                " FROM source_excerpts WHERE digest = ?",
+                (digest,),
+            ).fetchone()
+        if not row:
+            return None
+        if source.sha256 and str(row["sha256"] or "") != source.sha256:
+            return None
+        return self._excerpt_row_payload(row)
 
     def load_source_text(self, source: Source) -> str:
         """The stored text for one source, or "" when this host never kept it.
 
         A manifest excerpt is looked up only by its versioned digest and its
-        stored text must still prove that digest; a missing or corrupt excerpt
-        is empty, never another excerpt kept under the upstream sha256.
+        stored row must prove that digest; a missing or corrupt excerpt is
+        empty, never another excerpt kept under the upstream sha256. The check
+        reads Store metadata, not cached ``Source.text`` or ``Source.passages``.
         """
-        digest = (source.excerpt_digest or "").strip()
-        if digest:
-            with self._lock:
-                row = self._conn.execute(
-                    "SELECT text FROM source_excerpts WHERE digest = ?", (digest,)
-                ).fetchone()
-            if not row:
-                return ""
-            text = str(row["text"])
-            if compute_excerpt_digest(source.passage_ids, source.passages, text) != digest:
-                return ""
-            return text
+        if (source.excerpt_digest or "").strip():
+            payload = self._valid_excerpt_payload(source)
+            return payload[0] if payload is not None else ""
         if not source.sha256:
             return ""
         with self._lock:
@@ -600,6 +651,125 @@ class Store:
                 "SELECT text FROM source_texts WHERE sha256 = ?", (source.sha256,)
             ).fetchone()
         return str(row["text"]) if row else ""
+
+    def restore_source(self, source: Source) -> Source:
+        """Restore canonical retained text and passage metadata onto a source.
+
+        A post or artifact row caches ``Source.passages``/``passage_ids`` as
+        JSON, but those cached lists are not trusted evidence. For a manifest
+        excerpt the canonical text, passage ids and passages come from the
+        Store row that proves its digest, replacing anything a tampered cache
+        carried. A direct source gets its stored text; cached passage fragments
+        that are not in that text are discarded so the writer falls back to the
+        canonical text instead. Missing/corrupt evidence yields empty text.
+        """
+        if (source.excerpt_digest or "").strip():
+            payload = self._valid_excerpt_payload(source)
+            if payload is None:
+                source.text = ""
+                return source
+            text, passage_ids, passages = payload
+            source.text = text
+            source.passage_ids = list(passage_ids)
+            source.passages = list(passages)
+            return source
+        if not source.sha256:
+            return source
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT text FROM source_texts WHERE sha256 = ?", (source.sha256,)
+            ).fetchone()
+        if row is None:
+            # A fresh writer artifact may carry the text it just read in memory
+            # before a Store row exists; stored artifacts exclude text, so a
+            # resumed direct source arrives here empty and stays empty. Never
+            # let cached passage fragments contradict the text we do have.
+            if source.passages and any(
+                str(passage) not in (source.text or "")
+                for passage in source.passages
+            ):
+                source.passages = []
+                source.passage_ids = []
+            elif source.passage_ids and len(source.passage_ids) != len(source.passages):
+                source.passage_ids = []
+            return source
+        text = str(row["text"] or "")
+        source.text = text
+        if source.passages and (
+            not text or any(str(passage) not in text for passage in source.passages)
+        ):
+            source.passages = []
+            source.passage_ids = []
+        elif source.passage_ids and len(source.passage_ids) != len(source.passages):
+            source.passage_ids = []
+        return source
+
+    def check_retained_evidence(
+        self, sources: Iterable[Source]
+    ) -> list[dict[str, str]]:
+        """Issues for sources whose expected retained text is absent or corrupt.
+
+        This is the reusable retention-integrity check. It asks the Store for
+        the retained row and validates its own stored passage metadata/text;
+        cached ``Source.text`` and ``Source.passages`` are never evidence that
+        text was retained. A source with neither a digest nor an upstream sha256
+        has no retained-text expectation (for example a genuinely sourceless
+        social artifact), and an artifact with no sources is likewise intact.
+        """
+        issues: list[dict[str, str]] = []
+        for source in sources:
+            digest = (source.excerpt_digest or "").strip()
+            if digest:
+                with self._lock:
+                    row = self._conn.execute(
+                        "SELECT digest, sha256, text, passage_ids, passages"
+                        " FROM source_excerpts WHERE digest = ?",
+                        (digest,),
+                    ).fetchone()
+                if not row:
+                    issues.append(
+                        {
+                            "source_id": source.id,
+                            "store": "source_excerpts",
+                            "reason": "missing",
+                        }
+                    )
+                elif (
+                    (source.sha256 and str(row["sha256"] or "") != source.sha256)
+                    or not self._excerpt_row_valid(row)
+                ):
+                    issues.append(
+                        {
+                            "source_id": source.id,
+                            "store": "source_excerpts",
+                            "reason": "corrupt",
+                        }
+                    )
+                continue
+            if not source.sha256:
+                continue
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT text FROM source_texts WHERE sha256 = ?",
+                    (source.sha256,),
+                ).fetchone()
+            if row is None:
+                issues.append(
+                    {
+                        "source_id": source.id,
+                        "store": "source_texts",
+                        "reason": "missing",
+                    }
+                )
+            elif not str(row["text"] or "").strip():
+                issues.append(
+                    {
+                        "source_id": source.id,
+                        "store": "source_texts",
+                        "reason": "corrupt",
+                    }
+                )
+        return issues
 
     def rehydrate(self, artifact: Artifact) -> Artifact:
         """An artifact with its sources' text restored, for a repeat check.
@@ -611,8 +781,7 @@ class Store:
         reported as such by the caller.
         """
         for source in artifact.sources:
-            if not source.text:
-                source.text = self.load_source_text(source)
+            self.restore_source(source)
         return artifact
 
     def artifact_by_hash(self, tenant: str, content_hash: str) -> Artifact | None:
