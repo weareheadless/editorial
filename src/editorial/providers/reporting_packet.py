@@ -262,6 +262,23 @@ class ReportingHold:
 
 
 @dataclass(frozen=True)
+class ReportingPacketInputs:
+    """Raw packet inputs returned by a trusted injected commissioning provider.
+
+    ``assignment_id`` identifies the pinned editorial assignment (the post id)
+    these inputs were prepared for. The orchestrator validates that identity and
+    the post/manifest bindings, then calls :func:`build_reporting_packet` itself;
+    returning this object does not make any field trusted evidence.
+    """
+
+    assignment_id: str
+    manifest: Mapping[str, Any]
+    expected: ManifestExpectation
+    request: CommissionRequest
+    provenance: ProvenanceRegistry
+
+
+@dataclass(frozen=True)
 class ReportingPacket:
     """One immutable commissioning packet and its result or explicit hold."""
 
@@ -1311,6 +1328,7 @@ __all__ = [
     "ProvenanceRegistry",
     "ReportingHold",
     "ReportingPacket",
+    "ReportingPacketInputs",
     "build_reporting_packet",
     "canonical_json",
     "hash_manifest",
