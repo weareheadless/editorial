@@ -19,7 +19,10 @@
   "contractNotes": [
     "Served serialization: envelope is GET /v1/generations/{id}; each artifact is GET /v1/posts/{id}/artifact/{locale}.",
     "A held preserved draft (unsupported_claims_held_en) has content_hash empty because the pipeline holds it before hashing; its artifact.evidence is {} while post.evidence carries the aggregate unsupported count, as served.",
-    "A held post with no artifact (held_needs_input) has delivery.state pending from creation, outcome needs_input and evidence.status none."
+    "A held post with no artifact (held_needs_input) has delivery.state pending from creation, outcome needs_input and evidence.status none.",
+    "Retention-projection samples pair the raw GET /v1/posts/{id} response (rawPost/rawPostState) with the projected GET /v1/generations/{id} response and envelopeRefusal; the raw stored post is unchanged by observation.",
+    "ready_then_evidence_deleted_en: after the Store source rows are deleted, /posts still shows ready/verified while /generations projects state held, artifact status held, refusal reason evidence_unavailable and nextActions read_artifact only (no publish, approve, retry or deliver).",
+    "published_history_then_evidence_deleted_en: the real published history retains its receipt and delivered state; /posts still shows published/verified artifact clearance, while /generations keeps state published and delivery receipts but projects the artifact held with the evidence_unavailable refusal and read_artifact only."
   ],
   "files": {
     "evidence": "evidence.json",
@@ -28,7 +31,9 @@
       "completed_verified_en_es_419.json",
       "completed_with_gaps_partial_en.json",
       "unsupported_claims_held_en.json",
-      "held_needs_input.json"
+      "held_needs_input.json",
+      "ready_then_evidence_deleted_en.json",
+      "published_history_then_evidence_deleted_en.json"
     ]
   },
   "cases": [
@@ -137,6 +142,70 @@
         "locales": [],
         "artifactStatuses": {},
         "artifactEvidenceStatuses": {}
+      }
+    },
+    {
+      "order": 6,
+      "caseId": "ready_then_evidence_deleted_en",
+      "file": "ready_then_evidence_deleted_en.json",
+      "description": "A real ready/verified generation after its retained Store rows are deleted: raw /posts stays ready, GET /generations projects held with held artifact and evidence_unavailable refusal.",
+      "expect": {
+        "postState": "ready",
+        "rawPostState": "ready",
+        "envelopeState": "held",
+        "envelopeRefusalReason": "evidence_unavailable",
+        "envelopeRefusalRetryable": false,
+        "envelopeNextActions": [
+          "read_artifact"
+        ],
+        "outcome": "held",
+        "artifactsAvailable": true,
+        "evidenceStatus": "supported",
+        "deliveryState": "not_requested",
+        "locales": [
+          "en"
+        ],
+        "artifactStatuses": {
+          "en": "held"
+        },
+        "rawArtifactStatuses": {
+          "en": "verified"
+        },
+        "artifactEvidenceStatuses": {
+          "en": "supported"
+        }
+      }
+    },
+    {
+      "order": 7,
+      "caseId": "published_history_then_evidence_deleted_en",
+      "file": "published_history_then_evidence_deleted_en.json",
+      "description": "Real published history (receipt and delivery retained) after its retained Store rows are deleted: raw /posts stays published, GET /generations keeps published history but projects the artifact held with evidence_unavailable refusal and no deliver action.",
+      "expect": {
+        "postState": "published",
+        "rawPostState": "published",
+        "envelopeState": "published",
+        "envelopeRefusalReason": "evidence_unavailable",
+        "envelopeRefusalRetryable": false,
+        "envelopeNextActions": [
+          "read_artifact"
+        ],
+        "outcome": "completed",
+        "artifactsAvailable": true,
+        "evidenceStatus": "supported",
+        "deliveryState": "delivered",
+        "locales": [
+          "en"
+        ],
+        "artifactStatuses": {
+          "en": "held"
+        },
+        "rawArtifactStatuses": {
+          "en": "verified"
+        },
+        "artifactEvidenceStatuses": {
+          "en": "supported"
+        }
       }
     }
   ]
