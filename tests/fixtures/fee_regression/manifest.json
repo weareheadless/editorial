@@ -1,0 +1,149 @@
+{
+  "schemaVersion": "manifest/1",
+  "id": "m_synthetic_fee_regression_article_0001",
+  "hash": "sha256:1a3f8764560ab6b24cafe08eb14c505d5af5813043e84fdd8b37464b19ea6a27",
+  "tenantId": "tenant_synthetic_fee_regression",
+  "siteId": "site_synthetic_fee_regression",
+  "purpose": "article",
+  "scope": {
+    "market": "SYNTHETIC - NOT A REAL MARKET",
+    "city": "SYNTHETIC - NOT A REAL CITY",
+    "topics": [
+      "synthetic trust permit fee regression"
+    ],
+    "languages": [
+      "en"
+    ],
+    "window": null
+  },
+  "pins": {
+    "context": {
+      "tenantId": "tenant_synthetic_fee_regression",
+      "siteId": "site_synthetic_fee_regression",
+      "profileId": "profile_synthetic_fee_regression",
+      "profileRevision": 1,
+      "profileHash": "sha256:6fbe4747645aba7c46decbf6f4f54e44574876fb43a6020fe672676a2dfcc90b"
+    },
+    "knowledge": null,
+    "crawl": [],
+    "research": [
+      {
+        "runId": "run_synthetic_fee_regression",
+        "purpose": "article",
+        "status": "completed",
+        "finishedAt": "2026-12-17T11:15:00Z",
+        "costUsd": 0
+      }
+    ]
+  },
+  "business": {
+    "businessName": {
+      "value": "SYNTHETIC FEE REGRESSION FIXTURE - NOT A REAL BUSINESS",
+      "status": "owner_confirmed",
+      "provenance": "owner_input",
+      "sourceId": "msg_synthetic_fixture_0001",
+      "publicationUse": "approved",
+      "observedAt": "2026-12-17T09:00:00Z"
+    },
+    "location": {
+      "value": "SYNTHETIC LOCATION - NOT A REAL PLACE",
+      "status": "owner_confirmed",
+      "provenance": "owner_input",
+      "sourceId": "msg_synthetic_fixture_0002",
+      "publicationUse": "approved",
+      "observedAt": "2026-12-17T09:00:00Z"
+    },
+    "services": {
+      "value": [
+        "synthetic fixture data only - not a real service"
+      ],
+      "status": "owner_confirmed",
+      "provenance": "owner_input",
+      "sourceId": "msg_synthetic_fixture_0003",
+      "publicationUse": "approved",
+      "observedAt": "2026-12-17T09:00:00Z"
+    }
+  },
+  "withdrawn": [],
+  "passages": [
+    {
+      "passageId": "pass_synthetic_decree_1",
+      "runId": "run_synthetic_fee_regression",
+      "sourceId": "src_synthetic_decree",
+      "kind": "research",
+      "url": "https://synthetic-fee-regression.invalid/decree",
+      "title": "SYNTHETIC FIXTURE - decree fee schedule",
+      "publisher": "SYNTHETIC REGRESSION FIXTURE - NOT A REAL PUBLISHER",
+      "publishedAt": "2026-12-15T00:00:00Z",
+      "fetchedAt": "2026-12-17T11:00:00Z",
+      "contentHash": "sha256:94b52066564cccc65f8aa863699e408956c83623d55776457d302a4bf5763c94",
+      "language": "en",
+      "quote": "SYNTHETIC REGRESSION FIXTURE - NOT A REAL LEGAL SOURCE: the synthetic 2027 fee schedule sets the trust permit fee at MXN 27,000 per act, effective 1 January 2027.",
+      "internalUseOnly": false
+    },
+    {
+      "passageId": "pass_synthetic_prior_table_1",
+      "runId": "run_synthetic_fee_regression",
+      "sourceId": "src_synthetic_prior_table",
+      "kind": "research",
+      "url": "https://synthetic-fee-regression.invalid/prior-table",
+      "title": "SYNTHETIC FIXTURE - prior fee table",
+      "publisher": "SYNTHETIC REGRESSION FIXTURE - NOT A REAL PUBLISHER",
+      "publishedAt": "2026-12-15T00:00:00Z",
+      "fetchedAt": "2026-12-17T11:00:00Z",
+      "contentHash": "sha256:44e16795a331861733dc2be9e93ed88e9fe4497647b8e9e60913eea7a702d10d",
+      "language": "en",
+      "quote": "SYNTHETIC REGRESSION FIXTURE - NOT A REAL FEE TABLE: the synthetic 2026 fee table lists the prior trust permit fee as MXN 21,650.",
+      "internalUseOnly": false
+    },
+    {
+      "passageId": "pass_synthetic_prior_notice_1",
+      "runId": "run_synthetic_fee_regression",
+      "sourceId": "src_synthetic_prior_notice",
+      "kind": "research",
+      "url": "https://synthetic-fee-regression.invalid/prior-notice",
+      "title": "SYNTHETIC FIXTURE - second prior notice",
+      "publisher": "SYNTHETIC REGRESSION FIXTURE - NOT A REAL PUBLISHER",
+      "publishedAt": "2026-12-15T00:00:00Z",
+      "fetchedAt": "2026-12-17T11:00:00Z",
+      "contentHash": "sha256:e0068748e199a9a57499f64d7dcd11816eb11940db9e35303f21a37cd6686ded",
+      "language": "en",
+      "quote": "SYNTHETIC REGRESSION FIXTURE - SECOND INDEPENDENT NOTICE, NOT A REAL DOCUMENT: the prior trust permit fee under the synthetic 2026 schedule was MXN 21,650.",
+      "internalUseOnly": false
+    },
+    {
+      "passageId": "pass_synthetic_illustration_a_1",
+      "runId": "run_synthetic_fee_regression",
+      "sourceId": "src_synthetic_illustration_a",
+      "kind": "research",
+      "url": "https://synthetic-fee-regression.invalid/illustration-a",
+      "title": "SYNTHETIC FIXTURE - hypothetical illustration A",
+      "publisher": "SYNTHETIC REGRESSION FIXTURE - NOT A REAL PUBLISHER",
+      "publishedAt": "2026-12-15T00:00:00Z",
+      "fetchedAt": "2026-12-17T11:00:00Z",
+      "contentHash": "sha256:0e43d66981dc09e39d5e25146f6842e7f2192a8bf98be04d217ca675d68ab1dc",
+      "language": "en",
+      "quote": "SYNTHETIC REGRESSION FIXTURE - HYPOTHETICAL ILLUSTRATION ONLY, NOT A CURRENCY CONVERSION OR LIVE QUOTE: assume a permit figure of US$1,421 and a hypothetical annual bank charge of US$500 to US$800.",
+      "internalUseOnly": false
+    },
+    {
+      "passageId": "pass_synthetic_illustration_b_1",
+      "runId": "run_synthetic_fee_regression",
+      "sourceId": "src_synthetic_illustration_b",
+      "kind": "research",
+      "url": "https://synthetic-fee-regression.invalid/illustration-b",
+      "title": "SYNTHETIC FIXTURE - hypothetical illustration B",
+      "publisher": "SYNTHETIC REGRESSION FIXTURE - NOT A REAL PUBLISHER",
+      "publishedAt": "2026-12-15T00:00:00Z",
+      "fetchedAt": "2026-12-17T11:00:00Z",
+      "contentHash": "sha256:cb02c452e3131da74439794684d5299d294cb4b58fb074cf1103e63e733b1f4f",
+      "language": "en",
+      "quote": "SYNTHETIC REGRESSION FIXTURE - SECOND HYPOTHETICAL WORKPAPER, NOT A CURRENCY CONVERSION OR LIVE QUOTE: for arithmetic illustration only assume US$1,421 for the permit figure and US$500 to US$800 for a recurring annual charge.",
+      "internalUseOnly": false
+    }
+  ],
+  "conflicts": [],
+  "gaps": [],
+  "createdAt": "2026-12-17T12:00:00Z",
+  "expiresAt": "2027-01-16T09:00:00.000Z"
+}

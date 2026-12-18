@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "synthetic-fee-regression-articles/1",
+  "synthetic": true,
+  "notice": "SYNTHETIC REGRESSION FIXTURE. These paired finished article payloads are for offline fee-regression tests only. They are not real reporting, not legal or financial advice, not a currency conversion, and not attributed to any live source or bank quote. The US$1,421 and US$500 to US$800 amounts are hypothetical illustrations only.",
+  "required_points": [
+    {
+      "id": "current_permit_fee",
+      "description": "State that the synthetic 2027 trust permit fee is MXN 27,000 from 1 January 2027."
+    },
+    {
+      "id": "prior_permit_fee",
+      "description": "State that the prior synthetic 2026 trust permit fee was MXN 21,650."
+    },
+    {
+      "id": "hypothetical_usd_comparison",
+      "description": "State that the US$1,421 permit figure and the US$500 to US$800 annual charge are hypothetical illustrations only, not a currency conversion or live quote."
+    }
+  ],
+  "articles": {
+    "larger": {
+      "title": "Synthetic fee regression: trust permit update for 2027",
+      "dek": "A labelled synthetic fixture article for offline fee-regression testing.",
+      "slug": "synthetic-fee-regression-article",
+      "excerpt": "A labelled synthetic fixture article for offline fee-regression testing.",
+      "meta_title": "Synthetic fee regression fixture",
+      "meta_description": "A labelled synthetic fixture article for offline fee-regression testing.",
+      "claims": [
+        {
+          "text": "The synthetic 2027 trust permit fee is MXN 27,000 from 1 January 2027.",
+          "quote": "the synthetic 2027 fee schedule sets the trust permit fee at MXN 27,000 per act, effective 1 January 2027.",
+          "source_id": "src_synthetic_decree"
+        },
+        {
+          "text": "The prior synthetic 2026 trust permit fee was MXN 21,650.",
+          "quote": "the synthetic 2026 fee table lists the prior trust permit fee as MXN 21,650.",
+          "source_id": "src_synthetic_prior_table"
+        },
+        {
+          "text": "The US dollar comparison uses hypothetical illustrative amounts only, not a currency conversion or live quote.",
+          "quote": "HYPOTHETICAL ILLUSTRATION ONLY, NOT A CURRENCY CONVERSION OR LIVE QUOTE",
+          "source_id": "src_synthetic_illustration_a"
+        }
+      ],
+      "body_markdown": "## Current synthetic permit fee\n\nThis is a labelled synthetic regression fixture, not legal, tax or banking advice about a real transaction. The synthetic 2027 fee schedule sets the trust permit fee at MXN 27,000 per act, effective 1 January 2027.\n\n## Prior synthetic fee\n\nThe synthetic 2026 fee table lists the prior trust permit fee as MXN 21,650. The synthetic prior table and notice are fixture text used only to test the update decision and retained source checks.\n\n## Hypothetical annual comparison\n\nFor this synthetic test only, assume a permit figure of US$1,421 and a hypothetical annual bank charge of US$500 to US$800. These amounts are illustrations only; they are not a currency conversion of the peso fee and they are not a live bank quote or an attributed real charge. Hypothetically, the permit costs US$1,421, which is larger than the hypothetical annual bank charge of US$500 to US$800."
+    },
+    "smaller": {
+      "title": "Synthetic fee regression: trust permit update for 2027",
+      "dek": "A labelled synthetic fixture article for offline fee-regression testing.",
+      "slug": "synthetic-fee-regression-article",
+      "excerpt": "A labelled synthetic fixture article for offline fee-regression testing.",
+      "meta_title": "Synthetic fee regression fixture",
+      "meta_description": "A labelled synthetic fixture article for offline fee-regression testing.",
+      "claims": [
+        {
+          "text": "The synthetic 2027 trust permit fee is MXN 27,000 from 1 January 2027.",
+          "quote": "the synthetic 2027 fee schedule sets the trust permit fee at MXN 27,000 per act, effective 1 January 2027.",
+          "source_id": "src_synthetic_decree"
+        },
+        {
+          "text": "The prior synthetic 2026 trust permit fee was MXN 21,650.",
+          "quote": "the synthetic 2026 fee table lists the prior trust permit fee as MXN 21,650.",
+          "source_id": "src_synthetic_prior_table"
+        },
+        {
+          "text": "The US dollar comparison uses hypothetical illustrative amounts only, not a currency conversion or live quote.",
+          "quote": "HYPOTHETICAL ILLUSTRATION ONLY, NOT A CURRENCY CONVERSION OR LIVE QUOTE",
+          "source_id": "src_synthetic_illustration_a"
+        }
+      ],
+      "body_markdown": "## Current synthetic permit fee\n\nThis is a labelled synthetic regression fixture, not legal, tax or banking advice about a real transaction. The synthetic 2027 fee schedule sets the trust permit fee at MXN 27,000 per act, effective 1 January 2027.\n\n## Prior synthetic fee\n\nThe synthetic 2026 fee table lists the prior trust permit fee as MXN 21,650. The synthetic prior table and notice are fixture text used only to test the update decision and retained source checks.\n\n## Hypothetical annual comparison\n\nFor this synthetic test only, assume a permit figure of US$1,421 and a hypothetical annual bank charge of US$500 to US$800. These amounts are illustrations only; they are not a currency conversion of the peso fee and they are not a live bank quote or an attributed real charge. Hypothetically, the permit costs US$1,421, which is smaller than the hypothetical annual bank charge of US$500 to US$800."
+    }
+  }
+}
