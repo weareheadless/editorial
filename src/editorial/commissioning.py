@@ -17,10 +17,14 @@ from typing import Any
 from .models import Artifact, Brief, Post, Source
 from .providers.commission import CommissionDecision, CommissionRequest, Scope
 from .providers.reporting_packet import (
+    ANALYSIS_PROMPT_MAX_CHARS,
+    BoundedResearchAnalysis,
     ManifestExpectation,
     ProvenanceRegistry,
     ReportingPacket,
     ReportingPacketInputs,
+    bounded_analysis_problem,
+    render_bounded_analysis,
 )
 
 
@@ -130,6 +134,17 @@ def validate_commission_inputs(
         and topic_pin.strip() != request.topic_identity.strip()
     ):
         return ("assignment_mismatch", ("request.topic_identity",))
+    if raw.analysis is not None:
+        analysis_problem = bounded_analysis_problem(
+            raw.analysis,
+            tenant_id=post.tenant,
+            site_id=post.brief.destination.site_id,
+            manifest_hash=pinned_hash,
+            evidence_snapshot_id=request.evidence_snapshot_id,
+            companion_digest=raw.companion_digest,
+        )
+        if analysis_problem is not None:
+            return analysis_problem
     return None
 
 
@@ -211,8 +226,16 @@ def commission_writer_brief(
     post: Post,
     request: CommissionRequest,
     target: dict[str, str] | None,
+    analysis: BoundedResearchAnalysis | None = None,
+    companion_digest: str = "",
 ) -> tuple[Brief | None, str | None]:
-    """Copy the brief with bounded trusted target/question context."""
+    """Copy the brief with bounded trusted target/question context.
+
+    Optional bounded research analysis is non-fact context only; it is rendered
+    as labelled data after the trusted assignment lines and never replaces or
+    promotes the selected evidence. Mandatory contrary evidence/unknowns that
+    could not be preserved whole hold the draft before any writer call.
+    """
     question = request.reader_question.strip()
     lines = [
         "Trusted assignment context:",
@@ -225,6 +248,23 @@ def commission_writer_brief(
     context = "\n".join(lines)
     if len(context) > 1200:
         return None, "assignment_context_too_long"
+    if analysis is not None:
+        analysis_problem = bounded_analysis_problem(
+            analysis,
+            tenant_id=post.tenant,
+            site_id=post.brief.destination.site_id,
+            manifest_hash=post.brief.evidence.manifest_hash,
+            evidence_snapshot_id=request.evidence_snapshot_id,
+            companion_digest=companion_digest,
+        )
+        if analysis_problem is not None:
+            return None, analysis_problem[0]
+        if analysis.overflow_fields:
+            return None, "bounded_analysis_overflow"
+        block = render_bounded_analysis(analysis)
+        if len(block) > ANALYSIS_PROMPT_MAX_CHARS:
+            return None, "analysis_too_long"
+        context = f"{context}\n\n{block}"
     brief = post.brief.model_copy(deep=True)
     brief.topic.question = question
     action = brief.requirements.action.strip()

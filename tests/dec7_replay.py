@@ -1417,6 +1417,23 @@ def _probe_commissioning(
         if target is not None
         else None
     )
+    if (
+        not terminal
+        and inputs.analysis is not None
+        and inputs.analysis.overflow_fields
+    ):
+        drafting_blockers.append(
+            _issue(
+                "bounded_analysis_overflow",
+                "drafting",
+                "bounded research analysis cannot preserve mandatory contrary "
+                "evidence or unknowns whole; draft held before any writer call",
+                tuple(
+                    f"analysis.{name}"
+                    for name in inputs.analysis.overflow_fields
+                ),
+            )
+        )
     assessment = {
         "disposition": disposition,
         "reason": decision.reason,

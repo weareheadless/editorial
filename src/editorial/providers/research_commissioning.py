@@ -38,7 +38,10 @@ never match. Coverage snapshots are read only and never mutated or rewritten.
 
 The adapter builds the same raw ``ReportingPacketInputs`` shape the existing
 ``commissioning.validate_commission_inputs`` /
-``reporting_packet.build_reporting_packet`` path already consumes. For
+``reporting_packet.build_reporting_packet`` path already consumes, with an
+optional bounded ``BoundedResearchAnalysis`` carrying only validated non-fact
+material (affected audience, implications, counterevidence, unresolved
+questions/conflicts, confidence and baseline) through that trusted path. For
 consideration it requires caller-supplied context pins: a real business
 ``profile_id`` and an authoritative context expiry plus trusted ``as_of``
 (holding when missing, stale/expired or future-dated). It never invents an
@@ -89,6 +92,8 @@ from .reporting_packet import (
     ProvenanceRecord,
     ProvenanceRegistry,
     ReportingPacketInputs,
+    bounded_analysis_problem,
+    build_bounded_analysis,
     build_reporting_packet,
     canonical_json,
     hash_manifest,
@@ -1440,6 +1445,7 @@ def _build_packet_inputs(
     manifest_id: str,
     explicit_target_canonical_id: str,
     explicit_target_revision: str,
+    companion_digest: str,
 ) -> ReportingPacketInputs:
     assignment = companion["assignment"]
     scope = Scope(tenant=tenant, site=site_id or "")
@@ -1611,6 +1617,42 @@ def _build_packet_inputs(
     }
     manifest["hash"] = hash_manifest(manifest)
 
+    affected_audience = tuple(material.affected_segments) + tuple(
+        segment
+        for finding in material.findings
+        for segment in finding.affected_segments
+    )
+    what_changed_summary = tuple(material.what_changed) + tuple(
+        finding.what_changed
+        for finding in material.findings
+        if finding.what_changed
+    )
+    analysis = build_bounded_analysis(
+        tenant_id=tenant,
+        site_id=site_id or "",
+        manifest_hash=manifest["hash"],
+        evidence_snapshot_id=manifest_id,
+        companion_digest=companion_digest,
+        affected_audience=affected_audience,
+        what_changed_summary=what_changed_summary,
+        implications=material.implications,
+        counterevidence=material.counterevidence,
+        unresolved_questions=material.unresolved_questions,
+        unresolved_conflicts=material.unresolved_conflicts,
+        confidence=material.confidence,
+        comparison_baseline=material.comparison_baseline,
+    )
+    analysis_problem = bounded_analysis_problem(
+        analysis,
+        tenant_id=tenant,
+        site_id=site_id or "",
+        manifest_hash=manifest["hash"],
+        evidence_snapshot_id=manifest_id,
+        companion_digest=companion_digest,
+    )
+    if analysis_problem is not None:
+        raise _Fail(analysis_problem[0], analysis_problem[1])
+
     required_facts = tuple(
         RequiredFact(
             key=comparison_keys[finding.finding_id],
@@ -1658,6 +1700,8 @@ def _build_packet_inputs(
         expected=expected,
         request=request,
         provenance=provenance,
+        companion_digest=companion_digest,
+        analysis=analysis,
     )
 
     # Let the existing pure commissioning packet builder prove compatibility
@@ -1961,6 +2005,7 @@ def build_research_commissioning_input(
             manifest_id=manifest_id,
             explicit_target_canonical_id=explicit_target_canonical_id,
             explicit_target_revision=explicit_target_revision,
+            companion_digest=companion_digest,
         )
         return ResearchCommissioningResult(
             status=STATUS_CONSIDERATION,

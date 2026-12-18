@@ -40,6 +40,7 @@ from editorial.providers.reporting_packet import (
     ProvenanceRecord,
     ProvenanceRegistry,
     ReportingPacketInputs,
+    build_bounded_analysis,
     hash_manifest,
 )
 from editorial.providers.writer import FakeWriter
@@ -664,10 +665,124 @@ def test_stale_pin_or_expired_manifest_holds_before_writer(
     assert commission_events(store, expired_post.id) == []
 
 
+def test_bounded_analysis_overflow_holds_before_writer_and_no_draft_decisions_stay_independent(
+    settings, store, registry, monkeypatch
+):
+    no_fallback(monkeypatch)
+    companion_digest = "sha256:" + "b" * 64
+
+    def analysis_overflow(raw):
+        return build_bounded_analysis(
+            tenant_id=TENANT,
+            site_id=SITE,
+            manifest_hash=raw.manifest["hash"],
+            evidence_snapshot_id=raw.expected.manifest_id,
+            companion_digest=companion_digest,
+            counterevidence=(
+                "COUNTER_START_" + "x" * 500 + " NEGATION_AT_END_NOT_PARTIAL",
+            ),
+            unresolved_questions=tuple(
+                f"QUESTION_{index}_" + "q" * 400 for index in range(6)
+            ),
+            unresolved_conflicts=tuple(
+                f"CONFLICT_{index}_" + "c" * 300 for index in range(4)
+            ),
+        )
+
+    def with_overflow(raw):
+        analysis = analysis_overflow(raw)
+        assert analysis.overflow_fields == (
+            "counterevidence",
+            "unresolved_conflicts",
+            "unresolved_questions",
+        )
+        assert analysis.counterevidence == ()
+        assert analysis.unresolved_questions == ()
+        assert analysis.unresolved_conflicts == ()
+        return dataclasses.replace(
+            raw, companion_digest=companion_digest, analysis=analysis
+        )
+
+    # Actionable commission holds before writer with explicit reason.
+    actionable_writer = CountingWriter()
+    actionable_adapter = CountingAdapter()
+    actionable_post = new_post(store, brief())
+    actionable = pipeline(
+        settings,
+        store,
+        registry,
+        provider=FeeProvider(
+            lambda post: with_overflow(
+                packet_inputs(copy.deepcopy(FIXTURE), assignment_id=post.id)
+            )
+        ),
+        writer=actionable_writer,
+        adapter=actionable_adapter,
+    ).run(actionable_post.id)
+    assert actionable_writer.calls == []
+    assert actionable_adapter.calls == []
+    assert actionable.state == PostState.HELD
+    assert actionable.artifacts == {}
+    assert actionable.refusal["decision"] == "hold"
+    assert actionable.refusal["reason"] == "bounded_analysis_overflow"
+    assert actionable.refusal["missing_refs"] == [
+        "analysis.counterevidence",
+        "analysis.unresolved_conflicts",
+        "analysis.unresolved_questions",
+    ]
+
+    # A real terminal skip decision stays a skip and ignores analysis overflow.
+    skip_writer = CountingWriter()
+    skip_post = new_post(store, brief())
+    skipped = pipeline(
+        settings,
+        store,
+        registry,
+        provider=FeeProvider(
+            lambda post: with_overflow(
+                packet_inputs(
+                    copy.deepcopy(FIXTURE),
+                    assignment_id=post.id,
+                    facts=CURRENT_FACTS,
+                )
+            )
+        ),
+        writer=skip_writer,
+    ).run(skip_post.id)
+    assert skip_writer.calls == []
+    assert skipped.state == PostState.HELD
+    assert skipped.artifacts == {}
+    assert skipped.refusal["decision"] == "skip"
+    assert skipped.refusal["reason"] == "skip_coverage_current"
+
+    # A real terminal needs_reporting decision stays needs_reporting too.
+    needs_writer = CountingWriter()
+    document = missing_primary_document()
+    needs_post = new_post(store, brief(manifest_hash=document["hash"]))
+    needs = pipeline(
+        settings,
+        store,
+        registry,
+        provider=FeeProvider(
+            lambda post: with_overflow(
+                packet_inputs(
+                    copy.deepcopy(document),
+                    assignment_id=post.id,
+                )
+            )
+        ),
+        writer=needs_writer,
+    ).run(needs_post.id)
+    assert needs_writer.calls == []
+    assert needs.state == PostState.HELD
+    assert needs.artifacts == {}
+    assert needs.refusal["decision"] == "needs_reporting"
+    assert needs.refusal["reason"] == "missing_reporting"
+
+
 @pytest.mark.parametrize(
     ("mutate", "reason"),
-    [
-        (
+    [        (
             lambda raw: dataclasses.replace(raw, assignment_id="post_other"),
             "assignment_mismatch",
         ),

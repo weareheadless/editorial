@@ -673,13 +673,22 @@ class Orchestrator:
                 expected=raw.expected,
             )
         writer_brief, context_problem = commissioning.commission_writer_brief(
-            post, raw.request, target
+            post, raw.request, target, raw.analysis, raw.companion_digest
         )
         if context_problem is not None:
+            context_refs: tuple[str, ...] = ("brief",)
+            if (
+                context_problem == "bounded_analysis_overflow"
+                and raw.analysis is not None
+                and raw.analysis.overflow_fields
+            ):
+                context_refs = tuple(
+                    f"analysis.{name}" for name in raw.analysis.overflow_fields
+                )
             return self._commission_hold(
                 post,
                 context_problem,
-                refs=("brief",),
+                refs=context_refs,
                 packet=packet,
                 decision=decision,
                 expected=raw.expected,

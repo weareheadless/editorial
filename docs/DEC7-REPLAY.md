@@ -5,11 +5,14 @@ Target reference article:
 Worktree: `quality-editorial-integration` (`integration/editorial-quality`).
 The production changes are the opt-in `model_transport` parameter on
 `OpenAIWriter`, optional injected `stream` dependency plus preserved stream
-model in `llm.gateway_chat_completion`/SSE assembly, and explicit fixed-chain
+model in `llm.gateway_chat_completion`/SSE assembly, explicit fixed-chain
 `llm.select_gateway_provider` (normal default provider-chain behaviour is
-unchanged). No other production source, tenant configuration, database or
-artifact file was changed. No live model, network, credential, publish, deploy
-or push was used.
+unchanged), and the optional bounded non-fact research-analysis block on
+`ReportingPacketInputs` carried from `research_commissioning.py` through
+`commissioning.validate_commission_inputs` / `commission_writer_brief` to the
+real writer prompt. No other production source, tenant configuration, database
+or artifact file was changed. No live model, network, credential, publish,
+deploy or push was used.
 
 The user mandate is that DeepSeek model calls use only the existing
 OpenCode → CommandCode → OpenRouter gateway chain; the direct DeepSeek API is
@@ -100,6 +103,36 @@ service DB/files.
   `create_platform_context_resolver`. No model call. The default
   `build_service`/`create_app` does **not** inject a `CommissioningProvider`
   and does **not** mount the assessment route (blocker).
+- **Bounded non-fact research analysis:** the validated adapter builds
+  `ReportingPacketInputs.analysis` from and only from that run's
+  `ResearchMaterial` non-fact fields: affected audience, what-changed summary,
+  business implications, confidence/baseline, counterevidence and unresolved
+  questions/conflicts. It is labelled `interpretation_only_not_facts`, bound to
+  exact tenant/site/manifest hash/evidence snapshot id and the authenticated
+  companion envelope digest (`ReportingPacketInputs.companion_digest`, verified
+  against the resolver's expected digest during adapter validation), and
+  whitespace-normalised/deduplicated. Statements are never sliced:
+  counterevidence, unresolved questions and unresolved conflicts must fit
+  whole within the bounds (6 items per field, 500 chars per item, 2400 total
+  chars, including optional context); otherwise builder emits an
+  `overflow_fields` marker and the real commissioned path holds before any
+  writer call with reason `bounded_analysis_overflow` (and explicit field refs).
+  Optional interpretation/baseline omits whole items that do not fit and marks
+  `truncated`; no partial item is ever rendered. Terminal `skip` /
+  `needs_reporting` decisions are checked before the writer-brief step and stay
+  independent even if an overflow marker is attached. `commissioning.validate_commission_inputs`
+  rejects malformed or cross-tenant/scope/manifest/companion-digest analysis,
+  while accepting a structurally valid overflow marker so real packet decisions
+  remain observable. `commission_writer_brief` renders only non-overflow
+  analysis as explicitly labelled data (never instructions) in the trusted
+  writer prompt. Analysis stays separate from manifest passages, provenance
+  facts and required facts; it never copies the full provider report. A legacy
+  provider returning inputs without `analysis` remains valid, retaining the
+  previous prompt behavior. Binding is to the provider-exposed authenticated
+  companion digest; a wholesale provider replacement of the entire
+  `ReportingPacketInputs` (including its digest) is outside what the
+  Orchestrator can independently detect because no separate resolver digest
+  channel is attached to the Post, and provider trust remains the boundary.
 - **Writer normal path:** `build_writer(settings)` with `settings.writer` in
   `openai`/`openai-compatible` → `OpenAIWriter._call` → `llm.chat` →
   `llm.resolve_providers`; unchanged defaults (`temperature=0.4`,
@@ -242,10 +275,10 @@ PYTHONPATH=src python3 -m pytest -q \
   tests/test_dec7_replay.py \
   tests/test_writer_model_transport.py \
   tests/test_llm_gateway.py
-# 157 passed in 2.83s
+# 158 passed in 3.84s
 
 PYTHONPATH=src python3 -m pytest -q
-# 1023 passed in 30.97s
+# 1030 passed in 36.05s
 
 PYTHONPATH=src python3 -m tests.dec7_replay
 # exit 2; status "blocked"; missing_inputs lists all 7 real inputs;
@@ -270,6 +303,25 @@ The tests also prove:
   receipts/publications; `llm.chat`/`llm.chain`/`resolve_providers`/gateway are
   denied and never reached; the run record contains `reserved` then `settled`
   events with exact actual cost and usage;
+- before/after prompt proof through the real commissioned `Orchestrator` and
+  offline capture: with distinct sentinels in a long counterevidence item whose
+  negation is at the end, implications, unresolved questions and what-changed
+  summary, the legacy inputs shape (no bounded analysis) omits every sentinel
+  from the actual writer prompt; the current adapter path includes each
+  mandatory sentinel and the long counterevidence in full exactly once inside
+  the labelled `interpretation_only_not_facts` bounded JSON data block, omits a
+  >500-character optional implication whole with `"truncated":true` (no
+  ellipsis/slicing) and preserves contrary evidence/unknowns, does not promote
+  any sentinel into manifest/provenance facts, and keeps the
+  reference/body markers absent;
+- aggregate mandatory overflow and a >500-character mandatory item hold before
+  any writer call through the real `Orchestrator` with explicit reason
+  `bounded_analysis_overflow` and analysis field refs; long optional/baseline
+  items are omitted whole with truncation and never sliced; structurally valid
+  overflow markers leave real terminal `skip` and `needs_reporting` decisions
+  unchanged with zero writer calls; same-manifest different-companion analysis
+  substitution is rejected via the companion digest binding (wholesale provider
+  inputs replacement remains a documented provider-trust limitation);
 - the commissioned replay also completes against a mocked gateway HTTP SSE
   stream (split arbitrary byte chunks, OpenAI delta events, exact model, usage
   and `[DONE]`): real OpenCode and CommandCode route selection, canonical

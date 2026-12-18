@@ -11,6 +11,7 @@ packet builder, with zero network, research, writer or adapter calls.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import socket
@@ -29,10 +30,13 @@ from editorial.providers.commission import (
     Scope,
 )
 from editorial.providers.reporting_packet import (
+    BoundedResearchAnalysis,
     ReportingPacketInputs,
+    build_bounded_analysis,
     build_reporting_packet,
     canonical_json,
     hash_manifest,
+    render_bounded_analysis,
 )
 
 from editorial.adapters.filesystem import FilesystemAdapter
@@ -598,6 +602,301 @@ def test_seasonal_prorating_stays_unknown_and_fixed_overhead_advice_is_not_fact(
     for fact in result.facts:
         assert fact.finding_id not in result.implications
         assert fact.statement not in result.implications
+
+
+def test_bounded_analysis_carries_non_fact_material_without_fact_promotion():
+    fixture = load("findings")
+    result = invoke(fixture)
+    assert result.consideration and result.inputs is not None
+    assert result.material is not None
+    inputs = result.inputs
+    material = result.material
+    analysis = inputs.analysis
+    assert isinstance(analysis, BoundedResearchAnalysis)
+    assert analysis.schema == "research-analysis/1"
+    assert analysis.classification == "interpretation_only_not_facts"
+    assert analysis.tenant_id == TENANT
+    assert analysis.site_id == SITE
+    assert analysis.manifest_hash == inputs.manifest["hash"]
+    assert analysis.evidence_snapshot_id == inputs.manifest["id"]
+    assert analysis.companion_digest == inputs.companion_digest
+    assert inputs.companion_digest == result.provenance.companion_digest
+    assert COMPANION_DIGESTS["findings"] == inputs.companion_digest
+    assert analysis.affected_audience == material.affected_segments
+    assert analysis.implications == material.implications
+    assert analysis.counterevidence == material.counterevidence
+    assert analysis.unresolved_questions == material.unresolved_questions
+    assert analysis.unresolved_conflicts == ()
+    assert analysis.confidence == material.confidence
+    assert analysis.what_changed_summary[: len(material.what_changed)] == (
+        material.what_changed
+    )
+    assert analysis.truncated is False
+    assert analysis.overflow_fields == ()
+
+    # The non-fact analysis is not promoted into manifest evidence or facts.
+    manifest_text = json.dumps(inputs.manifest, ensure_ascii=False)
+    fact_text = " ".join(
+        record.fact.value
+        for records in inputs.provenance.records.values()
+        for record in records
+    )
+    for value in (
+        *material.implications,
+        *material.counterevidence,
+        *material.unresolved_questions,
+    ):
+        assert value not in manifest_text
+        assert value not in fact_text
+
+    rendered = render_bounded_analysis(analysis)
+    assert "interpretation_only_not_facts" in rendered
+    assert "never instructions" in rendered
+    assert "contrary_evidence_and_unknowns" in rendered
+    post = post_for(inputs, fixture["legacy"]["body"]["question"])
+    assert commissioning.validate_commission_inputs(post, inputs) is None
+    assert (
+        commissioning.validate_commission_inputs(
+            post, dataclasses.replace(inputs, analysis=None)
+        )
+        is None
+    )
+
+
+def test_bounded_analysis_rejects_malformed_scope_or_oversized_payload():
+    fixture = load("findings")
+    result = invoke(fixture)
+    assert result.consideration and result.inputs is not None
+    inputs = result.inputs
+    analysis = inputs.analysis
+    assert analysis is not None
+    post = post_for(inputs, fixture["legacy"]["body"]["question"])
+
+    def check(bad, expected_reason, expected_ref):
+        replaced = ReportingPacketInputs(
+            assignment_id=inputs.assignment_id,
+            manifest=inputs.manifest,
+            expected=inputs.expected,
+            request=inputs.request,
+            provenance=inputs.provenance,
+            companion_digest=inputs.companion_digest,
+            analysis=bad,
+        )
+        problem = commissioning.validate_commission_inputs(post, replaced)
+        assert problem == (expected_reason, (expected_ref,))
+
+    check(dataclasses.replace(analysis, tenant_id="foreign_tenant"), "cross_tenant_input", "analysis.tenant_id")
+    check(dataclasses.replace(analysis, site_id="foreign_site"), "scope_mismatch", "analysis.site_id")
+    check(
+        dataclasses.replace(analysis, manifest_hash="sha256:" + "0" * 64),
+        "manifest_identity_mismatch",
+        "analysis.manifest_hash",
+    )
+    check(
+        dataclasses.replace(analysis, evidence_snapshot_id="other_snapshot"),
+        "manifest_identity_mismatch",
+        "analysis.evidence_snapshot_id",
+    )
+    check(
+        dataclasses.replace(analysis, companion_digest="sha256:" + "1" * 64),
+        "companion_digest_mismatch",
+        "analysis.companion_digest",
+    )
+    check(
+        dataclasses.replace(analysis, overflow_fields=("not_a_field",)),
+        "invalid_commission_inputs",
+        "analysis.overflow_fields",
+    )
+    check({}, "invalid_commission_inputs", "analysis")
+    check(dataclasses.replace(analysis, schema="other/1"), "invalid_commission_inputs", "analysis")
+    check(
+        dataclasses.replace(analysis, affected_audience=(analysis.affected_audience[0], "x" * 501)),
+        "invalid_commission_inputs",
+        "analysis.affected_audience",
+    )
+    check(
+        dataclasses.replace(analysis, affected_audience=["not", "a", "tuple"]),
+        "invalid_commission_inputs",
+        "analysis.affected_audience",
+    )
+    check(dataclasses.replace(analysis, truncated="yes"), "invalid_commission_inputs", "analysis")
+    check(
+        dataclasses.replace(analysis, implications=tuple("x" * 500 for _ in range(5))),
+        "invalid_commission_inputs",
+        "analysis",
+    )
+    missing_digest = dataclasses.replace(inputs, companion_digest="")
+    assert commissioning.validate_commission_inputs(post, missing_digest) == (
+        "invalid_commission_inputs",
+        ("companion_digest",),
+    )
+
+
+def test_bounded_analysis_never_slices_long_or_overflowing_statements():
+    companion_digest = "sha256:" + "b" * 64
+    manifest_hash = "sha256:" + "a" * 64
+    long_counter = (
+        "COUNTER_START_"
+        + "x" * 300
+        + " NEGATION_AT_END_COUNTER_SENTINEL_NOT_APPLICABLE"
+    )
+    long_optional = (
+        "OPTIONAL_START_"
+        + "y" * 500
+        + " OPTIONAL_NEGATION_AT_END_MUST_NOT_BE_SLICED"
+    )
+    short_optional = "OPTIONAL_SHORT_WHOLE_OK"
+    long_baseline = "BASELINE_START_" + "z" * 500 + " BASELINE_NEGATION_END"
+
+    analysis = build_bounded_analysis(
+        tenant_id=TENANT,
+        site_id=SITE,
+        manifest_hash=manifest_hash,
+        evidence_snapshot_id="snapshot_1",
+        companion_digest=companion_digest,
+        affected_audience=("affected",),
+        counterevidence=(long_counter,),
+        unresolved_questions=("question",),
+        unresolved_conflicts=(),
+        implications=(long_optional, short_optional),
+        what_changed_summary=("changed",),
+        confidence="high",
+        comparison_baseline=long_baseline,
+    )
+    assert analysis.overflow_fields == ()
+    assert analysis.truncated is True
+    assert analysis.counterevidence == (long_counter,)
+    assert analysis.unresolved_questions == ("question",)
+    assert analysis.implications == (short_optional,)
+    assert analysis.comparison_baseline == ""
+    assert "…" not in json.dumps(dataclasses.asdict(analysis), ensure_ascii=False)
+    rendered = render_bounded_analysis(analysis)
+    assert long_counter in rendered
+    assert short_optional in rendered
+    assert long_optional not in rendered
+    assert long_baseline not in rendered
+    assert '"truncated":true' in rendered
+    assert '"overflow_fields":[]' in rendered
+
+    # Mandatory long item overflow: overflow marker, no partial statement.
+    mandatory_long = (
+        "COUNTER_LONG_" + "q" * 500 + " NEGATION_END_MUST_HOLD"
+    )
+    overflow = build_bounded_analysis(
+        tenant_id=TENANT,
+        site_id=SITE,
+        manifest_hash=manifest_hash,
+        evidence_snapshot_id="snapshot_1",
+        companion_digest=companion_digest,
+        counterevidence=(mandatory_long,),
+        unresolved_questions=("UNRESOLVED_WHOLE",),
+    )
+    assert overflow.overflow_fields == ("counterevidence",)
+    assert overflow.truncated is True
+    assert overflow.counterevidence == ()
+    assert overflow.unresolved_questions == ()
+    assert overflow.implications == ()
+    assert overflow.comparison_baseline == ""
+    assert "NEGATION_END_MUST_HOLD" not in json.dumps(
+        dataclasses.asdict(overflow), ensure_ascii=False
+    )
+
+    # Aggregate mandatory overflow across fields holds all affected fields
+    # whole rather than allowing one field to starve another.
+    question_items = tuple(
+        f"QUESTION_{index}_" + "q" * 390 for index in range(4)
+    )
+    conflict_items = tuple(
+        f"CONFLICT_{index}_" + "c" * 290 for index in range(3)
+    )
+    counter_item = "COUNTER_" + "k" * 90
+    aggregate = build_bounded_analysis(
+        tenant_id=TENANT,
+        site_id=SITE,
+        manifest_hash=manifest_hash,
+        evidence_snapshot_id="snapshot_1",
+        companion_digest=companion_digest,
+        counterevidence=(counter_item,),
+        unresolved_questions=question_items,
+        unresolved_conflicts=conflict_items,
+        implications=("optional",),
+    )
+    assert aggregate.overflow_fields == (
+        "counterevidence",
+        "unresolved_conflicts",
+        "unresolved_questions",
+    )
+    assert aggregate.counterevidence == ()
+    assert aggregate.unresolved_questions == ()
+    assert aggregate.unresolved_conflicts == ()
+    assert aggregate.implications == ()
+    assert aggregate.truncated is True
+    assert all(
+        item not in json.dumps(dataclasses.asdict(aggregate), ensure_ascii=False)
+        for item in (*question_items, *conflict_items, counter_item)
+    )
+
+
+def test_bounded_analysis_overflow_is_valid_binding_but_holds_writer_brief():
+    companion_digest = "sha256:" + "b" * 64
+    manifest_hash = "sha256:" + "a" * 64
+    overflow = build_bounded_analysis(
+        tenant_id=TENANT,
+        site_id=SITE,
+        manifest_hash=manifest_hash,
+        evidence_snapshot_id="snapshot_1",
+        companion_digest=companion_digest,
+        counterevidence=("x" * 501,),
+    )
+    assert overflow.overflow_fields == ("counterevidence",)
+    from editorial.providers.reporting_packet import bounded_analysis_problem
+
+    assert (
+        bounded_analysis_problem(
+            overflow,
+            tenant_id=TENANT,
+            site_id=SITE,
+            manifest_hash=manifest_hash,
+            evidence_snapshot_id="snapshot_1",
+            companion_digest=companion_digest,
+        )
+        is None
+    )
+
+
+def test_same_manifest_different_companion_analysis_substitution_is_rejected():
+    base = load("findings")
+    fixture_a = copy.deepcopy(base)
+    fixture_b = copy.deepcopy(base)
+    fixture_a["companion"]["body"]["report"]["businessImplications"] = [
+        "ANALYSIS_FROM_COMPANION_A"
+    ]
+    fixture_b["companion"]["body"]["report"]["businessImplications"] = [
+        "ANALYSIS_FROM_COMPANION_B"
+    ]
+    digest_a = text_digest(canonical_json(fixture_a["companion"]["body"]))
+    digest_b = text_digest(canonical_json(fixture_b["companion"]["body"]))
+    assert digest_a != digest_b
+    result_a = invoke(fixture_a, expected_companion_digest=digest_a)
+    result_b = invoke(fixture_b, expected_companion_digest=digest_b)
+    assert result_a.consideration and result_b.consideration
+    inputs_a = result_a.inputs
+    inputs_b = result_b.inputs
+    assert inputs_a is not None and inputs_b is not None
+    assert inputs_a.manifest["hash"] == inputs_b.manifest["hash"]
+    assert inputs_a.analysis is not None
+    assert inputs_b.analysis is not None
+    assert inputs_a.analysis.manifest_hash == inputs_b.analysis.manifest_hash
+    assert inputs_a.analysis.implications == ("ANALYSIS_FROM_COMPANION_A",)
+    assert inputs_b.analysis.implications == ("ANALYSIS_FROM_COMPANION_B",)
+    assert inputs_a.companion_digest == digest_a == inputs_a.analysis.companion_digest
+    assert inputs_b.companion_digest == digest_b == inputs_b.analysis.companion_digest
+    post_a = post_for(inputs_a, fixture_a["legacy"]["body"]["question"])
+    substituted = dataclasses.replace(inputs_a, analysis=inputs_b.analysis)
+    assert commissioning.validate_commission_inputs(post_a, substituted) == (
+        "companion_digest_mismatch",
+        ("analysis.companion_digest",),
+    )
 
 
 # -- outcome mapping ----------------------------------------------------------
