@@ -54,9 +54,15 @@ Source trust mapping is explicit: only provider ``sourceQuality`` of
 ``official`` or ``primary`` may map to a primary provenance record; missing,
 secondary, untrusted, search-grounding and unverified rows are ineligible.
 The provider contract supplies no independently attested provenance root, so
-URLs/source ids/publishers are never promoted into independent roots; external
-findings therefore fail closed at the real commissioning gate until a contract
-supplies that attestation.
+URLs/source ids/publishers are never promoted into independent roots. An
+optional separate provider ``evidence-provenance-attachment/1`` document may
+be supplied with its independent canonical digest pin, exact verified local
+corpus, and optional independently pinned ``evidence-attestation-set/1``.
+Only a trusted attestation whose action is exactly ``controlling_authority``
+for the exact claim/statement/read-source/quote/span can supply the fact's
+``controlling_authority``; every other action or unknown authority contributes
+no authority and cannot create independent roots. Missing or invalid evidence
+pins/support hold closed.
 
 Provider outcomes stay distinct:
 
@@ -86,12 +92,20 @@ from typing import Any
 from .commission import (
     DISPOSITION_SKIP,
     OWNERSHIP_EXTERNAL,
+    Authority,
     CommissionRequest,
     CoverageItem,
     CoverageSnapshot,
     FactAssertion,
     RequiredFact,
     Scope,
+)
+from .provider_evidence import (
+    CONTROLLING_AUTHORITY_ACTION,
+    ProviderEvidenceCorpus,
+    ProviderEvidenceError,
+    VerifiedProviderEvidence,
+    verify_provider_evidence_attachment,
 )
 from .reporting_packet import (
     DELIVERABLE_KINDS,
@@ -1466,6 +1480,7 @@ def _build_packet_inputs(
     explicit_target_canonical_id: str,
     explicit_target_revision: str,
     companion_digest: str,
+    evidence: VerifiedProviderEvidence | None = None,
 ) -> ReportingPacketInputs:
     assignment = companion["assignment"]
     scope = Scope(tenant=tenant, site=site_id or "")
@@ -1546,7 +1561,7 @@ def _build_packet_inputs(
 
     passages: list[dict[str, Any]] = []
     provenances: dict[str, tuple[ProvenanceRecord, ...]] = {}
-    facts_by_ref: dict[str, list[FactAssertion]] = {}
+    facts_by_ref: dict[str, list[tuple[ResearchFinding, FactAssertion]]] = {}
     for finding in material.findings:
         fact = FactAssertion(
             key=comparison_keys[finding.finding_id],
@@ -1555,7 +1570,56 @@ def _build_packet_inputs(
             qualification="",
         )
         for citation in finding.citations:
-            facts_by_ref.setdefault(citation.ref, []).append(fact)
+            facts_by_ref.setdefault(citation.ref, []).append((finding, fact))
+
+    # An exact trusted attestation with action ``controlling_authority`` binds
+    # one Authority to one finding. No other authority action, URL, publisher
+    # or cross-claim attestation may supply or share authority.
+    finding_authority: dict[str, Authority | None] = {}
+    authority_by_fact_key: dict[str, Authority] = {}
+    for finding in material.findings:
+        candidates: set[Authority] = set()
+        if evidence is not None:
+            claim = next(
+                (
+                    item
+                    for item in evidence.claims
+                    if item.claim_id == finding.finding_id
+                ),
+                None,
+            )
+            if claim is not None:
+                if claim.statement != finding.statement:
+                    _fail(
+                        "evidence_claim_mismatch",
+                        f"finding:{finding.finding_id}",
+                    )
+                for quote in claim.quotes:
+                    if (
+                        quote.authority_status == "attested"
+                        and quote.authority_action == CONTROLLING_AUTHORITY_ACTION
+                        and quote.attestation_id is not None
+                        and quote.attestor_id is not None
+                    ):
+                        candidates.add(
+                            Authority(
+                                scope=quote.attestor_id,
+                                identity=quote.attestation_id,
+                            )
+                        )
+        if len(candidates) > 1:
+            _fail(
+                "ambiguous_controlling_authority",
+                f"finding:{finding.finding_id}",
+            )
+        authority = next(iter(candidates)) if candidates else None
+        finding_authority[finding.finding_id] = authority
+        if authority is not None:
+            fact_key = comparison_keys[finding.finding_id]
+            previous = authority_by_fact_key.get(fact_key)
+            if previous is not None and previous != authority:
+                _fail("ambiguous_controlling_authority", f"fact:{fact_key}")
+            authority_by_fact_key[fact_key] = authority
 
     legacy_sources = {row["sourceId"]: row for row in legacy["sources"]}
     for citation in material.citations:
@@ -1578,18 +1642,52 @@ def _build_packet_inputs(
             }
         )
         source_quality = source.get("sourceQuality")
-        eligibility = (
+        base_eligibility = (
             ELIGIBILITY_PRIMARY
             if source_quality in _VERIFIED_PRIMARY_QUALITIES
             else ELIGIBILITY_INELIGIBLE
         )
         records: list[ProvenanceRecord] = []
-        for fact in facts_by_ref.get(citation.ref, []):
+        for finding, fact in facts_by_ref.get(citation.ref, []):
+            authority = finding_authority.get(finding.finding_id)
+            record_eligibility = base_eligibility
+            record_authority: Authority | None = None
+            if authority is not None:
+                # Require the exact verified quote binding for this finding,
+                # citation and controlling-authority attestation. Other quotes
+                # for the same fact stay ineligible and cannot block or satisfy
+                # the controlling-authority observation.
+                quote = (
+                    evidence.quote_for(finding.finding_id, citation.ref)
+                    if evidence is not None
+                    else None
+                )
+                exact_quote = (
+                    quote is not None
+                    and quote.claim_id == finding.finding_id
+                    and quote.ref == citation.ref
+                    and quote.source_id == citation.source_id
+                    and quote.url == citation.url
+                    and quote.content_hash == citation.content_hash
+                    and quote.quote_start == citation.quote_start
+                    and quote.quote_end == citation.quote_end
+                    and quote.quote == citation.excerpt
+                    and quote.quote_digest == citation.excerpt_digest
+                    and quote.authority_status == "attested"
+                    and quote.authority_action == CONTROLLING_AUTHORITY_ACTION
+                    and quote.attestation_id == authority.identity
+                    and quote.attestor_id == authority.scope
+                )
+                if not exact_quote:
+                    record_eligibility = ELIGIBILITY_INELIGIBLE
+                else:
+                    record_eligibility = ELIGIBILITY_PRIMARY
+                    record_authority = authority
             records.append(
                 ProvenanceRecord(
-                    authority=None,
+                    authority=record_authority,
                     root=_UNATTESTED_PROVENANCE_ROOT,
-                    eligibility=eligibility,
+                    eligibility=record_eligibility,
                     fact=fact,
                     quote_start=citation.quote_start,
                     quote_end=citation.quote_end,
@@ -1684,7 +1782,7 @@ def _build_packet_inputs(
             key=comparison_keys[finding.finding_id],
             ownership=OWNERSHIP_EXTERNAL,
             scope="",
-            controlling_authority=None,
+            controlling_authority=finding_authority.get(finding.finding_id),
         )
         for finding in material.findings
     )
@@ -1769,12 +1867,20 @@ def build_research_commissioning_input(
     explicit_target_revision: str = "",
     manifest_id: str = "",
     profile_id: str = "",
+    evidence_attachment: Mapping[str, Any] | None = None,
+    expected_evidence_attachment_digest: str | None = None,
+    evidence_attestations: Mapping[str, Any] | None = None,
+    expected_evidence_attestations_digest: str | None = None,
+    evidence_corpus: ProviderEvidenceCorpus | None = None,
 ) -> ResearchCommissioningResult:
     """Bind one authenticated legacy + companion GET pair to commissioning inputs.
 
     All validation is local and pure. Malformed, mixed or foreign responses
     return an explicit ``hold`` result with no inputs; no exception leaks
-    untrusted detail and no writer, research or network call is made.
+    untrusted detail and no writer, research or network call is made. Optional
+    provider evidence is accepted only with its independent attachment digest
+    pin, exact verified corpus (and separate attestation digest pin whenever
+    attestations are present); every ambiguity fails closed.
     """
 
     def hold(
@@ -1934,6 +2040,78 @@ def build_research_commissioning_input(
             legacy, companion, citations, by_ref, include_facts=False
         )
 
+        # Optional provider evidence handoff verification. Missing trust pins
+        # or support fail closed rather than silently dropping the attachment
+        # or fabricating authority.
+        verified_evidence: VerifiedProviderEvidence | None = None
+        evidence_args_supplied = any(
+            value is not None
+            for value in (
+                expected_evidence_attachment_digest,
+                evidence_attestations,
+                expected_evidence_attestations_digest,
+                evidence_corpus,
+            )
+        )
+        if evidence_attachment is None:
+            if evidence_args_supplied:
+                return hold(
+                    "missing_evidence_attachment",
+                    ("evidence_attachment",),
+                    provenance=provenance,
+                    material=material,
+                )
+        else:
+            if expected_evidence_attachment_digest is None or _blank(
+                expected_evidence_attachment_digest
+            ):
+                return hold(
+                    "missing_evidence_attachment_digest",
+                    ("expected_evidence_attachment_digest",),
+                    provenance=provenance,
+                    material=material,
+                )
+            if not isinstance(expected_evidence_attachment_digest, str) or not _sha256_value(
+                expected_evidence_attachment_digest
+            ):
+                return hold(
+                    "attachment_digest_mismatch",
+                    ("expected_evidence_attachment_digest",),
+                    provenance=provenance,
+                    material=material,
+                )
+            if evidence_corpus is None:
+                return hold(
+                    "missing_evidence_corpus",
+                    ("evidence_corpus",),
+                    provenance=provenance,
+                    material=material,
+                )
+            try:
+                verified_evidence = verify_provider_evidence_attachment(
+                    attachment=evidence_attachment,
+                    expected_attachment_digest=expected_evidence_attachment_digest,
+                    legacy_body=legacy,
+                    companion_body=companion,
+                    corpus=evidence_corpus,
+                    attestations=evidence_attestations,
+                    expected_attestations_digest=expected_evidence_attestations_digest,
+                )
+            except ProviderEvidenceError as exc:
+                return hold(
+                    exc.code,
+                    exc.refs,
+                    provenance=provenance,
+                    material=material,
+                )
+            except Exception:  # noqa: BLE001 - untrusted attachment shapes fail closed
+                return hold(
+                    "evidence_attachment_invalid",
+                    ("evidence_attachment",),
+                    provenance=provenance,
+                    material=material,
+                )
+
         expected_digest: str | None = None
         if expected_companion_digest is not None:
             if not isinstance(expected_companion_digest, str):
@@ -2032,6 +2210,7 @@ def build_research_commissioning_input(
             explicit_target_canonical_id=explicit_target_canonical_id,
             explicit_target_revision=explicit_target_revision,
             companion_digest=companion_digest,
+            evidence=verified_evidence,
         )
         return ResearchCommissioningResult(
             status=STATUS_CONSIDERATION,

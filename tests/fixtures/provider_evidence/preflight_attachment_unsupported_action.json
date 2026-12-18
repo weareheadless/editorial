@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "evidence-provenance-attachment/1",
+  "kind": "evidence_provenance_attachment",
+  "pairedResultDigest": "sha256:04aeb87206881c08f3af3d4398fe1627544bff9a419cc17b1c81d30472dc8529",
+  "researchResultDigest": "sha256:f4123fc2ce5de0fc2939253d91187be3af44a2ada9726e62a319424319266c36",
+  "marketIntelligenceDigest": "sha256:cf1f077edb6c27dea71779d907f99c1f0aba6c0bebc00904132ff435e0c8c305",
+  "attestationSetDigest": "sha256:131d10271172c80b93124d1237f546e01dfa45ca192f8b306cc4b02bff8341a5",
+  "claims": [
+    {
+      "claimId": "mkt_find:0f70465864574202efa1b132",
+      "statement": "Cinderport's 2027 inner harbour commercial berthing fee for visiting cargo barges rises from £48 to £56 per metre per day from 1 May 2027, and the separate £12 weekly waste-handling charge is withdrawn from the same date.",
+      "statementDigest": "sha256:f7be936dce22b726b6cfb0a50c86faca6dce159581dcb6ccdff78832bfbba392",
+      "quotes": [
+        {
+          "ref": "ev_58d6b27ea038c56b",
+          "sourceId": "deepseek:01f19a0f222c4e85",
+          "url": "https://portofcinderport.example/notices/2027-inner-harbour-commercial-berthing-fee-order",
+          "contentHash": "sha256:4a022b370c8860322da9947176d8b8837696e1b36bc816fa2324f4663289b59b",
+          "span": {
+            "basis": "full_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 529,
+            "quote": "Port of Cinderport Authority order 2027/04 sets the inner harbour commercial berthing fee for visiting cargo barges at £56 per metre per day from 1 May 2027, replacing the £48 rate in the 2026 tariff. The order applies to independent cargo barge operators using inner harbour berths and withdraws the separate £12 weekly waste-handling charge from the same date. The order reports an unadopted earlier trade-newsletter proposal of £61 per metre per day. The order does not state whether outer waiting-pontoon berths are included.",
+            "quoteDigest": "sha256:4a022b370c8860322da9947176d8b8837696e1b36bc816fa2324f4663289b59b"
+          },
+          "authority": {
+            "status": "attested",
+            "authorityAction": "direct_statement",
+            "attestationId": "att_saved_pair_1",
+            "attestorId": "operator_review"
+          }
+        },
+        {
+          "ref": "ev_fad4302f522eda99",
+          "sourceId": "deepseek:a99a4617826953ed",
+          "url": "https://cinderportlicensing.example/registers/commercial-berthing-tariff-2027",
+          "contentHash": "sha256:e46a000891074b5bb765aaa07b2a80537be1877fecaada91dcb2a970c71089d1",
+          "span": {
+            "basis": "full_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 477,
+            "quote": "Cinderport Marine Licensing Office register entry 2027-119 confirms that the inner harbour commercial berthing fee for visiting cargo barges is £56 per metre per day from 1 May 2027, replacing the earlier £48 tariff. It records the same £12 weekly waste-handling charge withdrawal from 1 May 2027 and reports an unadopted earlier trade-newsletter proposal of £61 per metre per day. The register records outer waiting-pontoon treatment as undetermined and outside this register.",
+            "quoteDigest": "sha256:e46a000891074b5bb765aaa07b2a80537be1877fecaada91dcb2a970c71089d1"
+          },
+          "authority": {
+            "status": "unknown",
+            "authorityAction": null,
+            "attestationId": null,
+            "attestorId": null
+          }
+        }
+      ]
+    }
+  ]
+}

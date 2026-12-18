@@ -342,6 +342,171 @@ or the HTTP response. The response remains the minimal decision object; the
 test also asserts unchanged SQLite row counts, unchanged artifact files and no
 network/research/writer/adapter calls.
 
+## Provider evidence attachment and expanded reconstructed corpus
+
+Provider commit `0a7a7d7` adds a separate offline
+`evidence-provenance-attachment/1` document plus optional
+`evidence-attestation-set/1`. Editorial consumes that output through
+`editorial.providers.provider_evidence` without changing provider code, making a
+live call, reading a credential or changing `decide_commission`.
+
+Every input is untrusted until independently pinned:
+
+- the attachment's **canonical JSON** SHA-256 digest; and
+- the supplied corpus manifest's raw file SHA-256; and
+- whenever the attachment carries an attestation set, the attestation set's
+  **canonical JSON** SHA-256 digest.
+
+Trust is never inferred from a URL, source id, publisher, `sourceQuality`,
+provider claim prose or a self-declared authority. The Python verifier parses
+both documents with strict schemas, recomputes the legacy/companion research
+digests and paired-result digest from the actual pair, rebuilds every claim from
+the companion findings and `readSources`/legacy retained excerpts, requires the
+rebuilt attachment to equal the supplied canonical document exactly, and
+verifies every quote against the exact verified corpus full document: URL,
+URL-derived source id, full-document `contentHash`, code-point span bounds,
+quote digest and quoted substring. An attestation is applied only when its
+`pairedResultDigest`, `claimId`, `statementDigest`, `sourceId`, URL,
+`contentHash`, `quoteDigest`, `start` and `end` all match one rebuilt quote
+exactly; multiple attestations for one scope or one claim/source binding fail
+closed.
+
+Authority mapping is deliberately narrow. Only an attested quote whose action
+is exactly `controlling_authority` for the exact verified claim/statement/quote
+produces `Authority(scope=attestorId, identity=attestationId)` on that finding's
+required fact and on that exact quote's provenance record. Other quotes of the
+same fact remain `ineligible` without authority; other actions (including
+`direct_statement`, `official_record`, `primary_record`,
+`independent_confirmation` and `counter_evidence`) and every `unknown` authority
+remain held with no bypass, cross-claim or cross-URL inference. Distinct
+controlling authorities for one fact fail closed. The real
+`build_reporting_packet` / `decide_commission` path is unchanged: with a
+verified exact authority it produces the ordinary `new`, `skip` or
+`update_existing` decision; with unknown/unsupported authority it truthfully
+reports a provenance/reporting hold.
+
+Adapter call shape (all optional; supplying any evidence argument without the
+required attachment/pin/corpus holds closed):
+
+```python
+corpus = load_provider_evidence_corpus(
+    corpus_dir,
+    expected_manifest_sha256=raw_manifest_sha256,
+    reconstructed_documents_path=...,          # expanded mode only
+    expected_reconstructed_documents_sha256=..., # expanded mode only
+    allow_reconstructed_public_documents=False,  # strict default
+)
+result = build_research_commissioning_input(
+    legacy_response,
+    companion_response,
+    ...,
+    evidence_attachment=attachment,
+    expected_evidence_attachment_digest=canonical_attachment_digest,
+    evidence_attestations=attestations,  # when present
+    expected_evidence_attestations_digest=canonical_attestation_set_digest,
+    evidence_corpus=corpus,
+)
+```
+
+Fail-closed reasons include `missing_evidence_attachment`,
+`missing_evidence_attachment_digest`, `attachment_digest_mismatch`,
+`missing_evidence_corpus`, `missing_attestation_digest`,
+`attestation_pin_mismatch`, `attachment_invalid`, `attestation_invalid`,
+`paired_result_invalid`, `attachment_mismatch`, `source_mismatch`,
+`span_mismatch`, `attestation_scope_mismatch`, `attestation_ambiguous`,
+`ambiguous_controlling_authority`, `corpus_manifest_mismatch`,
+`reconstructed_mode_required`, `reconstructed_documents_pin_mismatch` and
+`reconstructed_documents_invalid`. A changed statement, quote, span, pair,
+attestation or corpus document therefore holds with no inputs and no
+fabricated trust.
+
+### Explicitly pinned reconstructed public documents
+
+Strict historical replay remains the default and never changes eligibility of
+unknown-revision documents. Expanded comparison requires both:
+
+1. `reconstructedPublicDocuments.path` pointing to an
+   `reconstructed-public-documents/1` file whose raw bytes match an independent
+   `expectedSha256`; and
+2. the compiled `manifest.json` pin and cutoff matching that same strict
+   manifest.
+
+The reconstructed file must explicitly reference the strict manifest and its
+eligible/excluded ids, and every extra document must:
+
+- be in the strict manifest as excluded for unknown/ambiguous modification
+  time, never already strictly eligible, and preserve `modified_at_utc: null`
+  and `modified_time_status: "unknown"`;
+- have an actual recorded publication timestamp before the trusted cutoff with
+  source evidence and matching strict metadata/temporal classification;
+- have verified raw saved bytes, extracted body bytes/chars/paragraphs, body
+  hash, metadata pin and headers/retrieval values including HTTP `200` and the
+  actual retrieval timestamp;
+- keep `revision.status == "unknown"`, `modifiedAtUtc == null` and an explicit
+  unknown revision label, and assert `authority: null`; and
+- stay absent from strict historical mode.
+
+Only after all checks pass is the extra document merged into expanded
+comparison/binding/evidence corpus (`comparison_mode:
+"expanded_reconstructed_public_documents"`). The preflight report keeps
+`strict_usable_ids`, `strict_excluded_ids`, `reconstructed_document_ids`,
+truthful counts/notes, `site_history_complete: false`,
+`corpus_exhaustive: false` and the unknown revision label. The provider evidence
+loader supports the same opt-in only when `allow_reconstructed_public_documents`
+plus both reconstructed path and pin are supplied; strict mode fails closed if
+the reconstructed arguments are passed without explicit opt-in.
+
+### Document-set comparison preflight configuration
+
+`tests/document_set_comparison.py` accepts two optional config blocks,
+resolved relative to the config file:
+
+```json
+{
+  "corpus": {
+    "expectedManifestSha256": "<raw manifest.json SHA-256>",
+    "cutoffUtc": "..."
+  },
+  "reconstructedPublicDocuments": {
+    "path": "expanded-evidence/corpus/reconstructed-public-documents.json",
+    "expectedSha256": "<raw reconstructed file SHA-256>"
+  },
+  "providerEvidence": {
+    "attachmentPath": "evidence-provenance.json",
+    "expectedAttachmentSha256": "<canonical attachment digest>",
+    "attestationsPath": "attestations.json",
+    "expectedAttestationsSha256": "<canonical attestation set digest>"
+  }
+}
+```
+
+`attestationsPath` and `expectedAttestationsSha256` must be supplied together.
+`expectedAttachmentSha256` and `expectedAttestationsSha256` are the provider's
+**canonical document digests** (with or without `sha256:`), while
+`corpus.expectedManifestSha256` is the raw manifest file hash and the
+reconstructed pin is the raw reconstructed file hash. The offline invocation is:
+
+```bash
+PYTHONPATH=src:. python3 tests/document_set_comparison.py \
+  --config <config.json> --corpus <corpus-dir> \
+  --prior-document <prior.html> --paired <paired.json>
+```
+
+The report records verified provider evidence counts/digests/mode,
+reconstructed-document proofs or truthful failure codes, corpus limitations,
+capture/corpus binding and the unchanged real
+`decide_commission` assessment; it makes no model or network call. Fixtures
+under `tests/fixtures/provider_evidence/` are actual outputs of the provider's
+TypeScript `attach-evidence-provenance.ts` CLI at `0a7a7d7`; see that
+directory's `README.md` for exact inputs, pins and regeneration constraints.
+Python tests re-verify them without invoking provider code. Focused offline
+check:
+
+```bash
+PYTHONPATH=src:. pytest -q tests/test_provider_evidence.py \
+  tests/test_document_set_comparison.py tests/test_research_commissioning.py
+```
+
 ## Stable Editorial comparison keys and legacy coverage equivalence
 
 The provider `findingId` (`mkt_find:<24hex>`) hashes the statement together

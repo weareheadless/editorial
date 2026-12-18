@@ -536,6 +536,124 @@ def validate_config(raw: Any, config_path: Path | None = None) -> tuple[dict[str
                     ("priorDocument.bodyContainer",),
                 )
             )
+    reconstructed_conf = raw.get("reconstructedPublicDocuments")
+    if reconstructed_conf is not None:
+        if not isinstance(reconstructed_conf, Mapping):
+            blockers.append(
+                _issue(
+                    "invalid_config",
+                    "config",
+                    "reconstructedPublicDocuments must be an object when present",
+                    ("reconstructedPublicDocuments",),
+                )
+            )
+        else:
+            if set(reconstructed_conf) != {"path", "expectedSha256"}:
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "reconstructedPublicDocuments must have exactly path and expectedSha256",
+                        ("reconstructedPublicDocuments",),
+                    )
+                )
+            if not isinstance(reconstructed_conf.get("path"), str) or not reconstructed_conf["path"].strip():
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "reconstructedPublicDocuments.path is required",
+                        ("reconstructedPublicDocuments.path",),
+                    )
+                )
+            if _normalize_sha256(reconstructed_conf.get("expectedSha256")) is None:
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "reconstructedPublicDocuments.expectedSha256 must be a 64-hex SHA-256",
+                        ("reconstructedPublicDocuments.expectedSha256",),
+                    )
+                )
+    provider_evidence_conf = raw.get("providerEvidence")
+    if provider_evidence_conf is not None:
+        if not isinstance(provider_evidence_conf, Mapping):
+            blockers.append(
+                _issue(
+                    "invalid_config",
+                    "config",
+                    "providerEvidence must be an object when present",
+                    ("providerEvidence",),
+                )
+            )
+        else:
+            allowed = {
+                "attachmentPath",
+                "expectedAttachmentSha256",
+                "attestationsPath",
+                "expectedAttestationsSha256",
+            }
+            required = {"attachmentPath", "expectedAttachmentSha256"}
+            actual = set(provider_evidence_conf)
+            if not required.issubset(actual) or not actual.issubset(allowed):
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "providerEvidence must carry attachmentPath and expectedAttachmentSha256, optionally paired attestationsPath and expectedAttestationsSha256",
+                        ("providerEvidence",),
+                    )
+                )
+            if not isinstance(provider_evidence_conf.get("attachmentPath"), str) or not provider_evidence_conf["attachmentPath"].strip():
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "providerEvidence.attachmentPath is required",
+                        ("providerEvidence.attachmentPath",),
+                    )
+                )
+            if _normalize_sha256(provider_evidence_conf.get("expectedAttachmentSha256")) is None:
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "providerEvidence.expectedAttachmentSha256 must be a 64-hex SHA-256",
+                        ("providerEvidence.expectedAttachmentSha256",),
+                    )
+                )
+            has_att_path = provider_evidence_conf.get("attestationsPath") is not None
+            has_att_pin = provider_evidence_conf.get("expectedAttestationsSha256") is not None
+            if has_att_path != has_att_pin:
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "providerEvidence.attestationsPath and expectedAttestationsSha256 must be supplied together",
+                        ("providerEvidence.attestationsPath", "providerEvidence.expectedAttestationsSha256"),
+                    )
+                )
+            if has_att_path and (
+                not isinstance(provider_evidence_conf.get("attestationsPath"), str)
+                or not provider_evidence_conf["attestationsPath"].strip()
+            ):
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "providerEvidence.attestationsPath is invalid",
+                        ("providerEvidence.attestationsPath",),
+                    )
+                )
+            if has_att_pin and _normalize_sha256(provider_evidence_conf.get("expectedAttestationsSha256")) is None:
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "providerEvidence.expectedAttestationsSha256 must be a 64-hex SHA-256",
+                        ("providerEvidence.expectedAttestationsSha256",),
+                    )
+                )
     if blockers:
         return None, blockers
     config = copy.deepcopy(dict(raw))
@@ -556,6 +674,9 @@ def validate_corpus(
     *,
     expected_manifest_sha256: Any,
     expected_cutoff_utc: Any = None,
+    reconstructed_documents_path: str | Path | None = None,
+    expected_reconstructed_documents_sha256: Any = None,
+    allow_reconstructed_public_documents: bool = False,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Validate the supplied corpus manifest, checksums and usable/excluded docs."""
     path = Path(corpus_dir)
@@ -567,12 +688,43 @@ def validate_corpus(
         "manifest_sha256": None,
         "expected_manifest_sha256": _normalize_sha256(expected_manifest_sha256),
         "cutoff_utc": None,
+        "comparison_mode": "strict_historical",
         "checks": {"manifest": False, "checksums": False, "sources": False},
         "usable_ids": [],
         "excluded_ids": [],
+        "strict_usable_ids": [],
+        "strict_excluded_ids": [],
+        "reconstructed_documents": None,
         "sources": {},
         "limitations": None,
     }
+    reconstructed_args = (
+        reconstructed_documents_path is not None
+        or expected_reconstructed_documents_sha256 is not None
+        or allow_reconstructed_public_documents
+    )
+    if reconstructed_args:
+        if not allow_reconstructed_public_documents:
+            blockers.append(
+                _issue(
+                    "reconstructed_mode_required",
+                    "corpus",
+                    "reconstructed public documents are supported only in explicit pinned expanded comparison mode",
+                    ("corpus.reconstructed",),
+                )
+            )
+        if (
+            reconstructed_documents_path is None
+            or expected_reconstructed_documents_sha256 is None
+        ):
+            blockers.append(
+                _issue(
+                    "reconstructed_documents_pin_missing",
+                    "corpus",
+                    "reconstructed public documents path and independent SHA-256 pin must be supplied together",
+                    ("corpus.reconstructed",),
+                )
+            )
     manifest_path = path / "manifest.json"
     checksums_path = path / "checksums.sha256"
     if not manifest_path.is_file():
@@ -771,17 +923,199 @@ def validate_corpus(
         )
     if set(usable_ids) & set(excluded_ids):
         blockers.append(_issue("invalid_corpus_manifest", "corpus", "usable/excluded ids overlap"))
-    summary["usable_ids"] = usable_ids
-    summary["excluded_ids"] = excluded_ids
-    summary["sources"] = docs
-    summary["excluded_sources"] = excluded_records
-    summary["excluded_source_urls"] = [
+    strict_usable_ids = list(usable_ids)
+    strict_excluded_ids = list(excluded_ids)
+    strict_excluded_records = list(excluded_records)
+    strict_excluded_source_urls = [
         source.get("cited_url")
         for source in sources
         if isinstance(source, Mapping) and source.get("usable") is False and isinstance(source.get("cited_url"), str)
     ]
+    reconstructed_summary: dict[str, Any] | None = None
+    effective_usable_ids = list(strict_usable_ids)
+    effective_excluded_ids = list(strict_excluded_ids)
+    effective_excluded_records = list(strict_excluded_records)
+    effective_excluded_source_urls = list(strict_excluded_source_urls)
+    if (
+        allow_reconstructed_public_documents
+        and reconstructed_documents_path is not None
+        and expected_reconstructed_documents_sha256 is not None
+        and not blockers
+    ):
+        from editorial.providers.provider_evidence import (
+            ProviderEvidenceError,
+            load_provider_evidence_corpus,
+        )
+
+        try:
+            expanded_corpus = load_provider_evidence_corpus(
+                path,
+                expected_manifest_sha256=expected_manifest_sha256,
+                reconstructed_documents_path=reconstructed_documents_path,
+                expected_reconstructed_documents_sha256="sha256:"
+                + str(_normalize_sha256(expected_reconstructed_documents_sha256)),
+                allow_reconstructed_public_documents=True,
+            )
+        except ProviderEvidenceError as exc:
+            blockers.append(
+                _issue(
+                    "reconstructed_public_documents_invalid",
+                    "corpus",
+                    f"pinned reconstructed public documents were refused: {exc.code}",
+                    exc.refs,
+                )
+            )
+            expanded_corpus = None
+        if expanded_corpus is not None:
+            proofs = list(expanded_corpus.reconstructed_documents)
+            extra_ids = [proof.document_id for proof in proofs]
+            extra_set = set(extra_ids)
+            extra_urls: set[str] = set()
+            source_by_id = {
+                str(entry.get("id")): entry
+                for entry in sources
+                if isinstance(entry, Mapping)
+            }
+            for proof in proofs:
+                entry = source_by_id.get(proof.document_id)
+                if not isinstance(entry, Mapping):
+                    blockers.append(
+                        _issue(
+                            "reconstructed_public_documents_invalid",
+                            "corpus",
+                            f"reconstructed document {proof.document_id} is absent from the strict manifest",
+                        )
+                    )
+                    continue
+                fetch = entry.get("fetch") if isinstance(entry.get("fetch"), Mapping) else {}
+                meta = entry.get("source_metadata") if isinstance(entry.get("source_metadata"), Mapping) else {}
+                extracted_entry = (
+                    entry.get("extracted_body")
+                    if isinstance(entry.get("extracted_body"), Mapping)
+                    else {}
+                )
+                raw_rel = fetch.get("raw_path")
+                ext_rel = extracted_entry.get("path")
+                if not isinstance(raw_rel, str) or not isinstance(ext_rel, str):
+                    blockers.append(
+                        _issue(
+                            "reconstructed_public_documents_invalid",
+                            "corpus",
+                            f"reconstructed document {proof.document_id} lacks raw/extracted paths",
+                        )
+                    )
+                    continue
+                raw_abs = (path / raw_rel).resolve()
+                ext_abs = (path / ext_rel).resolve()
+                try:
+                    ext_text = ext_abs.read_text(encoding="utf-8")
+                except OSError:
+                    blockers.append(
+                        _issue(
+                            "reconstructed_public_documents_invalid",
+                            "corpus",
+                            f"reconstructed document {proof.document_id} extracted text unreadable",
+                        )
+                    )
+                    continue
+                urls = {
+                    _normalize_url(value)
+                    for value in (
+                        entry.get("cited_url"),
+                        fetch.get("final_url"),
+                        meta.get("canonical_url"),
+                    )
+                    if isinstance(value, str) and value.strip()
+                }
+                extra_urls.update(urls)
+                docs[proof.document_id] = {
+                    "id": proof.document_id,
+                    "urls": sorted(urls),
+                    "raw_sha256": _normalize_sha256(fetch.get("raw_sha256")),
+                    "extracted_sha256": _normalize_sha256(
+                        extracted_entry.get("sha256")
+                    ),
+                    "raw_path": str(raw_abs),
+                    "extracted_path": str(ext_abs),
+                    "extracted_text": ext_text,
+                    "published_at_utc": meta.get("published_at_utc"),
+                    "modified_at_utc": meta.get("modified_at_utc"),
+                    "fetched_at_utc": fetch.get("fetched_at_utc"),
+                    "reconstructed": True,
+                    "strict_usable": False,
+                    "strict_exclusion_reason": proof.strict_exclusion_reason,
+                    "comparison_mode": "expanded_reconstructed_public_documents",
+                    "publication_recorded_at_utc": proof.publication_recorded_at_utc,
+                    "publication_before_cutoff": True,
+                    "retrieval_actual_at_utc": proof.retrieval_actual_at_utc,
+                    "retrieval_http_status": proof.retrieval_http_status,
+                    "revision_status": proof.revision_status,
+                    "revision_modified_at_utc": proof.revision_modified_at_utc,
+                    "revision_label": proof.revision_label,
+                    "extracted_body_sha256": proof.extracted_body_sha256,
+                    "saved_bytes_sha256": proof.saved_bytes_sha256,
+                }
+                effective_usable_ids.append(proof.document_id)
+                effective_excluded_ids = [
+                    value for value in effective_excluded_ids if value != proof.document_id
+                ]
+                effective_excluded_records = [
+                    record
+                    for record in effective_excluded_records
+                    if record.get("id") != proof.document_id
+                ]
+                effective_excluded_source_urls = [
+                    value
+                    for value in effective_excluded_source_urls
+                    if not (
+                        isinstance(value, str)
+                        and _normalize_url(value) in extra_urls
+                    )
+                ]
+            reconstructed_summary = {
+                "mode": "expanded_reconstructed_public_documents",
+                "explicitOptInRequired": True,
+                "file_sha256": expanded_corpus.reconstructed_public_documents_sha256,
+                "strict_manifest_sha256": "sha256:" + manifest_sha,
+                "strict_historical_gate_unchanged": True,
+                "strict_usable_ids": strict_usable_ids,
+                "strict_excluded_ids": strict_excluded_ids,
+                "documents": [
+                    {
+                        "document_id": proof.document_id,
+                        "url": proof.url,
+                        "strict_exclusion_reason": proof.strict_exclusion_reason,
+                        "publication_recorded_at_utc": proof.publication_recorded_at_utc,
+                        "publication_before_cutoff": True,
+                        "retrieval_actual_at_utc": proof.retrieval_actual_at_utc,
+                        "retrieval_http_status": proof.retrieval_http_status,
+                        "revision_status": proof.revision_status,
+                        "revision_modified_at_utc": proof.revision_modified_at_utc,
+                        "revision_unknown_labeled": True,
+                        "revision_label": proof.revision_label,
+                        "extracted_body_sha256": proof.extracted_body_sha256,
+                        "saved_bytes_sha256": proof.saved_bytes_sha256,
+                        "eligible_only_in_expanded_comparison": True,
+                    }
+                    for proof in proofs
+                ],
+                "limitations": [
+                    "These extra documents are included only in the explicit pinned expanded comparison mode; strict historical mode keeps them excluded.",
+                    "Unknown revision/modification metadata is preserved and labeled unknown; no modification timestamp is invented.",
+                    "No authority, trust, independence or approval assertion is created.",
+                ],
+            }
+            summary["comparison_mode"] = "expanded_reconstructed_public_documents"
+            summary["reconstructed_documents"] = reconstructed_summary
+    summary["strict_usable_ids"] = strict_usable_ids
+    summary["strict_excluded_ids"] = strict_excluded_ids
+    summary["usable_ids"] = effective_usable_ids
+    summary["excluded_ids"] = effective_excluded_ids
+    summary["sources"] = docs
+    summary["excluded_sources"] = effective_excluded_records
+    summary["excluded_source_urls"] = effective_excluded_source_urls
     reason_counts: dict[str, int] = {}
-    for record in excluded_records:
+    for record in effective_excluded_records:
         reason = str(record.get("reason") or "unspecified")
         reason_counts[reason] = reason_counts.get(reason, 0) + 1
     exclusion_lines = [
@@ -789,22 +1123,34 @@ def validate_corpus(
         + ", ".join(
             sorted(
                 str(record["id"])
-                for record in excluded_records
+                for record in effective_excluded_records
                 if str(record.get("reason") or "unspecified") == reason
             )
         )
         for reason, count in sorted(reason_counts.items())
     ]
+    reconstructed_lines = []
+    if reconstructed_summary is not None:
+        reconstructed_lines = [
+            f"{len(reconstructed_summary['documents'])} reconstructed public document(s) included only in explicit pinned expanded comparison mode: "
+            + ", ".join(
+                f"{row['document_id']} (strict exclusion {row['strict_exclusion_reason']}; revision {row['revision_status']})"
+                for row in reconstructed_summary["documents"]
+            ),
+            "Strict historical mode still excludes unknown revisions and is unchanged.",
+            "Reconstructed extra-document eligibility is verified only from the separately pinned reconstructed-public-documents.json alongside the pinned manifest.",
+        ]
     notes = [
-        f"{len(usable_ids)} usable supplied documents out of {len(sources)} selected URLs; "
+        f"{len(effective_usable_ids)} usable supplied documents out of {len(sources)} selected URLs; "
         "the supplied corpus is not complete site history.",
         *exclusion_lines,
+        *reconstructed_lines,
         "Comparison is bounded to the supplied usable documents and the supplied prior document; "
         "the prior document is outside the evidence corpus and is not evidence.",
         "Retrieved copies preserve their actual fetch times; supplied citations are not credited as discovery.",
     ]
     exclusion_details = []
-    for record in excluded_records:
+    for record in effective_excluded_records:
         detail = {
             "id": record["id"],
             "url": record["url"],
@@ -820,10 +1166,16 @@ def validate_corpus(
         exclusion_details.append(detail)
     summary["limitations"] = {
         "selected_url_count": len(sources),
-        "usable_document_count": len(usable_ids),
-        "excluded_document_count": len(excluded_ids),
+        "usable_document_count": len(effective_usable_ids),
+        "strict_usable_document_count": len(strict_usable_ids),
+        "reconstructed_document_count": (
+            len(reconstructed_summary["documents"]) if reconstructed_summary else 0
+        ),
+        "excluded_document_count": len(effective_excluded_ids),
+        "strict_excluded_document_count": len(strict_excluded_ids),
         "exclusion_reason_counts": reason_counts,
         "excluded_documents": exclusion_details,
+        "reconstructed_public_documents": copy.deepcopy(reconstructed_summary),
         "site_history_complete": False,
         "corpus_exhaustive": False,
         "prior_document_outside_corpus": True,
@@ -1801,6 +2153,13 @@ def _record_decision(
     return prepared
 
 
+def _config_relative_input(config_path: Path, value: Any) -> Path:
+    path = Path(str(value))
+    if not path.is_absolute():
+        path = config_path.parent / path
+    return path.resolve()
+
+
 def _prepare(
     *,
     config_path: str | Path,
@@ -1831,6 +2190,8 @@ def _prepare(
         "model_plan": None,
         "corpus": None,
         "limitations": None,
+        "reconstructed_public_documents": None,
+        "provider_evidence": {"configured": False},
         "prior_document": None,
         "paired": None,
         "assembly": None,
@@ -1938,14 +2299,31 @@ def _prepare(
 
         descriptor = config["_descriptor"]
         scope = config["_scope"]
+        reconstructed_conf = config.get("reconstructedPublicDocuments")
+        allow_reconstructed = isinstance(reconstructed_conf, Mapping)
+        reconstructed_path: Path | None = None
+        reconstructed_pin: str | None = None
+        if allow_reconstructed:
+            reconstructed_path = _config_relative_input(
+                config_path_obj, reconstructed_conf["path"]
+            )
+            reconstructed_pin = "sha256:" + str(
+                _normalize_sha256(reconstructed_conf["expectedSha256"])
+            )
         corpus, corpus_blockers = validate_corpus(
             corpus_path,
             expected_manifest_sha256=config["corpus"]["expectedManifestSha256"],
             expected_cutoff_utc=config["corpus"].get("cutoffUtc"),
+            reconstructed_documents_path=reconstructed_path,
+            expected_reconstructed_documents_sha256=reconstructed_pin,
+            allow_reconstructed_public_documents=allow_reconstructed,
         )
         report["corpus"] = corpus
         if isinstance(corpus, Mapping):
             report["limitations"] = copy.deepcopy(corpus.get("limitations"))
+            report["reconstructed_public_documents"] = copy.deepcopy(
+                corpus.get("reconstructed_documents")
+            )
         if corpus_blockers:
             report["blockers"].extend(corpus_blockers)
         else:
@@ -2022,6 +2400,159 @@ def _prepare(
             "assembled_lookup": copy.deepcopy(assembly["lookup"]),
         }
 
+        evidence_kwargs: dict[str, Any] = {}
+        provider_evidence_conf = config.get("providerEvidence")
+        if isinstance(provider_evidence_conf, Mapping):
+            from editorial.providers.provider_evidence import (
+                ProviderEvidenceError,
+                load_provider_evidence_corpus,
+                verify_provider_evidence_attachment,
+            )
+
+            attach_path = _config_relative_input(
+                config_path_obj, provider_evidence_conf["attachmentPath"]
+            )
+            attach_pin = "sha256:" + str(
+                _normalize_sha256(provider_evidence_conf["expectedAttachmentSha256"])
+            )
+            attestations_path = (
+                _config_relative_input(
+                    config_path_obj, provider_evidence_conf["attestationsPath"]
+                )
+                if provider_evidence_conf.get("attestationsPath") is not None
+                else None
+            )
+            attestations_pin = (
+                "sha256:"
+                + str(
+                    _normalize_sha256(
+                        provider_evidence_conf["expectedAttestationsSha256"]
+                    )
+                )
+                if provider_evidence_conf.get("expectedAttestationsSha256")
+                is not None
+                else None
+            )
+            if not attach_path.is_file():
+                report["blockers"].append(
+                    _issue(
+                        "provider_evidence_missing",
+                        "commissioning",
+                        "configured provider evidence attachment file is missing",
+                        ("providerEvidence.attachmentPath",),
+                    )
+                )
+                return report, None
+            if attestations_path is not None and not attestations_path.is_file():
+                report["blockers"].append(
+                    _issue(
+                        "provider_evidence_missing",
+                        "commissioning",
+                        "configured provider evidence attestations file is missing",
+                        ("providerEvidence.attestationsPath",),
+                    )
+                )
+                return report, None
+            try:
+                attachment_doc = dec7_replay._read_json(attach_path)
+                attestations_doc = (
+                    dec7_replay._read_json(attestations_path)
+                    if attestations_path is not None
+                    else None
+                )
+            except Exception as exc:
+                report["blockers"].append(
+                    _issue(
+                        "provider_evidence_invalid",
+                        "commissioning",
+                        f"provider evidence JSON could not be read: {type(exc).__name__}",
+                        ("providerEvidence",),
+                    )
+                )
+                return report, None
+            try:
+                provider_evidence_corpus = load_provider_evidence_corpus(
+                    corpus_path,
+                    expected_manifest_sha256=config["corpus"]["expectedManifestSha256"],
+                    reconstructed_documents_path=(
+                        reconstructed_path if allow_reconstructed else None
+                    ),
+                    expected_reconstructed_documents_sha256=(
+                        reconstructed_pin if allow_reconstructed else None
+                    ),
+                    allow_reconstructed_public_documents=allow_reconstructed,
+                )
+                verified_evidence = verify_provider_evidence_attachment(
+                    attachment=attachment_doc,
+                    expected_attachment_digest=attach_pin,
+                    legacy_body=assembly["legacy_response"]["body"],
+                    companion_body=assembly["companion_response"]["body"],
+                    corpus=provider_evidence_corpus,
+                    attestations=attestations_doc,
+                    expected_attestations_digest=attestations_pin,
+                )
+            except ProviderEvidenceError as exc:
+                report["provider_evidence"] = {
+                    "configured": True,
+                    "verified": False,
+                    "error_code": exc.code,
+                    "error_refs": list(exc.refs),
+                    "attachment_path": str(attach_path),
+                    "expected_attachment_sha256": attach_pin,
+                    "attestations_path": str(attestations_path) if attestations_path else None,
+                    "expected_attestations_sha256": attestations_pin,
+                    "corpus_manifest_sha256": "sha256:"
+                    + str(corpus.get("manifest_sha256") or ""),
+                    "comparison_mode": (
+                        "expanded_reconstructed_public_documents"
+                        if allow_reconstructed
+                        else "strict_historical"
+                    ),
+                }
+                report["blockers"].append(
+                    _issue(
+                        "provider_evidence_invalid",
+                        "commissioning",
+                        f"provider evidence attachment was refused: {exc.code}",
+                        exc.refs,
+                    )
+                )
+                return report, None
+            report["provider_evidence"] = {
+                "configured": True,
+                "verified": True,
+                "attachment_path": str(attach_path),
+                "attachment_sha256": verified_evidence.attachment_digest,
+                "expected_attachment_sha256": attach_pin,
+                "attestations_path": str(attestations_path) if attestations_path else None,
+                "attestation_set_sha256": verified_evidence.attestation_set_digest,
+                "expected_attestations_sha256": attestations_pin,
+                "corpus_manifest_sha256": verified_evidence.corpus_manifest_sha256,
+                "comparison_mode": provider_evidence_corpus.mode,
+                "paired_result_digest": verified_evidence.paired_result_digest,
+                "research_result_digest": verified_evidence.research_result_digest,
+                "market_intelligence_digest": verified_evidence.market_intelligence_digest,
+                "claims": len(verified_evidence.claims),
+                "quotes": verified_evidence.quote_count,
+                "attested_quotes": verified_evidence.attested_quote_count,
+                "controlling_authority_quotes": verified_evidence.controlling_authority_quote_count,
+                "unknown_quotes": (
+                    verified_evidence.quote_count
+                    - verified_evidence.attested_quote_count
+                ),
+                "reconstructed_document_ids": [
+                    proof.document_id
+                    for proof in provider_evidence_corpus.reconstructed_documents
+                ],
+            }
+            evidence_kwargs = {
+                "evidence_attachment": attachment_doc,
+                "expected_evidence_attachment_digest": attach_pin,
+                "evidence_attestations": attestations_doc,
+                "expected_evidence_attestations_digest": attestations_pin,
+                "evidence_corpus": provider_evidence_corpus,
+            }
+
         binding, binding_blockers = validate_capture_corpus_binding(
             assembly["legacy_response"],
             assembly["companion_response"],
@@ -2072,6 +2603,7 @@ def _prepare(
             explicit_target_canonical_id=context.explicit_target_canonical_id,
             explicit_target_revision=context.explicit_target_revision,
             manifest_id=context.manifest_id,
+            **evidence_kwargs,
         )
         provider_summary = {
             "status": result.status,

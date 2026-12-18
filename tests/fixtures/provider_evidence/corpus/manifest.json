@@ -1,0 +1,92 @@
+{
+  "corpus": "provider-evidence-fixture",
+  "created_at_utc": "2030-01-10T12:00:00Z",
+  "cutoff_utc": "2030-01-01T00:00:00Z",
+  "summary": {
+    "usable_ids": [
+      "doc_1",
+      "doc_2"
+    ],
+    "excluded_ids": []
+  },
+  "sources": [
+    {
+      "id": "doc_1",
+      "citation_index": 1,
+      "cited_url": "https://cinderportlicensing.example/registers/commercial-berthing-tariff-2027",
+      "fetch": {
+        "fetched_at_utc": "2030-01-10T11:00:00Z",
+        "http_status": 200,
+        "raw_path": "raw/doc_1.html",
+        "raw_bytes": 31,
+        "raw_sha256": "174c42e3b70fe8bc4c57738346000278a493b4d6ecc9ce329200cd9185e8b48f",
+        "headers_path": "meta/doc_1.headers.json",
+        "headers_sha256": "7cd85494eb375cc958155aca095fd0bae01e24f777c4ce4059e2edb82324618c"
+      },
+      "source_metadata": {
+        "title": "Cinderport inner harbour commercial berthing fee register 2027",
+        "publisher": "Cinderport Marine Licensing Office",
+        "published_at_utc": "2027-01-15T00:00:00Z",
+        "published_time_status": "unambiguous",
+        "modified_at_utc": "2027-01-15T00:00:00Z",
+        "modified_time_status": "unambiguous"
+      },
+      "temporal_check": {
+        "cutoff_utc": "2030-01-01T00:00:00Z",
+        "status": "pre_cutoff"
+      },
+      "extracted_body": {
+        "path": "extracted/doc_1.txt",
+        "sha256": "e46a000891074b5bb765aaa07b2a80537be1877fecaada91dcb2a970c71089d1",
+        "bytes": 481,
+        "chars": 477,
+        "paragraphs": 1
+      },
+      "relevance_check": {
+        "body_available": true,
+        "suitable_body": true
+      },
+      "usable": true,
+      "exclusion_reason": null
+    },
+    {
+      "id": "doc_2",
+      "citation_index": 2,
+      "cited_url": "https://portofcinderport.example/notices/2027-inner-harbour-commercial-berthing-fee-order",
+      "fetch": {
+        "fetched_at_utc": "2030-01-10T11:00:00Z",
+        "http_status": 200,
+        "raw_path": "raw/doc_2.html",
+        "raw_bytes": 31,
+        "raw_sha256": "f3235ebdd11bc01c24642c6c7a7b8b442d2a45181b6d60441a62f1e343d761c6",
+        "headers_path": "meta/doc_2.headers.json",
+        "headers_sha256": "7cd85494eb375cc958155aca095fd0bae01e24f777c4ce4059e2edb82324618c"
+      },
+      "source_metadata": {
+        "title": "Cinderport inner harbour commercial berthing fee order 2027",
+        "publisher": "Port of Cinderport Authority",
+        "published_at_utc": "2027-01-15T00:00:00Z",
+        "published_time_status": "unambiguous",
+        "modified_at_utc": "2027-01-15T00:00:00Z",
+        "modified_time_status": "unambiguous"
+      },
+      "temporal_check": {
+        "cutoff_utc": "2030-01-01T00:00:00Z",
+        "status": "pre_cutoff"
+      },
+      "extracted_body": {
+        "path": "extracted/doc_2.txt",
+        "sha256": "4a022b370c8860322da9947176d8b8837696e1b36bc816fa2324f4663289b59b",
+        "bytes": 533,
+        "chars": 529,
+        "paragraphs": 1
+      },
+      "relevance_check": {
+        "body_available": true,
+        "suitable_body": true
+      },
+      "usable": true,
+      "exclusion_reason": null
+    }
+  ]
+}

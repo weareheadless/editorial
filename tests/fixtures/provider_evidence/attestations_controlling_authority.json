@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "evidence-attestation-set/1",
+  "kind": "evidence_attestation_set",
+  "attestations": [
+    {
+      "attestationId": "att_saved_pair_1",
+      "attestorId": "operator_review",
+      "issuedAt": "2027-04-05T09:05:00.000Z",
+      "pairedResultDigest": "sha256:b047c830237a2857b7b19344b88dd38cfb8304ad608a99c42ca6cf6534e1b407",
+      "claimId": "mkt_find:0f70465864574202efa1b132",
+      "statementDigest": "sha256:f7be936dce22b726b6cfb0a50c86faca6dce159581dcb6ccdff78832bfbba392",
+      "sourceId": "deepseek:01f19a0f222c4e85",
+      "url": "https://portofcinderport.example/notices/2027-inner-harbour-commercial-berthing-fee-order",
+      "contentHash": "sha256:4a022b370c8860322da9947176d8b8837696e1b36bc816fa2324f4663289b59b",
+      "quoteDigest": "sha256:4a022b370c8860322da9947176d8b8837696e1b36bc816fa2324f4663289b59b",
+      "start": 0,
+      "end": 529,
+      "authorityAction": "controlling_authority"
+    }
+  ]
+}
