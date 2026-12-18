@@ -96,6 +96,11 @@ class TrustedResearchAssessmentContext:
     explicit_target_canonical_id: str = ""
     explicit_target_revision: str = ""
     manifest_id: str = ""
+    # Optional trusted coverage observation timestamp. When the opt-in resolver
+    # accepts fresh coverage it also binds context_expiry to no later than the
+    # coverage expiresAt, so the endpoint clock cannot authorize after expiry or
+    # before this observed timestamp.
+    coverage_observed_at: datetime | None = None
 
 
 class _ProviderResponse(BaseModel):
@@ -287,6 +292,22 @@ def create_research_assessment_router(
             return _error_response("assessment clock unavailable", 503)
         if not isinstance(clock_value, datetime) or clock_value.tzinfo is None:
             return _error_response("assessment clock unavailable", 503)
+        if context.coverage_observed_at is not None:
+            if (
+                not isinstance(context.coverage_observed_at, datetime)
+                or context.coverage_observed_at.tzinfo is None
+            ):
+                return _error_response("assessment context unavailable", 503)
+            if (
+                context.coverage is not None
+                and clock_value < context.coverage_observed_at
+            ):
+                return _assessment_response(
+                    tenant=assessment.tenantId,
+                    run_id=assessment.runId,
+                    decision="hold",
+                    reason="coverage_not_yet_valid",
+                )
 
         handoff = assessment.handoff
         # The handoff digest is caller-supplied; never trust it over the

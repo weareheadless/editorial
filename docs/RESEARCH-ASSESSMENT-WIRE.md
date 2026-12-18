@@ -9,21 +9,26 @@ model call, research call, database write, approval or publication path.
 The opt-in factory is:
 
 ```python
-from editorial.research_assessment_api import (
-    TrustedResearchAssessmentContext,
-    create_research_assessment_router,
+from editorial.research_assessment_api import create_research_assessment_router
+from editorial.research_assessment_resolver import create_platform_context_resolver
+
+context_resolver = create_platform_context_resolver(
+    lookup=platform_lookup,  # injected async (tenant, run_id) -> lookup JSON | None
+    clock=trusted_clock,     # injected trusted () -> aware UTC datetime
 )
 
 app.include_router(
     create_research_assessment_router(
-        context_resolver=resolve_trusted_context,  # (tenant, run_id) -> context | None
-        clock=trusted_clock,                       # () -> aware UTC datetime
+        context_resolver=context_resolver,
+        clock=trusted_clock,
     )
 )
 ```
 
 The route is mounted explicitly by tests on a real `create_app(...)` app; it is
-not part of the default service surface.
+not part of the default service surface. Editorial registers no Platform client,
+network call, credential or second ledger: the host injects the async lookup
+service.
 
 ## Request
 
@@ -68,45 +73,130 @@ request fields are emitted and any attacker-supplied extra key is replaced by
 the generic `unknown` segment. Identifiers and digests are matched in full, so
 trailing newlines are rejected.
 
-## Trusted context resolver (unresolved production adapter)
+## Trusted context resolver (`research-assessment-lookup/1`)
 
-No production context store, lookup implementation, platform client or
-credential is added by this slice. The host must inject a trusted resolver
-keyed on the authenticated `(tenantId, runId)` returning a
-`TrustedResearchAssessmentContext` or `None`:
+`create_platform_context_resolver(lookup=..., clock=...)` returns the async
+resolver for `create_research_assessment_router`. It is opt-in and isolated:
+nothing is registered by `create_app`, and no Platform HTTP client, credential,
+network registration or second ledger is added. The injected
+`lookup(tenant_id, run_id)` is called only with the authenticated tenant and
+requested run id (after the existing token tenant scoping). It returns either
+`None` or one strict versioned JSON lookup response. All other identity and
+time values come from that trusted response and the injected server clock; the
+request handoff/body cannot supply them.
 
-```python
-@dataclass(frozen=True)
-class TrustedResearchAssessmentContext:
-    expected_companion_digest: str | None
-    scope: Scope                         # tenant must equal authenticated tenant; site required
-    profile_id: str
-    profile_revision: int
-    profile_hash: str
-    context_expiry: datetime
-    change_led: bool
-    assignment_id: str
-    purpose: str
-    topic_identity: str
-    coverage: CoverageSnapshot | None = None
-    coverage_snapshot_id: str = ""
-    expected_question: str | None = None
-    explicit_target_canonical_id: str = ""
-    explicit_target_revision: str = ""
-    manifest_id: str = ""
+```json
+{
+  "schemaVersion": "research-assessment-lookup/1",
+  "tenantId": "t_api_fixture",
+  "runId": "run_api_fixture_findings_independent_provenance",
+  "siteId": "s_api_fixture",
+  "profile": {
+    "id": "p_cinderport_desk",
+    "revision": 4,
+    "hash": "sha256:..."
+  },
+  "assignments": [
+    {
+      "assignmentId": "post_api_fixture_independent",
+      "eligible": true,
+      "purpose": "article",
+      "question": "What changed ...?",
+      "changeLed": true,
+      "topicIdentity": "cinderport:inner-harbour-berthing-fees:2027",
+      "companion": {
+        "status": "present",
+        "digest": "sha256:..."
+      },
+      "contextExpiry": "2027-04-06T10:00:00Z",
+      "target": null,
+      "manifestId": "",
+      "coverage": {
+        "snapshotId": "cov_cinderport_1",
+        "revision": "cov_rev_1",
+        "scope": {"tenantId": "t_api_fixture", "siteId": "s_api_fixture"},
+        "complete": true,
+        "observedAt": "2027-04-05T09:30:00Z",
+        "expiresAt": "2027-04-06T09:30:00Z",
+        "items": [
+          {
+            "canonicalId": "guide_cinderport_berthing_fees",
+            "revision": "r3",
+            "topicIdentity": "cinderport:inner-harbour-berthing-fees:2027",
+            "facts": [
+              {
+                "key": "mkt_find:...",
+                "value": "Cinderport's 2027 ...",
+                "scope": "",
+                "qualification": ""
+              }
+            ],
+            "aliases": [],
+            "locales": ["en"],
+            "adapters": []
+          }
+        ]
+      }
+    }
+  ]
+}
 ```
 
-`None` returns `404` (`assessment context not found`); a resolver exception
-returns generic `503` (`assessment context unavailable`). A resolver scope
-tenant mismatch returns `403` (`assessment scope mismatch`). A resolver context
-whose `change_led` is not a real `bool` (for example the string `"false"`) is
-also rejected with generic `503` before assessment. The resolver is
-unresolved on purpose: deciding where trusted Platform-validated envelope
-digests, profile, expiry, assignment and coverage live and how they are
-authenticated is the next integration decision.
+Strict lookup contract:
 
-The injected trusted server clock supplies the assessment `as_of`; the caller
-cannot send it. An invalid/naive clock returns generic `503`.
+- `schemaVersion` is exactly `research-assessment-lookup/1`; unknown keys are
+  rejected at every level. `tenantId`/`runId` must equal the lookup arguments;
+  `siteId` is a required immutable identifier. `profile` requires identifier
+  `id`, positive integer `revision` and `sha256:` `hash`.
+- `assignments` is a required list of strict assignment objects. Each requires
+  `assignmentId`, boolean `eligible`, a valid deliverable `purpose`, exact
+  nonblank `question`, boolean `changeLed`, `topicIdentity`, `companion`,
+  aware-timestamp `contextExpiry`, and optional nullable `target`, optional
+  `manifestId`, optional nullable `coverage`.
+- Resolver selects exactly one assignment with `eligible: true`. Zero eligible
+  assignments (or a `None` lookup result) returns `None` → `404`. Multiple
+  eligible assignments for the same report, malformed response, identity
+  mismatch or lookup outage raises a generic unavailable error → `503` without
+  detail. It never chooses the latest or first assignment.
+- `companion` is `{"status": "present", "digest": "sha256:..."}` or
+  `{"status": "missing", "digest": null}`. Explicit missing digest is allowed
+  only for status `missing`; any other combination is malformed `503`. The
+  router/adapter still rejects a present companion handoff without a trusted
+  digest (`missing_envelope_digest`) and a missing companion handoff stays
+  `companion_missing`; neither can authorize a decision.
+- `target`, when present, must be a non-null object with `canonicalId` and
+  `revision` naming exactly one coverage item with the same topic identity and
+  revision; invalid target pins are generic `503`. A null target leaves
+  universal policy to resolve the topic target and reject ambiguity/conflict.
+- `coverage` may be absent/null. When present it requires `snapshotId`,
+  `revision`, `scope` matching the top-level tenant/site, boolean `complete`,
+  aware `observedAt`/`expiresAt` with `observedAt < expiresAt`, and `items`
+  with canonical id/revision/topic and fact key/value/scope/qualification.
+  The injected server clock enforces `observedAt <= now < expiresAt` (start
+  inclusive, expiry exclusive). Fresh complete coverage is passed as trusted;
+  fresh incomplete coverage is passed with `complete: false`; stale, future or
+  absent coverage is passed as absent coverage. Absent, stale or incomplete
+  coverage cannot authorize `new`, `update_existing` or
+  `skip_coverage_current`; universal policy returns `needs_reporting` /
+  `unknown_coverage`. Malformed coverage or scope mismatch is generic `503`.
+- For accepted fresh coverage, the resolver binds the returned context expiry
+  to `min(assignment.contextExpiry, coverage.expiresAt)` and carries the
+  optional coverage `observedAt` timestamp on the typed context. The endpoint
+  rechecks with its own trusted server clock before assessment: a clock advance
+  to or past coverage expiry yields `hold` / `context_expired`, and a clock
+  regression before coverage `observedAt` yields `hold` /
+  `coverage_not_yet_valid`. Neither race can authorize
+  `new`/`update_existing`/`skip_coverage_current`. Stale-at-lookup coverage
+  keeps the existing behavior: it is neutralized to absent coverage and returns
+  `needs_reporting` / `unknown_coverage`. Wire request/response and lookup JSON
+  shapes are unchanged.
+- The resolver produces the existing `TrustedResearchAssessmentContext`; it
+  does not add another context type or ledger and does not change universal
+  commissioning policy.
+
+The injected trusted server clock also supplies the assessment `as_of` used by
+the router; the caller cannot send it. An invalid/naive clock or lookup failure
+returns generic `503`.
 
 ## Response
 
@@ -125,8 +215,9 @@ Success is `200` with a minimal versioned decision only:
 `decision` is one of the existing Editorial commissioning dispositions
 (`new`, `update_existing`, `skip`, `needs_reporting`) for a consideration input
 or terminal skip, or `hold` for an explicit editorial hold (`companion_missing`,
-`needs_research`, `context_expired`, `future_dated_evidence`,
-`envelope_digest_mismatch`, provider validation failures, etc.). The route runs
+`needs_research`, `context_expired`, `coverage_not_yet_valid`,
+`future_dated_evidence`, `envelope_digest_mismatch`, provider validation
+failures, etc.). The route runs
 the real `build_research_commissioning_input` and then the real existing
 `reporting_packet.build_reporting_packet` decision; it never returns an
 approval, publish instruction, artifact, evidence body or provider prose.
@@ -217,10 +308,12 @@ or ambiguous prior legacy assertions produce no false skip.
 
 Current policy gaps observed and deliberately not changed in this slice:
 
-- Absent, incomplete or scope-mismatched coverage is a terminal policy
-  `needs_reporting` decision (`unknown_coverage`, `scope_mismatch`) returned with
-  HTTP `200`, not the route's explicit `hold` decision. A caller that needs to
-  distinguish "coverage unavailable/untrustworthy" from other editorial holds
+- Absent or incomplete coverage is a terminal policy `needs_reporting` decision
+  (`unknown_coverage`) returned with HTTP `200`, not the route's explicit
+  `hold` decision. The opt-in lookup resolver neutralizes stale/future coverage
+  to absent coverage for the same fail-closed result, while malformed lookup
+  coverage or scope mismatch is generic `503`. A caller that needs to
+  distinguish coverage unavailable/untrustworthy from other editorial holds
   must inspect `decision` and `reason`; no policy change is made here.
 - The universal commission policy still compares opaque fact keys and exact
   canonical fact values; it has no semantic statement matching or
@@ -240,9 +333,9 @@ Current policy gaps observed and deliberately not changed in this slice:
 | `200` | Pure assessment decision, including editorial holds, skips and needs-reporting. |
 | `401` | Missing or unknown bearer token (existing API auth). |
 | `403` | Missing `write` scope, token scoped to another tenant, or resolver scope mismatch. |
-| `404` | No trusted assessment context for this authenticated tenant + run. |
+| `404` | No trusted assessment context for this authenticated tenant + run (lookup returned `None` or no eligible assignment). |
 | `422` | Malformed JSON or strict request/handoff schema violation; no request body echoed. |
-| `503` | Injected resolver or trusted clock unavailable; generic error only. |
+| `503` | Injected resolver/lookup malformed, ambiguous, identity-mismatched or unavailable, or trusted clock unavailable; generic error only. |
 
 ## Purity
 
