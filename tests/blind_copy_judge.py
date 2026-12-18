@@ -27,6 +27,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 RESULT_SCHEMA = "blind-copy-judge-result/1"
 REPORT_SCHEMA = "blind-copy-judge-report/1"
+RAW_CAPTURE_SCHEMA = "blind-copy-judge-raw-response/1"
 RUBRIC_VERSION = "generic-copy-rubric/1"
 
 DEFAULT_ROUTE = "opencode"
@@ -34,7 +35,7 @@ DEFAULT_JUDGE_MODEL = "custom-opencode-go/glm-5.3-flash"
 DEFAULT_JUDGE_RESPONSE_MODEL = "glm-5.3-flash"
 DEFAULT_JUDGE_FAMILY = "zhipu"
 DEFAULT_WRITER_FAMILY = "deepseek"
-DEFAULT_MAX_OUTPUT_TOKENS = 24000
+DEFAULT_MAX_OUTPUT_TOKENS = 96000
 DEFAULT_INPUT_BOUND_TOKENS = 200000
 DEFAULT_INPUT_RATE_UNITS_PER_TOKEN = 150
 DEFAULT_OUTPUT_RATE_UNITS_PER_TOKEN = 500
@@ -245,8 +246,9 @@ def build_system_prompt() -> str:
     lines.extend(
         [
             "Choose one overall_preference: A, B, or tie. Give exactly three distinct, specific improvements for each draft in improvements.A and improvements.B.",
-            "Return only one JSON object with exactly these keys and no extra keys: "
+            "Return only one JSON object with no wrapper key and exactly these keys and no extra keys: "
             + _skeleton(),
+            "The object must contain all three top-level keys dimensions, overall_preference and improvements. Every dimension must contain both A and B, and each of A and B must contain score and reason.",
             "Scores must be integers from 1 to 10. Do not add markdown fences, commentary, scores outside the ranges, or any keys not shown.",
         ]
     )
@@ -329,10 +331,16 @@ def _exact(value: Any, expected: frozenset[str], label: str) -> dict[str, Any]:
     if type(value) is not dict:
         raise BlindJudgeError("wrong_type", f"{label} must be an object")
     keys = set(value)
-    if keys - expected:
-        raise BlindJudgeError("extra_key", f"{label} has unexpected keys")
-    if expected - keys:
-        raise BlindJudgeError("missing_key", f"{label} is missing required keys")
+    extra = sorted(keys - expected)
+    missing = sorted(expected - keys)
+    if extra or missing:
+        parts = []
+        if missing:
+            parts.append("missing keys: " + ", ".join(missing))
+        if extra:
+            parts.append("unexpected keys: " + ", ".join(extra))
+        code = "extra_key" if extra else "missing_key"
+        raise BlindJudgeError(code, f"{label} has " + "; ".join(parts))
     return value
 
 
@@ -627,6 +635,7 @@ def run_blind_judgment(
     writer_family: str = DEFAULT_WRITER_FAMILY,
     judge_family: str = DEFAULT_JUDGE_FAMILY,
     source_paths: Mapping[str, str] | None = None,
+    raw_capture_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run both blinded orders through injected single-use transports."""
     if not callable(transport_factory):
@@ -676,6 +685,17 @@ def run_blind_judgment(
                 "invalid_transport", "transport_factory must return a callable"
             )
         response = transport(copy.deepcopy(request))
+        if raw_capture_path is not None:
+            _capture_raw_response(
+                raw_capture_path,
+                {
+                    "schema": RAW_CAPTURE_SCHEMA,
+                    "seed": seed,
+                    "order": order_index,
+                    "assignment": copy.deepcopy(assignment),
+                    "response": response,
+                },
+            )
         content, finish_reason, usage = _extract_model_content(
             response, configured_model=configured_model
         )
@@ -723,6 +743,32 @@ def run_blind_judgment(
         "raw_responses": raw_records,
         "report": report,
     }
+
+
+def _capture_raw_response(path: str | Path, record: Mapping[str, Any]) -> None:
+    """Persist one raw judge response before any validation or parsing."""
+    capture_path = Path(path)
+    try:
+        capture_path.parent.mkdir(parents=True, exist_ok=True)
+        line = (
+            json.dumps(record, ensure_ascii=False, sort_keys=False, default=repr)
+            + "\n"
+        )
+        with capture_path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError as exc:
+        raise BlindJudgeError(
+            "raw_capture_failed", f"could not write raw response capture: {exc}"
+        ) from None
+
+
+def _raw_capture_path(output_path: str | Path) -> Path:
+    path = Path(output_path)
+    if path.suffix.casefold() == ".json":
+        return path.parent / (path.stem + ".raw_responses.jsonl")
+    return path / "raw_responses.jsonl"
 
 
 def write_judge_output(output_path: str | Path, result: Mapping[str, Any]) -> Path:
@@ -933,6 +979,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    raw_capture_path: Path | None = None
     try:
         validate_model_families(args.writer_family, args.judge_family)
         _validate_max_output_tokens(args.max_output_tokens)
@@ -962,6 +1009,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         output_path = Path(args.output)
+        raw_capture_path = _raw_capture_path(output_path)
         work_dir = (
             Path(args.work_dir)
             if args.work_dir is not None
@@ -1000,20 +1048,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "article_a": str(Path(args.article_a)),
                 "article_b": str(Path(args.article_b)),
             },
+            raw_capture_path=raw_capture_path,
         )
         written = write_judge_output(output_path, result)
     except (BlindJudgeError, ValueError) as exc:
         code = getattr(exc, "code", "invalid_input")
-        print(json.dumps({"status": "failed", "code": code, "detail": str(exc)}))
+        failure = {"status": "failed", "code": code, "detail": str(exc)}
+        if raw_capture_path is not None:
+            failure["raw_capture"] = str(raw_capture_path)
+        print(json.dumps(failure))
         return 2
     except OSError as exc:
-        print(json.dumps({"status": "failed", "code": "output_unwritable", "detail": str(exc)}))
+        failure = {"status": "failed", "code": "output_unwritable", "detail": str(exc)}
+        if raw_capture_path is not None:
+            failure["raw_capture"] = str(raw_capture_path)
+        print(json.dumps(failure))
         return 2
     print(
         json.dumps(
             {
                 "status": "complete",
                 "output": str(written),
+                "raw_capture": str(raw_capture_path) if raw_capture_path else None,
                 "seed": result["seed"],
                 "final_preference": result["report"]["final_preference"],
                 "preference_agreement": result["report"]["agreement"][

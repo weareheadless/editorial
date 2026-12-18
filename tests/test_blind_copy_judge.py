@@ -239,17 +239,23 @@ def test_model_family_must_differ_from_writer() -> None:
 
 def test_system_prompt_states_exact_schema_and_generic_rubric() -> None:
     system = bj.build_system_prompt()
-    skeleton = json.loads(bj._skeleton())
+    skeleton_text = bj._skeleton()
+    skeleton = json.loads(skeleton_text)
+    assert skeleton_text in system
+    assert frozenset(skeleton) == bj._TOP_KEYS
     assert set(skeleton) == {"dimensions", "overall_preference", "improvements"}
     assert set(skeleton["dimensions"]) == set(bj.DIMENSIONS)
     for dimension in bj.DIMENSIONS:
         assert dimension in system
+        assert frozenset(skeleton["dimensions"][dimension]) == bj._DIMENSION_AB_KEYS
         assert set(skeleton["dimensions"][dimension]) == {"A", "B"}
         for side in ("A", "B"):
+            assert frozenset(skeleton["dimensions"][dimension][side]) == bj._SCORE_KEYS
             assert set(skeleton["dimensions"][dimension][side]) == {
                 "score",
                 "reason",
             }
+    assert frozenset(skeleton["improvements"]) == bj._IMPROVEMENTS_KEYS
     assert set(skeleton["improvements"]) == {"A", "B"}
     for side in ("A", "B"):
         assert len(skeleton["improvements"][side]) == 3
@@ -257,7 +263,16 @@ def test_system_prompt_states_exact_schema_and_generic_rubric() -> None:
     assert "exactly one sentence" in system
     assert "overall_preference" in system
     assert "A|B|tie" in system
+    assert "no wrapper key" in system
     assert "no extra keys" in system
+    assert (
+        "all three top-level keys dimensions, overall_preference and improvements"
+        in system
+    )
+    assert (
+        "Every dimension must contain both A and B, and each of A and B must "
+        "contain score and reason." in system
+    )
     lowered = system.casefold()
     for industry_word in (
         "real estate",
@@ -270,6 +285,17 @@ def test_system_prompt_states_exact_schema_and_generic_rubric() -> None:
         "land buyer",
     ):
         assert industry_word not in lowered
+
+
+def test_judge_request_default_max_tokens_is_configured_96000() -> None:
+    assert bj.DEFAULT_MAX_OUTPUT_TOKENS == 96000
+    request = bj.build_judge_request(
+        article_a_text="Alpha body text.",
+        article_b_text="Beta body text.",
+        profile_text="Profile.",
+        question="Which draft helps the audience decide?",
+    )
+    assert request["payload"]["max_tokens"] == 96000
 
 
 def test_judge_request_payload_and_prompt_boundaries() -> None:
@@ -470,6 +496,34 @@ def test_parse_verdict_rejects_invalid_keys_scores_and_improvements(
     with pytest.raises(bj.BlindJudgeError) as exc:
         bj.parse_verdict(_mutated(mutator))
     assert exc.value.code == code
+
+
+def test_parse_verdict_key_errors_name_exact_missing_and_extra_keys() -> None:
+    missing = _valid_verdict_dict()
+    del missing["dimensions"][bj.DIMENSIONS[0]]["A"]["reason"]
+    with pytest.raises(bj.BlindJudgeError) as exc:
+        bj.parse_verdict(json.dumps(missing))
+    assert exc.value.code == "missing_key"
+    assert "dimensions.usefulness.A" in str(exc.value)
+    assert "missing keys: reason" in str(exc.value)
+
+    extra_and_missing = _valid_verdict_dict()
+    del extra_and_missing["overall_preference"]
+    extra_and_missing["unexpected"] = True
+    with pytest.raises(bj.BlindJudgeError) as exc:
+        bj.parse_verdict(json.dumps(extra_and_missing))
+    assert exc.value.code == "extra_key"
+    assert "response" in str(exc.value)
+    assert "missing keys: overall_preference" in str(exc.value)
+    assert "unexpected keys: unexpected" in str(exc.value)
+
+    extra_nested = _valid_verdict_dict()
+    extra_nested["improvements"]["extra"] = []
+    with pytest.raises(bj.BlindJudgeError) as exc:
+        bj.parse_verdict(json.dumps(extra_nested))
+    assert exc.value.code == "extra_key"
+    assert "improvements" in str(exc.value)
+    assert "unexpected keys: extra" in str(exc.value)
 
 
 def test_parse_verdict_rejects_non_finite_constants() -> None:
@@ -763,6 +817,87 @@ def test_run_blind_judgment_rejects_invalid_second_verdict() -> None:
             seed=1,
         )
     assert exc.value.code == "missing_key"
+
+
+@pytest.mark.parametrize("fail_order", [1, 2])
+def test_run_blind_judgment_captures_raw_responses_before_parse_failure(
+    tmp_path: Path, fail_order: int
+) -> None:
+    raw_path = tmp_path / "judge.raw_responses.jsonl"
+    order_1, order_2 = bj.display_assignments(1)
+    assignments = {1: order_1, 2: order_2}
+    bad_content = '{"dimensions": {}}'
+
+    def response_for(order_index: int, _request: dict[str, Any]) -> dict[str, Any]:
+        if order_index == fail_order:
+            return _completion(bad_content)
+        return _completion(_valid_verdict_json())
+
+    with pytest.raises(bj.BlindJudgeError) as exc:
+        bj.run_blind_judgment(
+            "Article A body.",
+            "Article B body.",
+            "Profile.",
+            "Question?",
+            transport_factory=_make_factory(response_for),
+            seed=1,
+            raw_capture_path=raw_path,
+        )
+    assert exc.value.code == "missing_key"
+    assert "missing keys: improvements, overall_preference" in str(exc.value)
+
+    lines = raw_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == fail_order
+    for expected_order, line in zip(range(1, fail_order + 1), lines):
+        record = json.loads(line)
+        assert record["schema"] == bj.RAW_CAPTURE_SCHEMA
+        assert record["seed"] == 1
+        assert record["order"] == expected_order
+        assert record["assignment"] == assignments[expected_order]
+        expected_content = (
+            bad_content if expected_order == fail_order else _valid_verdict_json()
+        )
+        assert record["response"] == _completion(expected_content)
+
+
+def test_run_blind_judgment_raw_capture_matches_both_returned_responses(
+    tmp_path: Path,
+) -> None:
+    raw_path = tmp_path / "judge.raw_responses.jsonl"
+    result = bj.run_blind_judgment(
+        "Article A body.",
+        "Article B body.",
+        "Profile.",
+        "Question?",
+        transport_factory=_make_factory(
+            lambda _order_index, _request: _completion(_valid_verdict_json())
+        ),
+        seed=7,
+        raw_capture_path=raw_path,
+    )
+    records = [
+        json.loads(line)
+        for line in raw_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [record["order"] for record in records] == [1, 2]
+    assert all(record["schema"] == bj.RAW_CAPTURE_SCHEMA for record in records)
+    for record, raw in zip(records, result["raw_responses"]):
+        assert record["order"] == raw["order"]
+        assert record["assignment"] == raw["assignment"]
+        assert record["response"]["choices"][0]["message"]["content"] == raw[
+            "raw_response"
+        ]
+
+
+def test_raw_capture_path_is_derived_for_json_and_directory_outputs(
+    tmp_path: Path,
+) -> None:
+    assert bj._raw_capture_path(tmp_path / "judge.json") == (
+        tmp_path / "judge.raw_responses.jsonl"
+    )
+    assert bj._raw_capture_path(tmp_path / "judge-output") == (
+        tmp_path / "judge-output" / "raw_responses.jsonl"
+    )
 
 
 def test_run_blind_judgment_rejects_same_family_before_any_transport() -> None:
