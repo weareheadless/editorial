@@ -16,6 +16,7 @@ import pytest
 from tests.dec7_bounded_transport import (
     BoundedSingleUseTransport,
     BoundedTransportError,
+    ReplayAggregateBudget,
     canonical_request,
     read_record_events,
     request_digest,
@@ -707,3 +708,192 @@ def test_usage_without_total_tokens_is_accepted_when_bounds_hold(tmp_path):
     events = read_record_events(transport.record_path)
     assert events[1]["state"] == "settled"
     assert events[1]["total_tokens"] == 50
+
+
+def test_aggregate_budget_preallocates_exclusive_stage_ceilings_before_dispatch(
+    tmp_path,
+):
+    budget = ReplayAggregateBudget(approved_ceiling_units=3000)
+    assert budget.snapshot() == {
+        "approved_ceiling_units": 3000,
+        "allocations": {},
+        "allocated_units": 0,
+        "remaining_units": 3000,
+    }
+    budget.preallocate("writer", 1000)
+    budget.preallocate("extraction", 1000)
+    assert budget.remaining_units == 1000
+    with pytest.raises(BoundedTransportError) as exc:
+        budget.preallocate("review", 1001)
+    assert exc.value.code == "aggregate_budget_insufficient"
+    assert "review" not in budget.allocations
+    assert budget.remaining_units == 1000
+    with pytest.raises(BoundedTransportError) as exc:
+        budget.preallocate("writer", 1)
+    assert exc.value.code == "budget_stage_duplicate"
+    for stage, units, code in (
+        ("", 1, "invalid_budget_config"),
+        ("review", 0, "invalid_budget_config"),
+        ("review", -1, "invalid_budget_config"),
+        ("review", True, "invalid_budget_config"),
+        ("review", 10.5, "invalid_budget_config"),
+    ):
+        with pytest.raises(BoundedTransportError) as exc:
+            budget.preallocate(stage, units)
+        assert exc.value.code == code
+    budget.preallocate("review", 1000)
+    assert budget.snapshot() == {
+        "approved_ceiling_units": 3000,
+        "allocations": {"writer": 1000, "extraction": 1000, "review": 1000},
+        "allocated_units": 3000,
+        "remaining_units": 0,
+    }
+
+
+@pytest.mark.parametrize("ceiling", [0, -1, True, 10.5, "3000", None])
+def test_aggregate_budget_rejects_invalid_ceiling(ceiling):
+    with pytest.raises(BoundedTransportError) as exc:
+        ReplayAggregateBudget(approved_ceiling_units=ceiling)
+    assert exc.value.code == "invalid_budget_config"
+
+
+def test_transports_preallocate_shared_aggregate_ceiling_and_refuse_overflow(
+    tmp_path,
+):
+    budget = ReplayAggregateBudget(approved_ceiling_units=2000)
+    writer_inner = _Inner()
+    extraction_inner = _Inner()
+    writer = BoundedSingleUseTransport(
+        inner=writer_inner,
+        **_config(
+            tmp_path,
+            "writer.jsonl",
+            aggregate_budget=budget,
+            budget_stage="writer",
+            approved_ceiling_units=1000,
+        ),
+    )
+    extraction = BoundedSingleUseTransport(
+        inner=extraction_inner,
+        **_config(
+            tmp_path,
+            "extraction.jsonl",
+            aggregate_budget=budget,
+            budget_stage="extraction",
+            approved_ceiling_units=1000,
+        ),
+    )
+    assert budget.allocations == {"writer": 1000, "extraction": 1000}
+    assert writer.aggregate_budget is budget
+    assert extraction.aggregate_budget is budget
+    review_inner = _Inner()
+    review_path = tmp_path / "review.jsonl"
+    with pytest.raises(BoundedTransportError) as exc:
+        BoundedSingleUseTransport(
+            inner=review_inner,
+            **_config(
+                tmp_path,
+                "review.jsonl",
+                aggregate_budget=budget,
+                budget_stage="review",
+                approved_ceiling_units=1000,
+            ),
+        )
+    assert exc.value.code == "aggregate_budget_insufficient"
+    assert "review" not in budget.allocations
+    assert not review_path.exists()
+    assert writer_inner.calls == [] and extraction_inner.calls == []
+    assert not (tmp_path / "writer.jsonl").exists()
+    assert not (tmp_path / "extraction.jsonl").exists()
+
+    writer(REQUEST)
+    extraction(REQUEST)
+    assert budget.allocated_units == 2000
+    assert writer.actual_units == 270
+    assert extraction.actual_units == 270
+    assert writer.reserved_units == 1000
+    assert extraction.reserved_units == 1000
+    writer_events = read_record_events(tmp_path / "writer.jsonl")
+    extraction_events = read_record_events(tmp_path / "extraction.jsonl")
+    for events, stage in (
+        (writer_events, "writer"),
+        (extraction_events, "extraction"),
+    ):
+        assert [event["state"] for event in events] == ["reserved", "settled"]
+        assert events[0]["budget_stage"] == stage
+        assert events[0]["aggregate_ceiling_units"] == 2000
+        assert events[0]["stage_ceiling_units"] == 1000
+        assert events[1]["budget_stage"] == stage
+
+
+def test_transport_requires_budget_and_stage_together_and_does_not_consume_on_error(
+    tmp_path,
+):
+    budget = ReplayAggregateBudget(approved_ceiling_units=2000)
+    inner = _Inner()
+    with pytest.raises(BoundedTransportError) as exc:
+        _transport(tmp_path, inner, name="missing-stage.jsonl", aggregate_budget=budget)
+    assert exc.value.code == "invalid_budget_config"
+    with pytest.raises(BoundedTransportError) as exc:
+        _transport(tmp_path, inner, name="missing-budget.jsonl", budget_stage="writer")
+    assert exc.value.code == "invalid_budget_config"
+    with pytest.raises(BoundedTransportError) as exc:
+        _transport(
+            tmp_path,
+            inner,
+            name="bad-budget.jsonl",
+            aggregate_budget=object(),
+            budget_stage="writer",
+        )
+    assert exc.value.code == "invalid_budget_config"
+    with pytest.raises(BoundedTransportError) as exc:
+        _transport(
+            tmp_path,
+            inner,
+            name="bad-config.jsonl",
+            aggregate_budget=budget,
+            budget_stage="writer",
+            approved_request_digest="not-a-digest",
+        )
+    assert exc.value.code == "invalid_budget_config"
+    assert budget.allocations == {}
+    assert inner.calls == []
+    assert not (tmp_path / "bad-config.jsonl").exists()
+
+
+def test_pinned_family_is_validated_and_recorded_with_the_exact_model(tmp_path):
+    inner = _Inner()
+
+    def on_call(_request):
+        events = read_record_events(tmp_path / "family-record.jsonl")
+        assert events[0]["pinned_family"] == "deepseek"
+
+    inner.on_call = on_call
+    transport = _transport(
+        tmp_path,
+        inner,
+        name="family-record.jsonl",
+        pinned_model=MODEL,
+        pinned_family="deepseek",
+    )
+    assert transport.pinned_family == "deepseek"
+    response = transport(REQUEST)
+    assert response == RESPONSE
+    events = read_record_events(tmp_path / "family-record.jsonl")
+    assert [event["state"] for event in events] == ["reserved", "settled"]
+    assert events[0]["pinned_family"] == "deepseek"
+    assert events[1]["pinned_family"] == "deepseek"
+
+    for bad_family in ("", "bad family", "n/a?", True, 7):
+        bad_inner = _Inner()
+        record_path = tmp_path / f"bad-family-{bad_family!r}.jsonl"
+        with pytest.raises(BoundedTransportError) as exc:
+            _transport(
+                tmp_path,
+                bad_inner,
+                name=record_path.name,
+                pinned_family=bad_family,
+            )
+        assert exc.value.code == "invalid_budget_config"
+        assert bad_inner.calls == []
+        assert not record_path.exists()

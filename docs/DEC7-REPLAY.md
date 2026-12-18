@@ -45,8 +45,13 @@ reported. The reference Dec 7 article target stays excluded from brief targets
 
 - `tests/dec7_replay.py` — runnable offline preflight/replay harness.
 - `tests/dec7_bounded_transport.py` — narrow bounded single-use model
-  transport wrapper for a replay call (pinned model, budget reservation,
-  exclusive run record, response/cost validation).
+  transport wrapper for a replay call (pinned model, conservative budget
+  reservation, exclusive run record, response/cost validation) plus
+  `ReplayAggregateBudget` exclusive stage-ceiling preallocation under one
+  aggregate ceiling.
+- `tests/dec7_replay.py` — also holds the replay-only fresh-context review
+  adapter (`BoundedReviewRequestAdapter`) and shared-budget prerequisite
+  validation used by the isolated review tests.
 - `tests/fixtures/dec7_replay/article.json` — reference article metadata and
   publication-disabled policy (`publish=false`, `approval=owner`,
   `on_unverified=hold`), metadata only; no customer tenant, brief, article
@@ -179,7 +184,7 @@ service DB/files.
   is no retry or fallback to a later route.
 - **Bounded single-use replay transport:** isolated replay refuses boolean-only
   transports; `BoundedSingleUseTransport` requires an explicit `pinned_model`
-  (no default), optional `pinned_route`, `max_output_tokens`, validated
+  (no default), optional `pinned_route` and validated `pinned_family`, `max_output_tokens`, validated
   nonnegative integer rate units and a positive `approved_ceiling_units`, plus
   an input bound bound to the
   exact request either as `approved_request_digest` paired with
@@ -191,6 +196,11 @@ service DB/files.
   - computes `reserved_units = input_bound * input_rate + max_output * output_rate`
     (at construction for digest mode, pre-dispatch after the trusted counter
     for counter mode) and refuses when reservation exceeds the ceiling;
+  - optionally preallocates its positive stage ceiling once, at construction
+    and before any dispatch, into a shared `ReplayAggregateBudget`; stage
+    names are exclusive, the combined preallocated ceilings may never exceed
+    the one host-approved aggregate ceiling, and an over-ceiling preallocation
+    refuses before any transaction record or call exists;
   - validates request shape, pinned model, prompt text and payload defaults
     before any record or dispatch;
   - creates an exclusive append-only run record (`O_CREAT|O_EXCL`, mode 0600)
@@ -229,14 +239,79 @@ service DB/files.
   verdicts, target, coverage disposition and existing post id, pinned route and
   gateway model, request, response, digest, bound source, rate approval, bounds,
   usage, cost and `reserved`/`settled` record events.
+
+  When explicit `review_pin`, `required_points`, `extraction_transport` and
+  `review_transport` are supplied for an actionable assessment, the same run
+  also wires the real independent review: writer, extraction and review must
+  be three separate unused `BoundedSingleUseTransport`s with distinct run
+  records sharing one `ReplayAggregateBudget` whose preallocated stage ceilings
+  are exactly `writer`, `extraction` and `review` (aggregate ceiling includes
+  the writer). Pin structure/distinctness, exact route/wire-model binding,
+  host-approved model family binding (an independent route → exact wire model →
+  family `approved_model_metadata` input to both transport construction and the
+  run, never derived from the pin), non-empty valid required
+  points and checker route/model binding are checked before any writer call,
+  store or work directory exists. Wrong namespaces, forged families (including
+  two DeepSeek variants labelled as different families), transport-family
+  metadata mismatch, missing family metadata and missing run-level metadata
+  fail closed. Gateway-backed reviewed replay requires all three transports to
+  be gateway-backed with approved metadata; non-gateway synthetic transports
+  keep their existing tail-only binding. On success the held draft
+  is copied, the retained sources are restored from the Store's exact
+  excerpt rows, and `quality_report.build_quality_report` runs the real
+  `claim_review.review_artifact` + `extraction.extract_artifact` boundaries
+  through fresh-context bounded gateway adapters. The report is validated
+  against current bindings, `review_input_digest` captured from the actual
+  review request and a replay-captured `report_hash`; the held draft and
+  publication-disabled state are verified unchanged after review. Failures
+  (invalid extraction JSON, invalid citations, ambiguous review transport,
+  etc.) leave the result held with a failed quality report and no retry or
+  fallback route; no verification, judging, quality clearance or publish path
+  runs. A no-draft outcome skips all three transports and records zero calls
+  even when review inputs are supplied.
 - **Independent review:** `claim_review.review_artifact` and
   `quality_report.build_quality_report` require injected
-  `extraction_transport` and `review_transport` callables. No production
-  model transport implementation or API route exists in this checkout, and
-  deterministic/test transports are forbidden. The only wired model review is
-  the legacy-path quotation judge `judge.judge_artifact` via `llm.chat`;
-  `Orchestrator._run_commissioned` stops at `commission_review_required` (draft
-  held pending independent review) and never calls `_verify_and_judge`.
+  `extraction_transport` and `review_transport` callables. On this checkout a
+  replay-only adapter exists in `tests/dec7_replay.py`
+  (`BoundedReviewRequestAdapter` / `build_bounded_extraction_adapter` /
+  `build_bounded_claim_review_adapter`):
+  - it validates the extraction or claim-review request shape before dispatch
+    (extraction through `extraction._validate_request`), serializes only that
+    exact provider-built request as canonical JSON into the user message,
+    uses a stage-specific fresh system prompt, and builds one bounded
+    `{system,user,payload:{temperature:0.0,max_tokens:24000,response_format:
+    {type:json_object}},model}` request per call; no writer prompt/claims,
+    reporting analysis, original body, baseline or author notes enter the
+    context, and extraction and review each get their own system prompt and
+    single-use transport;
+  - its transport must be bound to the explicit pin's checker model and family
+    (`gateway_model(route, pin.checker.model) == pinned_model` exactly for a
+    gateway route selected from the fixed OpenCode → CommandCode → OpenRouter
+    chain, with the pin family matching the host-approved exact route/wire-model
+    family metadata); it returns only `{raw: model message content,
+    routing:{checker: pinned checker, finish:"complete"}}` after the bounded
+    wrapper validated model, single stop choice, content and usage; no
+    test/deterministic transport is substituted;
+  - `build_bounded_gateway_transport` accepts an explicit `requested_model`
+    for the checker pin (default `None` keeps the writer's static chain model),
+    optional `approved_model_metadata` keyed by exact route and full wire model
+    to a family (independent of the pin; missing/malformed/unknown entries are
+    rejected before record/reservation), and optional shared
+    `aggregate_budget`/`budget_stage`; rate-card approval is still required for
+    the exact prefixed wire model before reservation, and the resolved family
+    is recorded with the transport/run record. Gateway-backed reviewed replay
+    also requires the independent `approved_model_metadata` argument at run
+    time and refuses transports whose `pinned_family` does not match it.
+  - No production model transport prompt, API route, held-to-review service
+    transition or real ledger exists; deterministic/test transports are
+    forbidden. The only wired model review elsewhere is the legacy-path
+    quotation judge `judge.judge_artifact` via `llm.chat`;
+    `Orchestrator._run_commissioned` stops at `commission_review_required`
+    (draft held pending independent review) and never calls
+    `_verify_and_judge`. The static `llm.PROVIDERS` table only maps
+    DeepSeek-family models on the three routes, so an explicit host-pinned
+    distinct checker model/family and checked rate-card entry are an interface
+    gap, not a real live route proof.
 - **Research discovery / evidence provider** are not used by the commissioned
   replay path (`DeepSeekDiscovery`/`EvidenceClient` remain unused when real
   provider captures are supplied).
@@ -259,13 +334,17 @@ service DB/files.
   `BoundedSingleUseTransport` with a host-supplied positive integer-unit
   ceiling and rate units, an input bound bound to the approved exact request
   digest or trusted pre-dispatch counter, conservative reservation in an
-  exclusive run record, and post-response usage/actual-cost validation. This is
-  harness enforcement only; production service code still has no enforced
-  monetary cap, so an external spend cap is required before any host supplies a
-  live metered transport. No existing billing ledger/rate implementation was
-  found in `src/editorial`, so the wrapper stays narrow in `tests/` with no new
-  service wiring or customer flag, and no real rates or credentials are
-  embedded.
+  exclusive run record, and post-response usage/actual-cost validation. When
+  the replay runs writer + extraction + review, each stage gets its own
+  single-use reservation/run record and its stage ceiling must already be
+  preallocated into one `ReplayAggregateBudget` whose aggregate ceiling
+  includes the writer; preallocation is exclusive, immutable and checked
+  before dispatch. This is harness enforcement only; production service code
+  still has no enforced monetary cap, so an external spend cap is required
+  before any host supplies a live metered transport. No existing billing
+  ledger/rate implementation was found in `src/editorial`, so the wrapper
+  stays narrow in `tests/` with no new service wiring or customer flag, and
+  no real rates or credentials are embedded.
 
 ## Proof
 
@@ -275,10 +354,10 @@ PYTHONPATH=src python3 -m pytest -q \
   tests/test_dec7_replay.py \
   tests/test_writer_model_transport.py \
   tests/test_llm_gateway.py
-# 158 passed in 3.84s
+# 178 passed in 3.80s
 
 PYTHONPATH=src python3 -m pytest -q
-# 1030 passed in 36.05s
+# 1050 passed in 36.54s
 
 PYTHONPATH=src python3 -m tests.dec7_replay
 # exit 2; status "blocked"; missing_inputs lists all 7 real inputs;
@@ -392,6 +471,47 @@ The tests also prove:
   test-supplied original-body marker in reference metadata;
 - a truncated completion through the real commissioned path is refused, leaves
   an `ambiguous` record, produces no accepted draft, and blocks restart;
+- the replay-only independent review path runs against mocked gateway HTTP SSE
+  only (three fresh two-message requests through the real chain, no live
+  calls): writer `temperature=0.4`; extraction and review `temperature=0.0`,
+  `max_tokens=24000`, `response_format=json_object`, exact prefixed checker
+  model, no `Authorization` header, opencode session header, replay usage
+  trailer. Extraction receives only the exact provider `extraction/1` request
+  and review only the exact `claim-review/1` request (retained sources,
+  assertions, explicit `required_points` and pin); writer prompt/claims, bounded
+  research analysis, original-body marker, baseline marker and author/claim
+  marker are absent from extraction/review contexts. Each of writer, extraction
+  and review reserves and settles in its own exclusive record and each stage
+  ceiling is preallocated into one aggregate ceiling that includes the writer;
+  the quality report validates `facts_complete` with exact quote offsets/copy
+  spans, current bindings and captured review input digest, and the held draft
+  is unchanged and still publication-disabled;
+- review failures stay held with no retry or fallback: malformed extraction
+  JSON produces a failed report and never calls the review transport; a shifted
+  review citation fails the evidence binding; an ambiguous review gateway
+  stream failure records `reserved` then `ambiguous`, uses one HTTP attempt,
+  returns a failed report while leaving the held draft untouched, and refuses
+  reuse/restart; invalid/same-family/same-model pins, empty/duplicate required
+  points and a checker model/transport mismatch fail before any work directory,
+  record or HTTP call;
+- gateway-backed reviewed replay binds each exact selected route and full
+  prefixed wire model to a trusted host-approved family metadata entry
+  independent of the supplied pin and records `pinned_family` in the transport
+  record: forged writer/checker families, two DeepSeek variants labelled as
+  different families, wrong writer/checker namespaces, transport-family
+  metadata mismatch, missing family metadata, missing exactly-keyed
+  route/wire metadata and a run missing the independent metadata argument all
+  fail before the writer call and leave no work dir, HTTP call or run record;
+- aggregate budget tests reject bool/float/negative/zero ceilings, duplicate or
+  missing stages, preallocation above the aggregate ceiling and invalid
+  transport configs before any record/call; every stage record carries its
+  budget stage, stage ceiling and aggregate ceiling;
+- terminal `skip` and `needs_reporting` outcomes make zero writer, extraction
+  or review requests even when review inputs/transports are supplied, leave no
+  transport records and produce no artifact; preflight stays `blocked` with
+  all synthetic inputs including valid `review_pin`/`required_points`, still
+  reports missing real review transport/cost/wiring blockers and lists the
+  production interface gaps;
 - the provider adapter, publisher, sockets and DNS are never invoked.
 
 ## Remaining gaps and live blockers
@@ -408,10 +528,25 @@ The tests also prove:
   otherwise the bounded wrapper fails closed as ambiguous. Exact per-route
   response model naming, usage trailer presence/shape and choice index on live
   streams remain unverified, and no real rate-card values are embedded.
-- No production model-backed extraction/claim-review transport exists in this
-  checkout; independent review remains blocked and the commissioned path ends
-  at `commission_review_required` (held). No quality, verification or
-  publication clearance is claimed.
+- No production model-backed extraction/claim-review transport, prompt or API
+  route exists in this checkout; only the replay-only fresh-context bounded
+  adapter in the harness is wired, against mocked SSE. Independent review in
+  production remains blocked and the commissioned path still ends at
+  `commission_review_required` (held); no live extraction/review call, quality
+  clearance, verification or publication is claimed.
+- Interface gaps reported rather than invented: the static
+  `llm.PROVIDERS` chain maps only DeepSeek-family models on the fixed three
+  routes, so a distinct checker model/family requires an explicit pin plus
+  host route/model/family metadata and rate approval and is not a proven live
+  route; no real
+  gateway response model/usage proof or rate card exists; no production
+  aggregate spend cap / ledger persistence exists; and no held-to-review or
+  review-to-verification service transition is wired. The replay validates a
+  captured report hash for isolation only, not a production write-side ledger.
+- The seven real market-investigation inputs and the synthetic review inputs
+  used by tests are distinct: tests use the existing synthetic contract fixture
+  and mocked gateway SSE and never classify those fixtures as real market
+  research or a real model review.
 - No enforced monetary cap exists in production service code (`max_cost_usd`
   declarative only); the replay wrapper's ceiling is host-supplied harness
   enforcement. Production spend enforcement remains a gap, and no real rates

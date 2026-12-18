@@ -34,6 +34,7 @@ from typing import Any, Callable, Mapping
 RECORD_SCHEMA = "dec7-bounded-transport-record/1"
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _ROUTE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_FAMILY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _REQUEST_KEYS = frozenset({"system", "user", "payload", "model"})
 _PAYLOAD_KEYS = frozenset({"temperature", "max_tokens", "response_format"})
@@ -46,6 +47,63 @@ class BoundedTransportError(RuntimeError):
         self.code = code
         self.detail = detail
         super().__init__(f"{code}: {detail}" if detail else code)
+
+
+class ReplayAggregateBudget:
+    """An immutable aggregate ceiling preallocated across replay stages.
+
+    A replay that makes more than one bounded model call must not hand every
+    call its own full ceiling. Each single-use transport preallocates its stage
+    ceiling here at construction (before any dispatch), and the stage ceilings
+    together may not exceed one host-approved aggregate ceiling. Preallocation
+    is exclusive per stage and cannot be raised or repeated.
+    """
+
+    def __init__(self, *, approved_ceiling_units: int) -> None:
+        self.approved_ceiling_units = _require_positive_int(
+            "approved_ceiling_units", approved_ceiling_units
+        )
+        self._allocations: dict[str, int] = {}
+
+    @property
+    def allocations(self) -> dict[str, int]:
+        return dict(self._allocations)
+
+    @property
+    def allocated_units(self) -> int:
+        return sum(self._allocations.values())
+
+    @property
+    def remaining_units(self) -> int:
+        return self.approved_ceiling_units - self.allocated_units
+
+    def preallocate(self, stage: str, units: int) -> int:
+        if type(stage) is not str or not stage.strip():
+            raise BoundedTransportError(
+                "invalid_budget_config", "budget stage must be a nonblank string"
+            )
+        stage = stage.strip()
+        units = _require_positive_int("stage_ceiling_units", units)
+        if stage in self._allocations:
+            raise BoundedTransportError(
+                "budget_stage_duplicate",
+                f"budget stage {stage!r} is already preallocated",
+            )
+        if self.allocated_units + units > self.approved_ceiling_units:
+            raise BoundedTransportError(
+                "aggregate_budget_insufficient",
+                "preallocated stage ceilings exceed the aggregate approved ceiling",
+            )
+        self._allocations[stage] = units
+        return units
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "approved_ceiling_units": self.approved_ceiling_units,
+            "allocations": dict(self._allocations),
+            "allocated_units": self.allocated_units,
+            "remaining_units": self.remaining_units,
+        }
 
 
 def _require_positive_int(name: str, value: Any) -> int:
@@ -111,6 +169,7 @@ class BoundedSingleUseTransport:
         run_record_path: str | Path,
         pinned_model: str,
         pinned_route: str | None = None,
+        pinned_family: str | None = None,
         request_input_token_upper_bound: int | None = None,
         approved_request_digest: str | None = None,
         input_token_counter: Callable[[str], int] | None = None,
@@ -118,6 +177,8 @@ class BoundedSingleUseTransport:
         input_rate_units_per_token: int,
         output_rate_units_per_token: int,
         approved_ceiling_units: int,
+        aggregate_budget: ReplayAggregateBudget | None = None,
+        budget_stage: str | None = None,
     ) -> None:
         if not callable(inner):
             raise BoundedTransportError(
@@ -135,6 +196,14 @@ class BoundedSingleUseTransport:
                 "invalid_budget_config",
                 "pinned_route must be a lowercase route id when supplied",
             )
+        if pinned_family is not None and (
+            not isinstance(pinned_family, str)
+            or _FAMILY_RE.fullmatch(pinned_family) is None
+        ):
+            raise BoundedTransportError(
+                "invalid_budget_config",
+                "pinned_family must be an approved model family when supplied",
+            )
         if not isinstance(run_record_path, (str, os.PathLike)) or not str(
             run_record_path
         ).strip():
@@ -151,6 +220,7 @@ class BoundedSingleUseTransport:
             )
         self.pinned_model = pinned_model
         self.pinned_route = pinned_route
+        self.pinned_family = pinned_family
         self.max_output_tokens = _require_positive_int(
             "max_output_tokens", max_output_tokens
         )
@@ -163,6 +233,15 @@ class BoundedSingleUseTransport:
         self.approved_ceiling_units = _require_positive_int(
             "approved_ceiling_units", approved_ceiling_units
         )
+        if aggregate_budget is not None and not isinstance(
+            aggregate_budget, ReplayAggregateBudget
+        ):
+            raise BoundedTransportError(
+                "invalid_budget_config",
+                "aggregate_budget must be a ReplayAggregateBudget",
+            )
+        self.aggregate_budget = aggregate_budget
+        self.budget_stage = budget_stage.strip() if budget_stage is not None else None
         fixed_requested = (
             request_input_token_upper_bound is not None
             or approved_request_digest is not None
@@ -217,6 +296,14 @@ class BoundedSingleUseTransport:
                     "budget_insufficient",
                     "conservative reservation exceeds the approved ceiling",
                 )
+        if (aggregate_budget is None) != (budget_stage is None):
+            raise BoundedTransportError(
+                "invalid_budget_config",
+                "aggregate_budget and budget_stage must be supplied together",
+            )
+        if aggregate_budget is not None:
+            assert budget_stage is not None
+            aggregate_budget.preallocate(budget_stage, self.approved_ceiling_units)
         self.call_count = 0
         self.request: dict[str, Any] | None = None
         self.response: dict[str, Any] | None = None
@@ -292,6 +379,14 @@ class BoundedSingleUseTransport:
         }
         if self.pinned_route is not None:
             base["pinned_route"] = self.pinned_route
+        if self.pinned_family is not None:
+            base["pinned_family"] = self.pinned_family
+        if self.aggregate_budget is not None:
+            base["budget_stage"] = self.budget_stage
+            base["aggregate_ceiling_units"] = (
+                self.aggregate_budget.approved_ceiling_units
+            )
+            base["stage_ceiling_units"] = self.approved_ceiling_units
         return base
 
     def _append_record(self, event: Mapping[str, Any]) -> None:
@@ -517,6 +612,7 @@ __all__ = [
     "BoundedSingleUseTransport",
     "BoundedTransportError",
     "RECORD_SCHEMA",
+    "ReplayAggregateBudget",
     "canonical_request",
     "read_record_events",
     "request_digest",

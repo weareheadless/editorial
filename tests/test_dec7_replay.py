@@ -2171,3 +2171,1112 @@ def test_commissioned_replay_rejects_truncated_bounded_response(tmp_path, monkey
             model_transport=restarted,
         )
     assert restarted_inner.calls == []
+
+
+# -- independent claim review replay (mocked SSE only) -----------------------
+
+REVIEW_PIN = {
+    "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+    "checker": {"model": "gemini-3.5-flash-lite", "family": "google"},
+}
+REVIEW_REQUIRED_POINTS = [
+    {
+        "id": "hfee",
+        "description": "State the inner harbour berthing fee and start date.",
+    }
+]
+REVIEW_STAGE_CEILINGS = {
+    "writer": 1_000_000,
+    "extraction": 1_000_000,
+    "review": 1_000_000,
+}
+REVIEW_AGGREGATE_CEILING = sum(REVIEW_STAGE_CEILINGS.values())
+
+
+def _surface_text(surface: dict) -> str:
+    from editorial.providers import extraction
+
+    return extraction._surface_text(surface)
+
+
+def _extraction_response_for_replay(request: dict, quote: str) -> dict:
+    surfaces = []
+    for surface in request["surfaces"]:
+        text = _surface_text(surface)
+        if surface["path"] == "/body_markdown" and quote in text:
+            start = text.index(quote)
+            assert text.count(quote) == 1
+            end = start + len(quote)
+            segments = []
+            if start > 0:
+                segments.append(
+                    {
+                        "start": 0,
+                        "end": start,
+                        "literal": text[:start],
+                        "classification": "nonassertive",
+                        "reason": "replay context outside the claim",
+                    }
+                )
+            segments.append(
+                {
+                    "start": start,
+                    "end": end,
+                    "literal": quote,
+                    "classification": "assertive",
+                    "assertions": [{"kind": "fact", "text": quote}],
+                }
+            )
+            if end < len(text):
+                segments.append(
+                    {
+                        "start": end,
+                        "end": len(text),
+                        "literal": text[end:],
+                        "classification": "nonassertive",
+                        "reason": "replay status text",
+                    }
+                )
+        else:
+            segments = [
+                {
+                    "start": 0,
+                    "end": len(text),
+                    "literal": text,
+                    "classification": "nonassertive",
+                    "reason": "metadata or navigation",
+                }
+            ]
+        surfaces.append({"path": surface["path"], "segments": segments})
+    return {
+        "version": request["version"],
+        "digest": request["digest"],
+        "surfaces": surfaces,
+    }
+
+
+def _review_response_for_replay(request: dict, quote: str) -> dict:
+    citation = None
+    for source in request["sources"]:
+        for passage in source["passages"]:
+            text = passage["text"]
+            if quote in text:
+                start = text.index(quote)
+                citation = {
+                    "source_id": source["id"],
+                    "passage_id": passage["passage_id"],
+                    "start": start,
+                    "end": start + len(quote),
+                    "literal": quote,
+                }
+                break
+        if citation is not None:
+            break
+    assert citation is not None, "replay quote must be in a retained source passage"
+    body = next(
+        surface
+        for surface in request["surfaces"]
+        if surface["path"] == "/body_markdown"
+    )
+    body_text = _surface_text(body)
+    copy_start = body_text.index(quote)
+    assertion_reviews = []
+    for assertion in request["assertions"]:
+        assert assertion["text"] == quote
+        assertion_reviews.append(
+            {
+                "id": assertion["id"],
+                "verdict": "supported",
+                "reason": "The cited passage directly states the quoted fee.",
+                "scope": {
+                    "status": "matches",
+                    "reason": "Claim scope matches the cited passage.",
+                },
+                "certainty": {
+                    "status": "matches",
+                    "reason": "Claim certainty matches the cited passage.",
+                },
+                "inference": {
+                    "status": "directly_stated",
+                    "reason": "The cited passage directly states this.",
+                },
+                "citations": [copy.deepcopy(citation)],
+            }
+        )
+    point_reviews = []
+    for point in request["required_points"]:
+        point_reviews.append(
+            {
+                "id": point["id"],
+                "verdict": "present",
+                "reason": "The required point is stated in the draft.",
+                "citations": [copy.deepcopy(citation)],
+                "copy_spans": [
+                    {
+                        "path": "/body_markdown",
+                        "start": copy_start,
+                        "end": copy_start + len(quote),
+                        "literal": quote,
+                    }
+                ],
+            }
+        )
+    return {
+        "version": request["version"],
+        "digest": request["digest"],
+        "assertions": assertion_reviews,
+        "required_points": point_reviews,
+    }
+
+
+def _sse_content(content: str, *, model: str) -> bytes:
+    events = [
+        {
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": content[:23]},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": content[23:]},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "model": model,
+            "choices": [
+                {"index": 0, "delta": {}, "finish_reason": "stop"}
+            ],
+        },
+        {
+            "model": model,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 900,
+                "completion_tokens": 700,
+                "total_tokens": 1600,
+            },
+        },
+    ]
+    return _sse_bytes(events)
+
+
+def _gateway_response_for_payload(payload: dict, *, model: str):
+    return _GatewayStreamResponse(
+        chunks=_gateway_sse_chunks(
+            _sse_content(json.dumps(payload, ensure_ascii=False), model=model)
+        )
+    )
+
+
+class _ReviewGatewayStream:
+    """Mocked gateway SSE dependency: no network; calls are recorded."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.calls: list[dict] = []
+
+    def __call__(self, method, url, **kwargs):
+        call = {"method": method, "url": url, **kwargs}
+        self.calls.append(call)
+        result = self.handler(len(self.calls) - 1, call["json"], call)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def _review_gateway_bundle(
+    tmp_path,
+    probe,
+    *,
+    route="opencode",
+    available_routes=None,
+    handler=None,
+    review_pin=None,
+    required_points=None,
+    aggregate_ceiling=REVIEW_AGGREGATE_CEILING,
+    stage_ceilings=None,
+    approved_model_metadata=None,
+    include_model_metadata=True,
+    prefix="review",
+):
+    from editorial.providers import llm
+    from tests.dec7_bounded_transport import ReplayAggregateBudget
+
+    pin = copy.deepcopy(REVIEW_PIN if review_pin is None else review_pin)
+    points = copy.deepcopy(
+        REVIEW_REQUIRED_POINTS if required_points is None else required_points
+    )
+    ceilings = dict(REVIEW_STAGE_CEILINGS)
+    if stage_ceilings:
+        ceilings.update(stage_ceilings)
+    budget = ReplayAggregateBudget(approved_ceiling_units=aggregate_ceiling)
+    writer_model = llm.gateway_model(route, llm.PROVIDERS[route][1])
+    checker_model = llm.gateway_model(route, pin["checker"]["model"])
+    rate_card = {
+        route: {
+            writer_model: {
+                "input_rate_units_per_token": 2,
+                "output_rate_units_per_token": 10,
+            },
+            checker_model: {
+                "input_rate_units_per_token": 2,
+                "output_rate_units_per_token": 10,
+            },
+        }
+    }
+    model_metadata = (
+        copy.deepcopy(approved_model_metadata)
+        if approved_model_metadata is not None
+        else {
+            route: {
+                writer_model: {"family": "deepseek"},
+                checker_model: {"family": "google"},
+            }
+        }
+    )
+    passage = probe["inputs"].manifest["passages"][0]
+    quote = passage["quote"]
+    draft_payload = _held_draft_payload(quote, passage["sourceId"], suffix=prefix)
+    draft_payload["claims"][0]["text"] = (
+        "CLAIM_MARKER_NOT_IN_REVIEW; the writer claim is not review input."
+    )
+
+    def base_handler(index, body, _call):
+        model = body["model"]
+        if index == 0:
+            return _gateway_response_for_payload(draft_payload, model=model)
+        request = json.loads(body["messages"][1]["content"])
+        if index == 1 and request.get("version") == "extraction/1":
+            response = _extraction_response_for_replay(request, quote)
+        elif index == 2 and request.get("version") == "claim-review/1":
+            response = _review_response_for_replay(request, quote)
+        else:
+            raise AssertionError(f"unexpected replay gateway request {request!r}")
+        return _gateway_response_for_payload(response, model=model)
+
+    effective_handler = base_handler if handler is None else handler
+    stream = _ReviewGatewayStream(effective_handler)
+    counter = _TrustedCounter()
+    common = {
+        "available_routes": available_routes or (route,),
+        "gateway_url": "https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        "gateway_token": "injected-gateway-token",
+        "gateway_stream": stream,
+        "approved_rate_card": rate_card,
+        "input_token_counter": counter,
+        "max_output_tokens": 24000,
+        "input_rate_units_per_token": 2,
+        "output_rate_units_per_token": 10,
+        "aggregate_budget": budget,
+    }
+    if include_model_metadata:
+        common["approved_model_metadata"] = model_metadata
+    writer = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=tmp_path / f"{prefix}-writer.jsonl",
+        approved_ceiling_units=ceilings["writer"],
+        budget_stage="writer",
+        **common,
+    )
+    extraction = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=tmp_path / f"{prefix}-extraction.jsonl",
+        requested_model=pin["checker"]["model"],
+        approved_ceiling_units=ceilings["extraction"],
+        budget_stage="extraction",
+        **common,
+    )
+    review = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=tmp_path / f"{prefix}-review.jsonl",
+        requested_model=pin["checker"]["model"],
+        approved_ceiling_units=ceilings["review"],
+        budget_stage="review",
+        **common,
+    )
+    return {
+        "budget": budget,
+        "writer": writer,
+        "extraction": extraction,
+        "review": review,
+        "stream": stream,
+        "counter": counter,
+        "pin": pin,
+        "points": points,
+        "writer_model": writer_model,
+        "checker_model": checker_model,
+        "model_metadata": model_metadata,
+        "quote": quote,
+        "draft_payload": draft_payload,
+        "base_handler": base_handler,
+    }
+
+
+def test_review_replay_normal_path_uses_mocked_sse_for_writer_extraction_and_review(
+    tmp_path, monkeypatch
+):
+    from editorial.providers import llm
+
+    def deny_live(*_args, **_kwargs):
+        raise AssertionError("ambient model/provider/gateway path must not be reached")
+
+    for name in (
+        "chat",
+        "chain",
+        "resolve_providers",
+        "gateway_config",
+        "_model_override",
+        "_read_env",
+    ):
+        monkeypatch.setattr(llm, name, deny_live)
+    monkeypatch.setattr(llm.httpx, "stream", deny_live)
+
+    original_body_marker = (
+        "ORIGINAL PUBLISHED ARTICLE BODY SENTINEL 2f9d - never in any replay context"
+    )
+    probe, _, _, _ = _synthetic_probe(original_body_marker)
+    bundle = _review_gateway_bundle(tmp_path, probe, prefix="normal")
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-normal",
+        model_transport=bundle["writer"],
+        extraction_transport=bundle["extraction"],
+        review_transport=bundle["review"],
+        review_pin=bundle["pin"],
+        required_points=bundle["points"],
+        approved_model_metadata=bundle["model_metadata"]
+    )
+
+    stream = bundle["stream"]
+    assert len(stream.calls) == 3
+    assert [call["method"] for call in stream.calls] == ["POST", "POST", "POST"]
+    for call in stream.calls:
+        assert call["url"] == (
+            "https://gateway.ai.cloudflare.com/v1/account123/"
+            "weareheadless/compat/chat/completions"
+        )
+        assert call["json"]["stream"] is True
+        assert call["json"]["stream_options"] == {"include_usage": True}
+        headers = call["headers"]
+        assert headers["cf-aig-authorization"] == "Bearer injected-gateway-token"
+        assert "Authorization" not in headers
+        assert headers["cf-aig-collect-log"] == "false"
+        assert "x-opencode-session" in headers
+    writer_body, extraction_body, review_body = [
+        call["json"] for call in stream.calls
+    ]
+    assert writer_body["model"] == bundle["writer_model"]
+    assert extraction_body["model"] == bundle["checker_model"]
+    assert review_body["model"] == bundle["checker_model"]
+    assert writer_body["response_format"] == {"type": "json_object"}
+    assert writer_body["temperature"] == 0.4
+    assert writer_body["max_tokens"] == 24000
+    for body in (extraction_body, review_body):
+        assert body["response_format"] == {"type": "json_object"}
+        assert body["temperature"] == 0.0
+        assert body["max_tokens"] == 24000
+        assert [row["role"] for row in body["messages"]] == ["system", "user"]
+
+    extraction_request = json.loads(extraction_body["messages"][1]["content"])
+    review_request = json.loads(review_body["messages"][1]["content"])
+    assert set(extraction_request) == {
+        "version",
+        "digest",
+        "locale",
+        "deliverable",
+        "surfaces",
+    }
+    assert extraction_request["version"] == "extraction/1"
+    assert set(review_request) == {
+        "version",
+        "digest",
+        "locale",
+        "deliverable",
+        "surfaces",
+        "assertions",
+        "required_points",
+        "sources",
+    }
+    assert review_request["version"] == "claim-review/1"
+    assert review_request["required_points"] == bundle["points"]
+    assert review_request["required_points"] == REVIEW_REQUIRED_POINTS
+    # Fresh contexts: no writer prompt, reporting analysis, baseline or author
+    # notes; only the exact provider-built request is in each user message.
+    writer_prompt = "\n".join(
+        row["content"] for row in writer_body["messages"]
+    )
+    extraction_prompt = "\n".join(
+        row["content"] for row in extraction_body["messages"]
+    )
+    review_prompt = "\n".join(row["content"] for row in review_body["messages"])
+    assert "Trusted assignment context:" in writer_prompt
+    assert "Trusted assignment context:" not in extraction_prompt
+    assert "Trusted assignment context:" not in review_prompt
+    assert "interpretation_only_not_facts" not in extraction_prompt
+    assert "interpretation_only_not_facts" not in review_prompt
+    assert original_body_marker not in extraction_prompt
+    assert original_body_marker not in review_prompt
+    assert "comparisonBaseline" not in extraction_prompt
+    assert "comparisonBaseline" not in review_prompt
+    assert "CLAIM_MARKER_NOT_IN_REVIEW" not in extraction_prompt
+    assert "CLAIM_MARKER_NOT_IN_REVIEW" not in review_prompt
+    assert "claims" not in extraction_request
+    assert "claims" not in review_request
+    assert extraction_body["messages"][0]["content"] != writer_body["messages"][0]["content"]
+    assert review_body["messages"][0]["content"] != extraction_body["messages"][0]["content"]
+    assert review_body["messages"][0]["content"] != writer_body["messages"][0]["content"]
+    assert bundle["quote"] in extraction_request["surfaces"][-1]["value"] or any(
+        bundle["quote"] in surface["value"]
+        for surface in extraction_request["surfaces"]
+        if isinstance(surface["value"], str)
+    )
+    assert len(review_request["assertions"]) == 1
+    assert review_request["assertions"][0]["text"] == bundle["quote"]
+    assert review_request["sources"] == [
+        {
+            "id": source.id,
+            "passages": [
+                {"passage_id": pid, "text": text}
+                for pid, text in zip(source.passage_ids, source.passages)
+            ],
+        }
+        for source in probe["packet"].sources
+    ]
+
+    assert result["state"] == "held"
+    assert result["outcome"] == "held"
+    assert result["refusal_reason"] == "commission_review_required"
+    assert result["artifact_status"] == "held"
+    assert result["published"] is False
+    assert result["receipts"] == 0
+    assert result["model_calls"] == 3
+    assert result["model_call"]["calls"] == 1
+    review_info = result["independent_review"]
+    assert review_info["status"] == "facts_complete"
+    assert review_info["report_valid"] is True
+    assert review_info["report_validation"]["valid"] is True
+    assert review_info["report"]["status"] == "facts_complete"
+    assert review_info["report"]["blockers"] == []
+    assert review_info["report"]["bindings"]["checker_routing"] == bundle["pin"]["checker"]
+    assert review_info["report"]["bindings"]["required_points"] == bundle["points"]
+    assert review_info["report"]["bindings"]["review_input_digest"] == (
+        review_info["review_input_digest"]
+    )
+    assert review_info["report"]["verdicts"]["assertions"][0]["verdict"] == "supported"
+    assert review_info["report"]["verdicts"]["required_points"][0]["verdict"] == "present"
+    assert review_info["draft_unchanged"] is True
+
+    budget = bundle["budget"]
+    assert budget.allocations == REVIEW_STAGE_CEILINGS
+    assert budget.allocated_units == REVIEW_AGGREGATE_CEILING
+    assert result["aggregate_budget"] == {
+        "approved_ceiling_units": REVIEW_AGGREGATE_CEILING,
+        "allocations": REVIEW_STAGE_CEILINGS,
+        "allocated_units": REVIEW_AGGREGATE_CEILING,
+        "remaining_units": 0,
+    }
+    for stage in ("writer", "extraction", "review"):
+        transport = bundle[stage]
+        summary = (
+            review_info["writer"]
+            if stage == "writer"
+            else review_info[stage]
+        )
+        assert transport.call_count == 1
+        assert transport.used is True
+        assert summary["calls"] == 1
+        assert summary["stage"] == stage
+        expected_family = "deepseek" if stage == "writer" else "google"
+        assert summary["pinned_family"] == expected_family
+        assert summary["aggregate_ceiling_units"] == REVIEW_AGGREGATE_CEILING
+        assert summary["approved_ceiling_units"] == REVIEW_STAGE_CEILINGS[stage]
+        events = summary["record_events"]
+        assert [event["state"] for event in events] == ["reserved", "settled"]
+        assert events[0]["budget_stage"] == stage
+        assert events[0]["pinned_family"] == expected_family
+        assert events[1]["budget_stage"] == stage
+        assert events[1]["pinned_family"] == expected_family
+        assert events[1]["actual_units"] == summary["actual_units"]
+        assert summary["actual_units"] <= summary["reserved_units"]
+    assert len(bundle["counter"].canonical_requests) == 3
+    for index, stage in enumerate(("writer", "extraction", "review")):
+        canonical = json.loads(bundle["counter"].canonical_requests[index])
+        assert set(canonical) == {"system", "user", "payload", "model"}
+        assert canonical["payload"]["max_tokens"] == 24000
+        if stage == "writer":
+            assert canonical == result["model_call"]["request"]
+        else:
+            assert canonical == review_info[stage]["request"]
+    assert (
+        result["independent_review"]["review_input_digest"]
+        == review_request["digest"]
+    )
+    # The draft remains untouched and held; no verification/publication path ran.
+    assert result["artifact_status"] == "held"
+    assert result["published"] is False
+    assert result["receipts"] == 0
+
+
+@pytest.mark.parametrize("kind", ["skip", "needs_reporting"])
+def test_review_replay_no_draft_makes_zero_writer_extraction_review_requests(
+    tmp_path, monkeypatch, kind
+):
+    from editorial.providers import writer as writer_module
+
+    raw_inputs, brief, descriptor, execution_scope = _real_decision_bundle(kind)
+    probe = dec7_replay._probe_commissioning(
+        raw_inputs, brief, descriptor, execution_scope
+    )
+    bundle = _review_gateway_bundle(tmp_path, probe, prefix=kind)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("no-draft outcome must not construct or call writer")
+
+    monkeypatch.setattr(writer_module.OpenAIWriter, "__init__", forbidden)
+    monkeypatch.setattr(writer_module.OpenAIWriter, "write", forbidden)
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / f"work-{kind}",
+        model_transport=bundle["writer"],
+        extraction_transport=bundle["extraction"],
+        review_transport=bundle["review"],
+        review_pin=bundle["pin"],
+        required_points=bundle["points"],
+        approved_model_metadata=bundle["model_metadata"]
+    )
+    assert bundle["stream"].calls == []
+    for stage in ("writer", "extraction", "review"):
+        transport = bundle[stage]
+        assert transport.used is False
+        assert transport.call_count == 0
+        assert not transport.record_path.exists()
+    assert result["state"] == "held"
+    assert result["refusal_decision"] == kind
+    assert result["model_calls"] == 0
+    assert "independent_review" not in result
+    assert result["published"] is False
+    assert result["artifact_status"] is None
+
+
+def test_review_replay_bad_extraction_response_stays_held_without_review_request(
+    tmp_path,
+):
+    probe, _, _, _ = _synthetic_probe()
+    stream_holder = {}
+
+    def handler(index, body, call):
+        if index != 1:
+            return stream_holder["base"](index, body, call)
+        return _GatewayStreamResponse(
+            chunks=_gateway_sse_chunks(
+                _sse_content("{broken", model=body["model"])
+            )
+        )
+
+    bundle = _review_gateway_bundle(tmp_path, probe, handler=handler, prefix="extract-fail")
+    stream_holder["base"] = bundle["base_handler"]
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-extract-fail",
+        model_transport=bundle["writer"],
+        extraction_transport=bundle["extraction"],
+        review_transport=bundle["review"],
+        review_pin=bundle["pin"],
+        required_points=bundle["points"],
+        approved_model_metadata=bundle["model_metadata"]
+    )
+    assert len(bundle["stream"].calls) == 2
+    assert result["state"] == "held"
+    assert result["artifact_status"] == "held"
+    assert result["published"] is False
+    assert result["model_calls"] == 2
+    info = result["independent_review"]
+    assert info["status"] == "failed"
+    assert info["report_valid"] is True
+    assert "malformed_json" in info["blockers"]
+    assert info["review"]["calls"] == 0
+    assert info["review"]["used"] is False
+    assert info["review"]["record_events"] == []
+    assert not bundle["review"].record_path.exists()
+    assert info["extraction"]["record_events"][0]["state"] == "reserved"
+    assert info["extraction"]["record_events"][1]["state"] == "settled"
+    assert info["draft_unchanged"] is True
+
+
+def test_review_replay_bad_citation_response_fails_closed_held(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    stream_holder = {}
+
+    def handler(index, body, call):
+        if index != 2:
+            return stream_holder["base"](index, body, call)
+        request = json.loads(body["messages"][1]["content"])
+        response = _review_response_for_replay(request, stream_holder["quote"])
+        response["assertions"][0]["citations"][0]["end"] -= 1
+        return _gateway_response_for_payload(response, model=body["model"])
+
+    bundle = _review_gateway_bundle(tmp_path, probe, handler=handler, prefix="citation-fail")
+    stream_holder["base"] = bundle["base_handler"]
+    stream_holder["quote"] = bundle["quote"]
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-citation-fail",
+        model_transport=bundle["writer"],
+        extraction_transport=bundle["extraction"],
+        review_transport=bundle["review"],
+        review_pin=bundle["pin"],
+        required_points=bundle["points"],
+        approved_model_metadata=bundle["model_metadata"]
+    )
+    assert len(bundle["stream"].calls) == 3
+    assert result["state"] == "held"
+    assert result["artifact_status"] == "held"
+    assert result["published"] is False
+    info = result["independent_review"]
+    assert info["status"] == "failed"
+    assert "invalid_citation" in info["blockers"] or "literal_mismatch" in info["blockers"]
+    assert bundle["review"].call_count == 1
+    assert bundle["review"].actual_units is not None
+    assert info["draft_unchanged"] is True
+
+
+def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
+    tmp_path,
+):
+    probe, _, _, _ = _synthetic_probe()
+    stream_holder = {}
+
+    # A stream failure after the review request is sent makes the charge
+    # ambiguous: the bounded wrapper must record it and never retry/fallback.
+    def raising_handler(index, body, call):
+        if index != 2:
+            return stream_holder["base"](index, body, call)
+        return RuntimeError("simulated ambiguous review charge")
+
+    bundle = _review_gateway_bundle(
+        tmp_path,
+        probe,
+        available_routes=("openrouter", "opencode"),
+        handler=raising_handler,
+        prefix="review-ambiguous",
+    )
+    stream_holder["base"] = bundle["base_handler"]
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-review-ambiguous",
+        model_transport=bundle["writer"],
+        extraction_transport=bundle["extraction"],
+        review_transport=bundle["review"],
+        review_pin=bundle["pin"],
+        required_points=bundle["points"],
+        approved_model_metadata=bundle["model_metadata"]
+    )
+    assert len(bundle["stream"].calls) == 3
+    assert result["state"] == "held"
+    assert result["artifact_status"] == "held"
+    assert result["published"] is False
+    info = result["independent_review"]
+    assert info["status"] == "failed"
+    assert info["review"]["calls"] == 1
+    assert info["review"]["response"] is None
+    assert info["review"]["actual_units"] is None
+    events = info["review"]["record_events"]
+    assert [event["state"] for event in events] == ["reserved", "ambiguous"]
+    assert events[1]["reason"] == "transport_error"
+    assert info["draft_unchanged"] is True
+    assert bundle["review"].used is True
+    assert bundle["review"].record_path.exists()
+    with pytest.raises(dec7_replay.ReplayBlocked):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            tmp_path / "work-review-retry",
+            model_transport=bundle["writer"],
+            extraction_transport=bundle["extraction"],
+            review_transport=bundle["review"],
+            review_pin=bundle["pin"],
+            required_points=bundle["points"],
+            approved_model_metadata=bundle["model_metadata"]
+        )
+    assert len(bundle["stream"].calls) == 3
+
+
+def test_review_replay_validates_pin_required_points_and_transport_binding_before_dispatch(
+    tmp_path,
+):
+    probe, _, _, _ = _synthetic_probe()
+    bundle = _review_gateway_bundle(tmp_path, probe, prefix="invalid")
+
+    bad_pins = [
+        {
+            "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+            "checker": {"model": "other", "family": "deepseek"},
+        },
+        {
+            "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+            "checker": {"model": "deepseek-v4.1-flash", "family": "google"},
+        },
+        {
+            "writer": {"model": "unknown-model", "family": "deepseek"},
+            "checker": {"model": "gemini-3.5-flash-lite", "family": "google"},
+        },
+    ]
+    for index, pin in enumerate(bad_pins):
+        work = tmp_path / f"invalid-pin-{index}"
+        with pytest.raises(dec7_replay.ReplayBlocked):
+            dec7_replay.run_isolated_commissioned_draft(
+                probe,
+                work,
+                model_transport=bundle["writer"],
+                extraction_transport=bundle["extraction"],
+                review_transport=bundle["review"],
+                review_pin=pin,
+                required_points=bundle["points"],
+                approved_model_metadata=bundle["model_metadata"]
+            )
+        assert not work.exists()
+    assert bundle["stream"].calls == []
+    for transport in (bundle["writer"], bundle["extraction"], bundle["review"]):
+        assert transport.used is False
+        assert not transport.record_path.exists()
+
+    for points in (
+        [],
+        [{"id": "dup", "description": "a"}, {"id": "dup", "description": "b"}],
+        [{"id": "", "description": "a"}],
+    ):
+        work = tmp_path / "invalid-points"
+        with pytest.raises(dec7_replay.ReplayBlocked, match="invalid_required_points"):
+            dec7_replay.run_isolated_commissioned_draft(
+                probe,
+                work,
+                model_transport=bundle["writer"],
+                extraction_transport=bundle["extraction"],
+                review_transport=bundle["review"],
+                review_pin=bundle["pin"],
+                required_points=points,
+                approved_model_metadata=bundle["model_metadata"]
+            )
+        assert not work.exists()
+    assert bundle["stream"].calls == []
+
+    # A valid pin whose checker model does not bind the extraction transport
+    # fails before the writer call.
+    other_pin = copy.deepcopy(bundle["pin"])
+    other_pin["checker"]["model"] = "other-checker"
+    work = tmp_path / "mismatched-checker"
+    with pytest.raises(
+        dec7_replay.ReplayBlocked,
+        match="does not match the bounded extraction transport|does not match the pinned checker model",
+    ):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work,
+            model_transport=bundle["writer"],
+            extraction_transport=bundle["extraction"],
+            review_transport=bundle["review"],
+            review_pin=other_pin,
+            required_points=bundle["points"],
+            approved_model_metadata=bundle["model_metadata"]
+        )
+    assert not work.exists()
+    assert bundle["stream"].calls == []
+
+
+def test_review_replay_binds_exact_route_wire_models_to_host_approved_families(
+    tmp_path,
+):
+    probe, _, _, _ = _synthetic_probe()
+    bundle = _review_gateway_bundle(tmp_path, probe, prefix="bind")
+
+    def run_with(label, pin):
+        work = tmp_path / f"bind-{label}"
+        return work, pin, lambda: dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work,
+            model_transport=bundle["writer"],
+            extraction_transport=bundle["extraction"],
+            review_transport=bundle["review"],
+            review_pin=pin,
+            required_points=bundle["points"],
+            approved_model_metadata=bundle["model_metadata"]
+        )
+
+    forged_pins = [
+        (
+            "writer-family",
+            lambda pin: pin["writer"].update({"family": "not-deepseek"}),
+            "review pin writer family does not match approved model metadata",
+        ),
+        (
+            "checker-family",
+            lambda pin: pin["checker"].update({"family": "not-google"}),
+            "review pin checker family does not match approved model metadata",
+        ),
+        (
+            "writer-namespace",
+            lambda pin: pin["writer"].update(
+                {"model": "wrong/deepseek-v4.1-flash"}
+            ),
+            "review pin writer model does not match the bounded writer transport",
+        ),
+        (
+            "checker-namespace",
+            lambda pin: pin["checker"].update(
+                {"model": "wrong/gemini-3.5-flash-lite"}
+            ),
+            "review pin checker model does not match the bounded extraction transport",
+        ),
+    ]
+    for label, mutate, needle in forged_pins:
+        pin = copy.deepcopy(bundle["pin"])
+        mutate(pin)
+        work, _, run = run_with(label, pin)
+        with pytest.raises(dec7_replay.ReplayBlocked, match=needle):
+            run()
+        assert not work.exists()
+    assert bundle["stream"].calls == []
+    for stage in ("writer", "extraction", "review"):
+        assert bundle[stage].used is False
+        assert not bundle[stage].record_path.exists()
+
+    # Two DeepSeek variants cannot be labelled as distinct families by the
+    # caller when the independent host metadata assigns both the same family.
+    variant_pin = copy.deepcopy(REVIEW_PIN)
+    variant_pin["checker"] = {
+        "model": "deepseek-v4.1-reasoner",
+        "family": "not-deepseek",
+    }
+    variant_metadata = {
+        "opencode": {
+            bundle["writer_model"]: {"family": "deepseek"},
+            "custom-opencode-go/deepseek-v4.1-reasoner": {"family": "deepseek"},
+        }
+    }
+    variant = _review_gateway_bundle(
+        tmp_path,
+        probe,
+        review_pin=variant_pin,
+        approved_model_metadata=variant_metadata,
+        prefix="bind-variant",
+    )
+    work = tmp_path / "bind-variant"
+    with pytest.raises(
+        dec7_replay.ReplayBlocked,
+        match="review pin checker family does not match approved model metadata",
+    ):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work,
+            model_transport=variant["writer"],
+            extraction_transport=variant["extraction"],
+            review_transport=variant["review"],
+            review_pin=variant_pin,
+            required_points=variant["points"],
+            approved_model_metadata=variant["model_metadata"]
+        )
+    assert not work.exists()
+    assert variant["stream"].calls == []
+
+    # Gateway transports built without host-approved model metadata fail before
+    # the writer call. Missing exact route/wire metadata fails at construction.
+    missing = _review_gateway_bundle(
+        tmp_path,
+        probe,
+        include_model_metadata=False,
+        prefix="bind-missing",
+    )
+    work = tmp_path / "bind-missing"
+    with pytest.raises(
+        dec7_replay.ReplayBlocked,
+        match="approved model family metadata is required",
+    ):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work,
+            model_transport=missing["writer"],
+            extraction_transport=missing["extraction"],
+            review_transport=missing["review"],
+            review_pin=missing["pin"],
+            required_points=missing["points"],
+            approved_model_metadata=missing["model_metadata"]
+        )
+    assert not work.exists()
+    assert missing["stream"].calls == []
+
+    # Even transports built with approved metadata are refused when the run is
+    # not given the independent host metadata channel.
+    no_run_metadata = _review_gateway_bundle(
+        tmp_path, probe, prefix="bind-no-run-metadata"
+    )
+    work = tmp_path / "bind-no-run-metadata"
+    with pytest.raises(
+        dec7_replay.ReplayBlocked,
+        match="approved model metadata is required for gateway-backed reviewed replay",
+    ):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work,
+            model_transport=no_run_metadata["writer"],
+            extraction_transport=no_run_metadata["extraction"],
+            review_transport=no_run_metadata["review"],
+            review_pin=no_run_metadata["pin"],
+            required_points=no_run_metadata["points"],
+        )
+    assert not work.exists()
+    assert no_run_metadata["stream"].calls == []
+
+    with pytest.raises(
+        dec7_replay.ReplayBlocked, match="gateway model metadata rejected"
+    ):
+        _review_gateway_bundle(
+            tmp_path,
+            probe,
+            approved_model_metadata={
+                "opencode": {
+                    "custom-opencode-go/deepseek-v4.1-flash": {
+                        "family": "deepseek"
+                    }
+                }
+            },
+            prefix="bind-metadata-missing",
+        )
+    assert not (tmp_path / "bind-metadata-missing-writer.jsonl").exists()
+    assert not (tmp_path / "bind-metadata-missing-extraction.jsonl").exists()
+    assert not (tmp_path / "bind-metadata-missing-review.jsonl").exists()
+
+
+def test_review_replay_requires_one_shared_aggregate_preallocated_ceiling(tmp_path):
+    from tests.dec7_bounded_transport import ReplayAggregateBudget
+
+    probe, _, _, _ = _synthetic_probe()
+    pin = copy.deepcopy(REVIEW_PIN)
+    points = copy.deepcopy(REVIEW_REQUIRED_POINTS)
+
+    # Ceilings that do not fit the aggregate are refused at construction, before
+    # any transport or record exists.
+    with pytest.raises(Exception) as exc:
+        _review_gateway_bundle(
+            tmp_path,
+            probe,
+            prefix="over-ceiling",
+            aggregate_ceiling=REVIEW_AGGREGATE_CEILING - 1,
+        )
+    assert "aggregate_budget_insufficient" in str(exc.value)
+
+    bundle = _review_gateway_bundle(tmp_path, probe, prefix="budget-mismatch")
+    no_budget_extraction = _bounded_transport(
+        tmp_path,
+        _RecordingInner(bundle["draft_payload"]),
+        name="unbudgeted-extraction.jsonl",
+        pinned_route="opencode",
+        pinned_model=bundle["checker_model"],
+        pinned_family="google",
+        input_token_counter=_TrustedCounter(),
+    )
+    work = tmp_path / "work-unbudgeted"
+    with pytest.raises(dec7_replay.ReplayBlocked, match="aggregate preallocated ceiling"):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work,
+            model_transport=bundle["writer"],
+            extraction_transport=no_budget_extraction,
+            review_transport=bundle["review"],
+            review_pin=pin,
+            required_points=points,
+            approved_model_metadata=bundle["model_metadata"]
+        )
+    assert not work.exists()
+    assert bundle["stream"].calls == []
+    assert no_budget_extraction.used is False
+
+    # A separate aggregate budget for one stage is refused before dispatch.
+    other_budget = ReplayAggregateBudget(approved_ceiling_units=1_000_000)
+    other_review = dec7_replay.build_bounded_gateway_transport(
+        run_record_path=tmp_path / "other-review.jsonl",
+        available_routes=("opencode",),
+        gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        gateway_token="injected-gateway-token",
+        gateway_stream=bundle["stream"],
+        approved_rate_card={
+            "opencode": {
+                bundle["writer_model"]: {
+                    "input_rate_units_per_token": 2,
+                    "output_rate_units_per_token": 10,
+                },
+                bundle["checker_model"]: {
+                    "input_rate_units_per_token": 2,
+                    "output_rate_units_per_token": 10,
+                },
+            }
+        },
+        approved_model_metadata=bundle["model_metadata"],
+        input_token_counter=bundle["counter"],
+        max_output_tokens=24000,
+        input_rate_units_per_token=2,
+        output_rate_units_per_token=10,
+        requested_model=pin["checker"]["model"],
+        aggregate_budget=other_budget,
+        budget_stage="review",
+        approved_ceiling_units=1_000_000,
+    )
+    work = tmp_path / "work-mixed-budget"
+    with pytest.raises(dec7_replay.ReplayBlocked, match="must share one aggregate"):
+        dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work,
+            model_transport=bundle["writer"],
+            extraction_transport=bundle["extraction"],
+            review_transport=other_review,
+            review_pin=pin,
+            required_points=points,
+            approved_model_metadata=bundle["model_metadata"]
+        )
+    assert not work.exists()
+    assert bundle["stream"].calls == []
+    assert other_review.used is False
+
+
+def test_preflight_stays_blocked_even_with_synthetic_complete_review_inputs(tmp_path):
+    good_raw, good_brief, descriptor, execution_scope = _real_decision_bundle(
+        "update",
+        brief_target={
+            "mode": "update",
+            "url": PRIOR_TARGET_URL,
+            "external_id": PRIOR_TARGET_ID,
+        },
+    )
+    inputs = tmp_path / "inputs-complete"
+    _write_assessment_inputs(inputs, good_raw, good_brief)
+    (inputs / "review_pin.json").write_text(
+        json.dumps(REVIEW_PIN), encoding="utf-8"
+    )
+    (inputs / "required_points.json").write_text(
+        json.dumps(REVIEW_REQUIRED_POINTS), encoding="utf-8"
+    )
+    report = dec7_replay.preflight(inputs, execution_scope=execution_scope)
+    assert report["status"] == "blocked"
+    assert report["missing_inputs"] == []
+    codes = {row["code"] for row in report["blockers"]}
+    assert "independent_review_model_transport_missing" in codes
+    assert "max_cost_usd_not_enforced" in codes
+    assert "commissioning_provider_not_wired_in_service" in codes
+    assert report["outputs"] == {
+        "article_generated": False,
+        "artifact_written": False,
+        "published": False,
+        "adapter_calls": 0,
+        "model_calls": 0,
+    }
+    assert report["readiness"]["independent_review_transport_supported"] is False
+    paths = report["model_call_paths"]["independent_review"]
+    assert paths["production_model_transport"] is None
+    assert paths["interface_gaps"]
+    assert "replay_adapter" in paths
+    assert report["cost_limits"]["monetary"]["enforced"] is False

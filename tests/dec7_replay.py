@@ -23,6 +23,7 @@ import contextlib
 import copy
 import hashlib
 import json
+import re
 import socket
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from tests.dec7_bounded_transport import (
     BoundedSingleUseTransport,
+    ReplayAggregateBudget,
     read_record_events,
 )
 
@@ -360,6 +362,37 @@ def _approved_gateway_rates(
     return input_rate, output_rate
 
 
+def _approved_gateway_model_family(
+    metadata: Mapping[str, Any],
+    *,
+    route: str,
+    wire_model: str,
+) -> str:
+    """Resolve one exact route/wire model to its host-approved family.
+
+    The metadata is an independent trusted host input keyed by the exact
+    selected route and full prefixed wire model, never derived from the review
+    pin. A missing entry, malformed value or unknown family is rejected before
+    reservation/record creation and before any writer call.
+    """
+    from editorial.providers import extraction as _extraction
+
+    if not isinstance(metadata, Mapping):
+        raise ReplayBlocked("gateway model metadata rejected")
+    by_route = metadata.get(route)
+    if not isinstance(by_route, Mapping):
+        raise ReplayBlocked("gateway model metadata rejected")
+    entry = by_route.get(wire_model)
+    family = entry.get("family") if isinstance(entry, Mapping) else entry
+    if (
+        not isinstance(family, str)
+        or re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", family) is None
+        or family.casefold() in _extraction._UNKNOWN_FAMILIES
+    ):
+        raise ReplayBlocked("gateway model metadata rejected")
+    return family
+
+
 def build_bounded_gateway_transport(
     *,
     run_record_path: str | Path,
@@ -368,6 +401,7 @@ def build_bounded_gateway_transport(
     gateway_token: str,
     gateway_stream: Callable[..., Any],
     approved_rate_card: Mapping[str, Any],
+    approved_model_metadata: Mapping[str, Any] | None = None,
     gateway_timeout: float = 1800.0,
     input_token_counter: Callable[[str], int] | None = None,
     approved_request_digest: str | None = None,
@@ -376,6 +410,9 @@ def build_bounded_gateway_transport(
     input_rate_units_per_token: int,
     output_rate_units_per_token: int,
     approved_ceiling_units: int,
+    requested_model: str | None = None,
+    aggregate_budget: ReplayAggregateBudget | None = None,
+    budget_stage: str | None = None,
 ) -> BoundedSingleUseTransport:
     """Bind one bounded replay call to the existing Editorial gateway path.
 
@@ -384,13 +421,22 @@ def build_bounded_gateway_transport(
     provider/model environment override. The URL and route set are restricted
     to the canonical replay gateway and fixed OpenCode -> CommandCode ->
     OpenRouter order. The first available route is chosen before the bounded
-    transport is constructed/reserved, and its exact prefixed wire model must
-    have an explicitly approved rate-card entry matching the supplied integer
-    rates before reservation. That route/model/rate approval is pinned in the
-    run record for this one request. The inner call invokes
-    ``llm.gateway_chat_completion`` once with strict single-choice/index
-    validation; failures return through the bounded wrapper as ambiguous, with
-    no retry, fallback route or gateway-detail error leakage.
+    transport is constructed/reserved. ``requested_model`` optionally names an
+    explicit host-pinned logical model for that route (for the independent
+    checker pin); ``None`` keeps the static chain model used by the writer. Its
+    exact prefixed wire model (``gateway_model(route, model)``) must have an
+    explicitly approved rate-card entry matching the supplied integer rates
+    before reservation. Optional ``approved_model_metadata`` binds that exact
+    selected route and full wire model to a host-approved family string
+    independently of any caller pin; the resolved family is recorded with the
+    transport/run record and required for reviewed replay. That
+    route/model/rate/family approval is pinned in the run record for this one
+    request. Optional ``aggregate_budget`` and ``budget_stage`` preallocate this
+    transport's stage ceiling under one shared aggregate ceiling before
+    dispatch. The inner call invokes ``llm.gateway_chat_completion`` once with
+    strict single-choice/index validation; failures return through the bounded
+    wrapper as ambiguous, with no retry, fallback route or gateway-detail
+    error leakage.
     """
     from editorial.providers import llm
 
@@ -415,7 +461,22 @@ def build_bounded_gateway_transport(
     except Exception:  # noqa: BLE001 - generic fail-closed before reservation
         raise ReplayBlocked("gateway route unavailable") from None
     route = provider.name
-    pinned_model = llm.gateway_model(route, provider.model)
+    base_model = provider.model if requested_model is None else requested_model
+    if (
+        not isinstance(base_model, str)
+        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", base_model) is None
+    ):
+        raise ReplayBlocked("gateway model pin invalid")
+    pinned_model = llm.gateway_model(route, base_model)
+    model_family = (
+        _approved_gateway_model_family(
+            approved_model_metadata,
+            route=route,
+            wire_model=pinned_model,
+        )
+        if approved_model_metadata is not None
+        else None
+    )
     card_input, card_output = _approved_gateway_rates(
         rate_card=approved_rate_card,
         route=route,
@@ -466,6 +527,7 @@ def build_bounded_gateway_transport(
         run_record_path=run_record_path,
         pinned_model=pinned_model,
         pinned_route=route,
+        pinned_family=model_family,
         input_token_counter=input_token_counter,
         approved_request_digest=approved_request_digest,
         request_input_token_upper_bound=request_input_token_upper_bound,
@@ -473,7 +535,397 @@ def build_bounded_gateway_transport(
         input_rate_units_per_token=input_rate_units_per_token,
         output_rate_units_per_token=output_rate_units_per_token,
         approved_ceiling_units=approved_ceiling_units,
+        aggregate_budget=aggregate_budget,
+        budget_stage=budget_stage,
     )
+
+
+_EXTRACTION_SYSTEM_PROMPT = (
+    "You are the independent claim extraction checker for "
+    "editorial.providers.extraction.\n"
+    "The user message is one exact extraction/1 request JSON object. Use only "
+    "that JSON request; do not use prior conversation, writer context, "
+    "baseline, author notes or outside knowledge.\n"
+    "Return only one JSON object matching the extraction/1 response contract: "
+    "exactly version, digest and surfaces. Segment every request surface "
+    "exactly once from offset 0 to its full Unicode code-point length with "
+    "exact literals and no gaps or overlaps. Assertive segments carry at least "
+    "one assertion whose text is an exact literal in the segment; nonassertive "
+    "segments carry a nonblank reason. Do not add keys, approval, truth or "
+    "publication verdicts."
+)
+_CLAIM_REVIEW_SYSTEM_PROMPT = (
+    "You are the independent claim review checker for "
+    "editorial.providers.claim_review.\n"
+    "The user message is one exact claim-review/1 request JSON object. Use "
+    "only that JSON request; do not use prior conversation, writer context, "
+    "baseline, author notes or outside knowledge.\n"
+    "Return only one JSON object matching the claim-review/1 response contract: "
+    "exactly version, digest, assertions and required_points, with exactly one "
+    "review for every request assertion id and required point id and no "
+    "unknown keys or ids. Follow the request's citation, offset, copy-span and "
+    "calculation protocol; do not add approval, truth or publication verdicts."
+)
+_REVIEW_REQUEST_KEYS = frozenset(
+    {
+        "version",
+        "digest",
+        "locale",
+        "deliverable",
+        "surfaces",
+        "assertions",
+        "required_points",
+        "sources",
+    }
+)
+
+
+def _validate_review_adapter_request(request: Any) -> dict[str, Any]:
+    """Check the provider request shape before spending a model call.
+
+    The extraction and claim-review providers own all protocol and evidence
+    criteria. This adapter only refuses a malformed/extra-key request envelope
+    so it never dispatches a prompt containing anything beyond the exact
+    typed request built by those providers.
+    """
+    from editorial.providers.extraction import ExtractionError
+
+    if type(request) is not dict:
+        raise ExtractionError("invalid_request", "provider request must be an object")
+    if set(request) != _REVIEW_REQUEST_KEYS:
+        raise ExtractionError(
+            "invalid_request",
+            "claim-review/1 request must have exactly its provider keys",
+        )
+    if request.get("version") != "claim-review/1":
+        raise ExtractionError("invalid_request", "review request version is not supported")
+    for key in ("digest", "locale", "deliverable"):
+        if type(request.get(key)) is not str or not request[key]:
+            raise ExtractionError("invalid_request", f"review request {key} is missing")
+    for key in ("surfaces", "assertions", "required_points", "sources"):
+        if type(request.get(key)) is not list:
+            raise ExtractionError("invalid_request", f"review request {key} must be a list")
+    return request
+
+
+class BoundedReviewRequestAdapter:
+    """Fresh-context adapter from a provider request to a bounded gateway call.
+
+    The extraction and claim-review providers build their own exact typed
+    request. This replay-only adapter wraps that exact JSON as the sole user
+    content of a new bounded model request, with a stage-specific system
+    prompt. No writer prompt, previous message, baseline, author notes or
+    writer claims enter the context. The bounded transport's route and pinned
+    wire model must bind to the explicit pin's checker model; the returned
+    envelope records that resolved checker identity and a complete finish.
+    """
+
+    def __init__(
+        self,
+        transport: Any,
+        *,
+        stage: str,
+        pin: Mapping[str, Any],
+        temperature: float = 0.0,
+    ) -> None:
+        from editorial.providers import extraction as _extraction
+        from editorial.providers import llm
+
+        if stage not in {"extraction", "review"}:
+            raise ReplayBlocked("review adapter stage invalid")
+        validated_transport = require_replay_model_transport(transport)
+        try:
+            pinned = _extraction._validate_pin(pin)
+        except _extraction.ExtractionError as exc:
+            raise ReplayBlocked(f"invalid_review_pin: {exc.code}") from None
+        checker_model = pinned["checker"]["model"]
+        if validated_transport.pinned_route is not None:
+            approved_family = getattr(
+                validated_transport, "pinned_family", None
+            )
+            if not isinstance(approved_family, str) or not approved_family:
+                raise ReplayBlocked(
+                    "gateway model metadata family is required for the review adapter"
+                )
+            if (
+                pinned["checker"]["family"].strip().casefold()
+                != approved_family.casefold()
+            ):
+                raise ReplayBlocked(
+                    "review pin checker family does not match approved model metadata"
+                )
+            try:
+                expected_wire = llm.gateway_model(
+                    validated_transport.pinned_route, checker_model
+                )
+            except Exception:  # noqa: BLE001 - fail closed before dispatch
+                raise ReplayBlocked(
+                    "review transport does not match the pinned checker model"
+                ) from None
+            if expected_wire != validated_transport.pinned_model:
+                raise ReplayBlocked(
+                    "review transport does not match the pinned checker model"
+                )
+        elif _extraction._model_tail(
+            validated_transport.pinned_model
+        ) != _extraction._model_tail(checker_model):
+            raise ReplayBlocked(
+                "review transport does not match the pinned checker model"
+            )
+        if (
+            isinstance(temperature, bool)
+            or not isinstance(temperature, (int, float))
+            or temperature != temperature
+            or temperature in (float("inf"), float("-inf"))
+        ):
+            raise ReplayBlocked("review adapter temperature invalid")
+        self.transport = validated_transport
+        self.stage = stage
+        self.pin = pinned
+        self.temperature = float(temperature)
+        self.last_provider_request: dict[str, Any] | None = None
+        self.last_model_request: dict[str, Any] | None = None
+        self.last_envelope: dict[str, Any] | None = None
+
+    def __call__(self, request: dict[str, Any]) -> dict[str, Any]:
+        from editorial.providers import extraction as _extraction
+        from editorial.providers.extraction import ExtractionError
+
+        provider_request = copy.deepcopy(request)
+        if self.stage == "extraction":
+            _extraction._validate_request(provider_request)
+            system = _EXTRACTION_SYSTEM_PROMPT
+        else:
+            _validate_review_adapter_request(provider_request)
+            system = _CLAIM_REVIEW_SYSTEM_PROMPT
+        try:
+            user = json.dumps(
+                provider_request,
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError):
+            raise ExtractionError(
+                "invalid_request", "provider request is not canonical JSON"
+            ) from None
+        if json.loads(user) != provider_request:
+            raise ExtractionError(
+                "invalid_request", "provider request did not round-trip exactly"
+            )
+        model_request = {
+            "system": system,
+            "user": user,
+            "payload": {
+                "temperature": self.temperature,
+                "max_tokens": self.transport.max_output_tokens,
+                "response_format": {"type": "json_object"},
+            },
+            "model": self.transport.pinned_model,
+        }
+        self.last_provider_request = provider_request
+        self.last_model_request = copy.deepcopy(model_request)
+        response = self.transport(copy.deepcopy(model_request))
+        try:
+            content = response["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise ExtractionError(
+                "invalid_transport_response",
+                "bounded transport returned no message content",
+            ) from None
+        if type(content) is not str or not content.strip():
+            raise ExtractionError(
+                "invalid_transport_response",
+                "bounded transport returned blank message content",
+            )
+        envelope = {
+            "raw": content,
+            "routing": {
+                "checker": dict(self.pin["checker"]),
+                "finish": "complete",
+            },
+        }
+        self.last_envelope = copy.deepcopy(envelope)
+        return envelope
+
+
+def build_bounded_extraction_adapter(
+    transport: Any, *, pin: Mapping[str, Any], temperature: float = 0.0
+) -> BoundedReviewRequestAdapter:
+    return BoundedReviewRequestAdapter(
+        transport, stage="extraction", pin=pin, temperature=temperature
+    )
+
+
+def build_bounded_claim_review_adapter(
+    transport: Any, *, pin: Mapping[str, Any], temperature: float = 0.0
+) -> BoundedReviewRequestAdapter:
+    return BoundedReviewRequestAdapter(
+        transport, stage="review", pin=pin, temperature=temperature
+    )
+
+
+def validate_review_replay_prerequisites(
+    *,
+    pin: Any,
+    required_points: Any,
+    writer_transport: Any,
+    extraction_transport: Any,
+    review_transport: Any,
+    aggregate_budget: Any = None,
+    approved_model_metadata: Any = None,
+) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, Any]]:
+    """Validate explicit review inputs and three shared-budget transports.
+
+    No model call, run record, work directory or store is created here. The
+    writer, extraction and review transports must each be unused bounded
+    single-use wrappers with distinct run records, and all three stage
+    ceilings must already be preallocated under one aggregate ceiling that
+    includes the writer. Gateway-backed transports additionally require
+    ``approved_model_metadata`` keyed by exact selected route and full wire
+    model to family, independent of the supplied pin; forged families and
+    wrong namespaces are rejected before any writer call. Non-gateway
+    synthetic transports retain the existing tail-only binding.
+    """
+    from editorial.providers import claim_review
+    from editorial.providers import llm
+    from editorial.providers.extraction import ExtractionError, _model_tail, _validate_pin
+
+    transports = {
+        "writer": require_replay_model_transport(writer_transport),
+        "extraction": require_replay_model_transport(extraction_transport),
+        "review": require_replay_model_transport(review_transport),
+    }
+    if len({id(item) for item in transports.values()}) != 3:
+        raise ReplayBlocked(
+            "writer, extraction and review require separate single-use transports"
+        )
+    record_paths = {
+        stage: Path(item.record_path).resolve()
+        for stage, item in transports.items()
+    }
+    if len(set(record_paths.values())) != 3:
+        raise ReplayBlocked(
+            "writer, extraction and review transports need distinct run records"
+        )
+    try:
+        normalized_pin = _validate_pin(pin)
+    except ExtractionError as exc:
+        raise ReplayBlocked(f"invalid_review_pin: {exc.code}") from None
+    gateway_backed = any(
+        item.pinned_route is not None for item in transports.values()
+    )
+    if gateway_backed:
+        if not all(
+            item.pinned_route is not None for item in transports.values()
+        ):
+            raise ReplayBlocked(
+                "reviewed replay requires gateway-backed writer, extraction and "
+                "review transports together"
+            )
+        if not isinstance(approved_model_metadata, Mapping):
+            raise ReplayBlocked(
+                "approved model metadata is required for gateway-backed reviewed replay"
+            )
+        approved_families: dict[str, str] = {}
+        for stage, item in transports.items():
+            if (
+                not isinstance(getattr(item, "pinned_family", None), str)
+                or not item.pinned_family
+            ):
+                raise ReplayBlocked(
+                    "approved model family metadata is required for gateway-backed "
+                    "reviewed replay"
+                )
+            approved_family = _approved_gateway_model_family(
+                approved_model_metadata,
+                route=item.pinned_route,
+                wire_model=item.pinned_model,
+            )
+            if item.pinned_family.casefold() != approved_family.casefold():
+                raise ReplayBlocked(
+                    f"transport family does not match approved model metadata for {stage}"
+                )
+            approved_families[stage] = approved_family
+        writer_expected = llm.gateway_model(
+            transports["writer"].pinned_route,
+            normalized_pin["writer"]["model"],
+        )
+        if writer_expected != transports["writer"].pinned_model:
+            raise ReplayBlocked(
+                "review pin writer model does not match the bounded writer transport"
+            )
+        if (
+            normalized_pin["writer"]["family"].strip().casefold()
+            != approved_families["writer"].casefold()
+        ):
+            raise ReplayBlocked(
+                "review pin writer family does not match approved model metadata"
+            )
+        for stage in ("extraction", "review"):
+            item = transports[stage]
+            expected = llm.gateway_model(
+                item.pinned_route, normalized_pin["checker"]["model"]
+            )
+            if expected != item.pinned_model:
+                raise ReplayBlocked(
+                    f"review pin checker model does not match the bounded {stage} transport"
+                )
+            if (
+                normalized_pin["checker"]["family"].strip().casefold()
+                != approved_families[stage].casefold()
+            ):
+                raise ReplayBlocked(
+                    f"review pin checker family does not match approved model metadata for {stage}"
+                )
+    elif _model_tail(normalized_pin["writer"]["model"]) != _model_tail(
+        transports["writer"].pinned_model
+    ):
+        # Non-gateway synthetic transports keep the existing tail-only binding.
+        raise ReplayBlocked(
+            "review pin writer model does not match the bounded writer transport"
+        )
+    if not isinstance(required_points, (list, tuple)) or not required_points:
+        raise ReplayBlocked("invalid_required_points: required points are required")
+    try:
+        normalized_points = claim_review._validate_required_points(required_points)
+    except ExtractionError as exc:
+        raise ReplayBlocked(f"invalid_required_points: {exc.code}") from None
+    budget_objects = [
+        item.aggregate_budget for item in transports.values()
+    ]
+    if any(item is None for item in budget_objects):
+        raise ReplayBlocked(
+            "aggregate preallocated ceiling is required for writer, extraction "
+            "and review"
+        )
+    budget = budget_objects[0]
+    if any(item is not budget for item in budget_objects[1:]):
+        raise ReplayBlocked(
+            "writer, extraction and review transports must share one aggregate "
+            "preallocated ceiling"
+        )
+    if aggregate_budget is not None and aggregate_budget is not budget:
+        raise ReplayBlocked(
+            "supplied aggregate budget does not match the transports"
+        )
+    for stage, item in transports.items():
+        if item.budget_stage != stage:
+            raise ReplayBlocked(
+                "aggregate budget stages must be writer, extraction and review"
+            )
+    snapshot = budget.snapshot()
+    if set(snapshot["allocations"]) != set(transports):
+        raise ReplayBlocked(
+            "aggregate ceiling must preallocate writer, extraction and review"
+        )
+    for stage, item in transports.items():
+        if snapshot["allocations"][stage] != item.approved_ceiling_units:
+            raise ReplayBlocked("stage ceiling allocation does not match transport")
+    if snapshot["allocated_units"] > snapshot["approved_ceiling_units"]:
+        raise ReplayBlocked("preallocated stage ceilings exceed aggregate ceiling")
+    return normalized_pin, normalized_points, snapshot
 
 
 def model_call_paths() -> dict[str, Any]:
@@ -500,8 +952,15 @@ def model_call_paths() -> dict[str, Any]:
             "deterministic_check": "editorial.providers.verify.verify",
             "wired_quotation_judge": "Orchestrator._verify_and_judge -> editorial.providers.judge.judge_artifact -> llm.chat (legacy path only; _run_commissioned stops at held pending review)",
             "claim_review": "editorial.providers.claim_review.review_artifact / editorial.providers.quality_report.build_quality_report require injected extraction_transport and review_transport callables",
+            "replay_adapter": "tests.dec7_replay.BoundedReviewRequestAdapter: serialises only the exact provider-built extraction/1 or claim-review/1 request into a fresh bounded context and calls BoundedSingleUseTransport built with build_bounded_gateway_transport(requested_model=pin.checker.model, approved_model_metadata=...) over llm.gateway_chat_completion; exact selected route/wire model family comes from trusted host-approved model metadata (never the pin); separate single-use reservations and aggregate preallocated ceiling cover writer, extraction and review; replay only, mocked SSE tests only",
             "production_model_transport": None,
-            "status": "no model-backed extraction/review transport implementation or API route exists in this checkout; deterministic/test transports are forbidden",
+            "interface_gaps": [
+                "no production model-backed extraction/review prompt, transport implementation or API route exists in this checkout",
+                "llm.PROVIDERS statically maps only DeepSeek-family models on the fixed OpenCode -> CommandCode -> OpenRouter chain, while the independent pin requires a distinct checker model and family; a replay host must supply an explicit checker model, exact route/wire-model family metadata and route/rate approval, and no live route proof exists",
+                "no real gateway rate-card values, aggregate monetary cap enforcement or production ledger/report persistence exists; preflight stays blocked",
+                "no production transition from a held draft pending review to verification/publication is wired; replay leaves the draft untouched and held",
+            ],
+            "status": "replay-only adapter exists in tests; no production model transport, real rate proof or publication wiring exists; deterministic/test review transports and fixtures are never classified as real",
         },
         "research_discovery": {
             "path": "editorial.providers.research.DeepSeekDiscovery -> _post_json to DeepSeek tools/search and tools/fetch (or gateway /deepseek/v1/tools/*)",
@@ -1905,10 +2364,17 @@ def preflight(
                 "independent_review_model_transport_missing",
                 "independent_review",
                 "claim_review.review_artifact and quality_report.build_quality_report "
-                "require injected extraction_transport and review_transport callables; "
-                "no production model transport implementation or API route exists in "
-                "this checkout. Deterministic/test transports are rejected as fake outputs.",
-                ("claim_review.py:1336", "quality_report.py:395"),
+                "require injected extraction_transport and review_transport callables. "
+                "This checkout has only a replay-only bounded gateway adapter in the "
+                "test harness; no production model transport prompt, API route, distinct "
+                "checker-family route mapping, real rate-card proof or held-to-review "
+                "service transition exists. Deterministic/test transports and fixtures "
+                "are rejected as real outputs.",
+                (
+                    "claim_review.py:1336",
+                    "quality_report.py:395",
+                    "tests/dec7_replay.py:model_call_paths",
+                ),
             )
         )
         report["blockers"].append(
@@ -1946,24 +2412,147 @@ def preflight(
         )
     return report
 
+def _bounded_transport_summary(transport: BoundedSingleUseTransport) -> dict[str, Any]:
+    record_path = Path(transport.record_path)
+    events = read_record_events(record_path) if record_path.is_file() else []
+    budget = transport.aggregate_budget
+    return {
+        "stage": transport.budget_stage,
+        "calls": transport.call_count,
+        "used": transport.used,
+        "pinned_route": transport.pinned_route,
+        "pinned_model": transport.pinned_model,
+        "pinned_family": getattr(transport, "pinned_family", None),
+        "request": copy.deepcopy(transport.request),
+        "response": copy.deepcopy(transport.response),
+        "request_digest": transport.last_request_digest,
+        "approved_request_digest": transport.approved_request_digest,
+        "input_bound_source": transport.bound_source,
+        "request_input_token_upper_bound": transport.request_input_token_upper_bound,
+        "usage": copy.deepcopy(transport.usage),
+        "actual_units": transport.actual_units,
+        "reserved_units": transport.reserved_units,
+        "input_rate_units_per_token": transport.input_rate_units_per_token,
+        "output_rate_units_per_token": transport.output_rate_units_per_token,
+        "approved_ceiling_units": transport.approved_ceiling_units,
+        "aggregate_ceiling_units": (
+            budget.approved_ceiling_units if budget is not None else None
+        ),
+        "record_path": str(record_path),
+        "record_events": events,
+        "model": transport.pinned_model,
+    }
+
+
+def _run_replay_independent_review(
+    *,
+    artifact: Any,
+    sources: Sequence[Any],
+    bindings: Any,
+    required_points: Sequence[dict[str, str]],
+    pin: dict[str, Any],
+    extraction_transport: BoundedSingleUseTransport,
+    review_transport: BoundedSingleUseTransport,
+) -> tuple[
+    dict[str, Any],
+    dict[str, Any],
+    str | None,
+    BoundedReviewRequestAdapter,
+    BoundedReviewRequestAdapter,
+]:
+    from editorial.providers import quality_report
+
+    extraction_adapter = build_bounded_extraction_adapter(
+        extraction_transport, pin=pin
+    )
+    review_adapter = build_bounded_claim_review_adapter(review_transport, pin=pin)
+    captured_review: dict[str, Any] = {}
+
+    def capturing_review_transport(request: dict[str, Any]) -> dict[str, Any]:
+        captured_review["request"] = copy.deepcopy(request)
+        return review_adapter(request)
+
+    review_artifact = copy.deepcopy(artifact)
+    review_sources = [copy.deepcopy(source) for source in sources]
+    report = quality_report.build_quality_report(
+        review_artifact,
+        review_sources,
+        bindings=bindings,
+        required_points=required_points,
+        pin=pin,
+        extraction_transport=extraction_adapter,
+        review_transport=capturing_review_transport,
+    )
+    # Replay has no production ledger; capture the write-side hash independently
+    # of report fields, then validate the returned report against current
+    # bindings, evidence and the captured review request digest.
+    expected_report_hash = quality_report.canonical_report_hash(
+        copy.deepcopy(report)
+    )
+    captured_request = captured_review.get("request")
+    review_input_digest = (
+        captured_request.get("digest")
+        if isinstance(captured_request, dict)
+        and isinstance(captured_request.get("digest"), str)
+        else None
+    )
+    validation = quality_report.validate_quality_report(
+        copy.deepcopy(report),
+        copy.deepcopy(artifact),
+        [copy.deepcopy(source) for source in sources],
+        bindings=bindings,
+        required_points=required_points,
+        pin=pin,
+        expected_report_hash=expected_report_hash,
+        review_input_digest=review_input_digest,
+    )
+    return (
+        report,
+        validation,
+        review_input_digest,
+        extraction_adapter,
+        review_adapter,
+    )
+
+
 def run_isolated_commissioned_draft(
     probe: Mapping[str, Any],
     work_dir: str | Path,
     *,
     model_transport: Any = None,
+    extraction_transport: Any = None,
+    review_transport: Any = None,
+    review_pin: Any = None,
+    required_points: Any = None,
+    aggregate_budget: Any = None,
+    approved_model_metadata: Any = None,
 ) -> dict[str, Any]:
     """Run the real commissioned Orchestrator for an assessed probe.
 
     A terminal assessment verdict (``skip`` or ``needs_reporting``) is a valid
     no-draft outcome: no model transport, writer call or review inputs are
     needed. Actionable verdicts (``new`` or a resolved ``update_existing``
-    target) require the host's bounded single-use transport exactly once and
-    leave the draft held pending independent review. Publication is disabled.
+    target) require the host's bounded single-use writer transport exactly once
+    and leave the draft held pending independent review. Publication is
+    disabled.
+
+    When explicit review inputs (``review_pin``, ``required_points``) and
+    separate bounded ``extraction_transport``/``review_transport`` are supplied,
+    the replay also runs the real ``claim_review.review_artifact`` and
+    ``quality_report.build_quality_report`` boundaries through fresh-context
+    bounded gateway adapters. All three transports must share one aggregate
+    preallocated budget ceiling that includes the writer. Gateway-backed
+    reviewed replay must also receive ``approved_model_metadata`` mapping each
+    exact route/wire model to its host-approved family, independent of the
+    supplied pin; wrong namespaces and forged families fail before the writer.
+    The held draft is untouched and no production transition or publication
+    occurs.
     """
     from editorial.config import Settings
     from editorial.models import Post, PostState
     from editorial.orchestrator import Orchestrator
     from editorial.prompts import Prompts
+    from editorial.providers.quality_report import QualityBindings
     from editorial.providers.writer import OpenAIWriter
     from editorial.store import Store
 
@@ -1986,7 +2575,45 @@ def run_isolated_commissioned_draft(
             f"{first.get('code', 'drafting_not_ready')}: "
             f"{first.get('detail', 'commissioning probe is not drafting-ready')}"
         )
-    transport = None if no_draft else require_replay_model_transport(model_transport)
+    review_requested = any(
+        value is not None
+        for value in (
+            extraction_transport,
+            review_transport,
+            review_pin,
+            required_points,
+        )
+    )
+    normalized_pin: dict[str, Any] | None = None
+    normalized_points: list[dict[str, str]] | None = None
+    budget_snapshot: dict[str, Any] | None = None
+    if no_draft:
+        transport = None
+        review_enabled = False
+    else:
+        transport = require_replay_model_transport(model_transport)
+        review_enabled = review_requested
+        if review_enabled:
+            (
+                normalized_pin,
+                normalized_points,
+                budget_snapshot,
+            ) = validate_review_replay_prerequisites(
+                pin=review_pin,
+                required_points=required_points,
+                writer_transport=transport,
+                extraction_transport=extraction_transport,
+                review_transport=review_transport,
+                aggregate_budget=aggregate_budget,
+                approved_model_metadata=approved_model_metadata,
+            )
+            # Validate checker route/model binding before any writer call.
+            build_bounded_extraction_adapter(
+                extraction_transport, pin=normalized_pin
+            )
+            build_bounded_claim_review_adapter(
+                review_transport, pin=normalized_pin
+            )
     work_issue = check_work_dir(work_dir)
     if work_issue is not None:
         raise ReplayBlocked(work_issue["detail"])
@@ -2141,7 +2768,7 @@ def run_isolated_commissioned_draft(
             )
         if events[1].get("actual_units") != transport.actual_units:
             raise ReplayBlocked("settled run record actual cost does not match")
-        return {
+        result_payload: dict[str, Any] = {
             "post_id": result.id,
             "state": result.state.value,
             "outcome": result.outcome,
@@ -2179,6 +2806,97 @@ def run_isolated_commissioned_draft(
                 "model": writer.last_model,
             },
         }
+        if review_enabled:
+            assert normalized_pin is not None
+            assert normalized_points is not None
+            assert budget_snapshot is not None
+            locale = brief.locales[0]
+            before_post = store.get_post(post.id)
+            if before_post is None:
+                raise ReplayBlocked("held draft disappeared before independent review")
+            before_artifact = before_post.artifacts.get(locale)
+            if before_artifact is None:
+                raise ReplayBlocked("held draft disappeared before independent review")
+            before_artifact_json = before_artifact.model_dump(mode="json")
+            sources = []
+            for source in before_post.sources or []:
+                restored = copy.deepcopy(source)
+                store.restore_source(restored)
+                sources.append(restored)
+            if not sources:
+                raise ReplayBlocked("retained sources unavailable for independent review")
+            packet = probe.get("packet")
+            decision = getattr(packet, "decision", None)
+            packet_digest = getattr(packet, "packet_digest", "")
+            commission_digest = getattr(decision, "input_digest", "")
+            manifest = (
+                inputs.manifest
+                if isinstance(inputs, Mapping)
+                else getattr(inputs, "manifest", None)
+            )
+            if not isinstance(manifest, Mapping):
+                raise ReplayBlocked("manifest identity unavailable for independent review")
+            bindings = QualityBindings(
+                commission_digest=str(commission_digest or ""),
+                packet_digest=str(packet_digest or ""),
+                manifest_id=str(manifest.get("id") or ""),
+                manifest_hash=str(manifest.get("hash") or ""),
+                tenant=str(result.tenant or brief.tenant),
+                post_id=str(result.id or post.id),
+                locale=str(locale),
+                artifact_id=str(artifact.id or ""),
+                artifact_revision=int(artifact.revision),
+            )
+            (
+                report,
+                validation,
+                review_input_digest,
+                _extraction_adapter,
+                _review_adapter,
+            ) = _run_replay_independent_review(
+                artifact=artifact,
+                sources=sources,
+                bindings=bindings,
+                required_points=normalized_points,
+                pin=normalized_pin,
+                extraction_transport=extraction_transport,
+                review_transport=review_transport,
+            )
+            after_post = store.get_post(post.id)
+            after_artifact = (
+                after_post.artifacts.get(locale)
+                if after_post is not None
+                else None
+            )
+            if (
+                after_artifact is None
+                or after_artifact.model_dump(mode="json") != before_artifact_json
+            ):
+                raise ReplayBlocked(
+                    "independent review did not preserve the untouched held draft"
+                )
+            result_payload["aggregate_budget"] = budget_snapshot
+            result_payload["independent_review"] = {
+                "pin": normalized_pin,
+                "required_points": normalized_points,
+                "review_input_digest": review_input_digest,
+                "report": report,
+                "report_validation": validation,
+                "report_valid": validation.get("valid") is True,
+                "status": report.get("status"),
+                "blockers": list(report.get("blockers") or []),
+                "draft_unchanged": True,
+                "writer": _bounded_transport_summary(transport),
+                "extraction": _bounded_transport_summary(extraction_transport),
+                "review": _bounded_transport_summary(review_transport),
+                "published": False,
+            }
+            result_payload["model_calls"] = (
+                transport.call_count
+                + extraction_transport.call_count
+                + review_transport.call_count
+            )
+        return result_payload
     finally:
         store.close()
 
