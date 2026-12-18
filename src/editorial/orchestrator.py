@@ -18,12 +18,14 @@ from __future__ import annotations
 import math
 import time
 import uuid
+from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Protocol
 
 import httpx
 
+from . import commissioning
 from . import deliverables
 from .deliverables import mode as deliverable_mode
 from . import guides
@@ -50,8 +52,15 @@ from .providers import llm
 from .providers import research as research_provider
 from .providers import translate as translate_provider
 from .providers import verify as verifier
+from .providers.commission import CommissionDecision
 from .providers.evidence import EvidenceClient, EvidenceError, sources_from_manifest
 from .providers.plan import decide
+from .providers.reporting_packet import (
+    ManifestExpectation,
+    ReportingPacket,
+    ReportingPacketInputs,
+    build_reporting_packet,
+)
 from .providers.research import DeepSeekDiscovery
 from .providers.voice import Voice, derive_voice, load_voice
 from .providers.writer import (
@@ -139,6 +148,18 @@ class Timeout(RuntimeError):
     pass
 
 
+class CommissioningProvider(Protocol):
+    """Trusted host dependency that pins raw reporting-packet inputs per post.
+
+    Editorial validates the returned inputs and builds the reporting packet
+    itself. There is no tenant flag, settings key or brief field: a host either
+    injects this dependency for pinned commissioning or leaves the legacy path
+    unchanged.
+    """
+
+    def packet_inputs(self, post: Post) -> ReportingPacketInputs: ...
+
+
 def _expired(value: str) -> bool:
     """Whether a manifest's own expiry has passed at the moment it is read.
 
@@ -170,6 +191,7 @@ class Orchestrator:
         discovery: DeepSeekDiscovery | None = None,
         evidence: EvidenceClient | None = None,
         translator: translate_provider.Translator | None = None,
+        commissioning_provider: CommissioningProvider | None = None,
         on_event: Callable[[str, str, dict[str, Any]], None] | None = None,
     ):
         self.store = store
@@ -191,6 +213,9 @@ class Orchestrator:
         # not a degraded mode: it fails that post with `evidence_not_configured`
         # rather than drafting from nothing.
         self.evidence = evidence if evidence is not None else EvidenceClient.from_settings(settings)
+        # Opt-in trusted commissioning dependency. Absent by default so every
+        # existing host and legacy brief keeps its current pipeline unchanged.
+        self.commissioning_provider = commissioning_provider
         self.on_event = on_event
         # Judge verdicts cached per post by sha256(claim + quote + source_id),
         # so a correction round does not pay to re-judge unchanged claims.
@@ -398,6 +423,422 @@ class Orchestrator:
             )
         return sources
 
+    # -- trusted commissioning provider path ------------------------------
+    def _stored_commission(self, post_id: str) -> dict[str, Any] | None:
+        """Latest persisted ``commission/1`` decision for this post, if any."""
+        found: dict[str, Any] | None = None
+        for event in self.store.events(post_id):
+            data = event.get("data")
+            if (
+                event.get("type") == "commission.decided"
+                and isinstance(data, dict)
+                and data.get("schema") == "commission/1"
+            ):
+                found = data
+        return found
+
+    def _uses_commissioning(self, post: Post) -> bool:
+        """Whether this run must use the injected commissioning provider.
+
+        A previously recorded commission keeps this path active even when the
+        provider is now absent or the brief's kind/mode changed, so a restart
+        fails closed instead of falling back to the adapter-only coverage
+        decision, social/translation routing or picker.
+        """
+        if self._stored_commission(post.id) is not None:
+            return True
+        return bool(
+            self.commissioning_provider is not None
+            and post.brief.evidence.manifest_hash
+        )
+
+    def _commission_hold(
+        self,
+        post: Post,
+        reason: str,
+        *,
+        refs: tuple[str, ...] = (),
+        packet: ReportingPacket | None = None,
+        decision: CommissionDecision | None = None,
+        expected: ManifestExpectation | None = None,
+        kind: str = "hold",
+    ) -> Post:
+        """Persist a safe non-clearance refusal for a commission outcome."""
+        payload = commissioning.commission_refusal_payload(
+            reason,
+            refs=refs,
+            packet=packet,
+            decision=decision,
+            expected=expected,
+            kind=kind,
+        )
+        stage = "commission.review" if kind == "review" else "commission"
+        message = (
+            "commission draft held pending independent review"
+            if kind == "review"
+            else f"commission {kind}: {reason}"
+        )
+        return self._hold(post, message, refusal=payload, stage=stage)
+
+    def _commission_evidence_source(
+        self, manifest: Mapping[str, Any], packet: ReportingPacket
+    ) -> dict[str, Any]:
+        """Manifest provenance recorded for selected compact reporting sources."""
+        pins = manifest.get("pins") if isinstance(manifest.get("pins"), dict) else {}
+        gaps = [
+            {"field": str(row.get("field") or ""), "why": str(row.get("why") or "")}
+            for row in (manifest.get("gaps") or [])
+            if isinstance(row, dict)
+        ]
+        expires_at = str(manifest.get("expiresAt") or "")
+        internal = sum(
+            1
+            for row in (manifest.get("passages") or [])
+            if isinstance(row, dict) and row.get("internalUseOnly") is True
+        )
+        return {
+            "kind": "manifest",
+            "hash": manifest.get("hash") or "",
+            "id": manifest.get("id") or "",
+            "purpose": manifest.get("purpose") or "",
+            "pins": pins,
+            "gaps": gaps,
+            "created_at": manifest.get("createdAt") or "",
+            "expires_at": expires_at,
+            "expired": _expired(expires_at),
+            "passages": len(packet.selected_passage_ids),
+            "sources": len(packet.sources),
+            "internal_withheld": internal,
+            "skipped_passages": 0,
+        }
+
+    def _run_commissioned(
+        self, post: Post, voice: Voice, guard: Callable[[], None]
+    ) -> Post:
+        """Commission before drafting from the injected trusted provider.
+
+        The provider supplies raw manifest/request/provenance inputs for this
+        pinned assignment; Editorial validates identity, constructs the packet,
+        records a safe ``commission/1`` decision and uses only the selected
+        compact sources. Reportable drafts are held pending independent review
+        with no publication, approval or verified clearance enabled.
+        """
+        stored = self._stored_commission(post.id)
+        provider = self.commissioning_provider
+        if provider is None:
+            return self._commission_hold(
+                post, "commission_provider_missing", refs=("provider",)
+            )
+        problem = commissioning.validate_commission_post(post)
+        if problem is not None:
+            return self._commission_hold(post, problem[0], refs=problem[1])
+
+        if post.sources:
+            issues = self._retention_issues(list(post.sources))
+            if issues:
+                raise RetentionRefused(issues, stage="resume.sources")
+        for existing in post.artifacts.values():
+            if existing.sources:
+                issues = self._retention_issues(list(existing.sources))
+                if issues:
+                    raise RetentionRefused(issues, stage="resume.artifact")
+
+        try:
+            raw = provider.packet_inputs(post)
+        except Exception:  # noqa: BLE001 - fail closed without leaking provider detail
+            return self._commission_hold(
+                post, "commission_provider_failed", refs=("provider",)
+            )
+        problem = commissioning.validate_commission_inputs(post, raw)
+        if problem is not None:
+            return self._commission_hold(post, problem[0], refs=problem[1])
+        assert isinstance(raw, ReportingPacketInputs)
+
+        packet = build_reporting_packet(
+            raw.manifest,
+            expected=raw.expected,
+            request=raw.request,
+            provenance=raw.provenance,
+        )
+        if packet.hold is not None:
+            return self._commission_hold(
+                post,
+                packet.hold.reason,
+                refs=packet.hold.missing_refs,
+                packet=packet,
+                expected=raw.expected,
+            )
+        decision = packet.decision
+        if decision is None:
+            return self._commission_hold(
+                post,
+                "invalid_commission_decision",
+                refs=("decision",),
+                packet=packet,
+                expected=raw.expected,
+            )
+
+        target, target_problem = commissioning.resolve_commission_target(
+            decision, raw.request
+        )
+        if target_problem is not None:
+            return self._commission_hold(
+                post,
+                target_problem,
+                refs=("target",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
+
+        if stored is not None:
+            stored_problem = commissioning.stored_commission_problem(
+                stored,
+                post_id=post.id,
+                expected=raw.expected,
+                manifest=raw.manifest,
+                packet=packet,
+                decision=decision,
+                target=target,
+            )
+            if stored_problem is not None:
+                return self._commission_hold(
+                    post,
+                    stored_problem,
+                    refs=(
+                        ("target",)
+                        if stored_problem == "stale_target"
+                        else ("packet_digest",)
+                    ),
+                    packet=packet,
+                    decision=decision,
+                    expected=raw.expected,
+                )
+
+        if not commissioning.stored_sources_match(post, packet):
+            return self._commission_hold(
+                post,
+                "stored_sources_mismatch",
+                refs=("post.sources",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
+
+        if decision.disposition in {"skip", "needs_reporting"}:
+            if stored is None:
+                self._event(
+                    post,
+                    "commission.decided",
+                    **commissioning.commission_event_payload(
+                        post,
+                        raw.expected,
+                        raw.manifest,
+                        raw.request,
+                        packet,
+                        decision,
+                    ),
+                )
+            return self._commission_hold(
+                post,
+                decision.reason,
+                refs=decision.missing_refs,
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+                kind=decision.disposition,
+            )
+
+        if commissioning.commission_target_conflict(
+            post, raw.request, decision, target
+        ):
+            return self._commission_hold(
+                post,
+                "target_conflict",
+                refs=("target",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
+        if (
+            post.brief.format == "page_update"
+            and decision.disposition != "update_existing"
+        ):
+            return self._commission_hold(
+                post,
+                "unresolved_target",
+                refs=("target",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
+        writer_brief, context_problem = commissioning.commission_writer_brief(
+            post, raw.request, target
+        )
+        if context_problem is not None:
+            return self._commission_hold(
+                post,
+                context_problem,
+                refs=("brief",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
+        for existing_locale, existing_artifact in post.artifacts.items():
+            if existing_locale not in post.brief.locales or not commissioning.commission_artifact_bound(
+                existing_artifact,
+                locale=existing_locale,
+                packet=packet,
+                decision=decision,
+                target=target,
+            ):
+                return self._commission_hold(
+                    post,
+                    "artifact_unbound",
+                    refs=(f"artifact:{existing_locale}",),
+                    packet=packet,
+                    decision=decision,
+                    expected=raw.expected,
+                )
+        if stored is None:
+            self._event(
+                post,
+                "commission.decided",
+                **commissioning.commission_event_payload(
+                    post,
+                    raw.expected,
+                    raw.manifest,
+                    raw.request,
+                    packet,
+                    decision,
+                ),
+            )
+
+        if post.sources:
+            sources = self._stored_sources(post)
+        else:
+            sources = list(packet.sources)
+            post.sources = [
+                Source(
+                    id=source.id,
+                    url=source.url,
+                    final_url=source.final_url,
+                    title=source.title,
+                    publisher=source.publisher,
+                    published_at=source.published_at,
+                    fetched_at=source.fetched_at,
+                    sha256=source.sha256,
+                    passages=list(source.passages),
+                    passage_ids=list(source.passage_ids),
+                    excerpt_digest=source.excerpt_digest,
+                )
+                for source in sources
+            ]
+            self.store.put_sources(sources)
+        post.evidence_source = self._commission_evidence_source(
+            raw.manifest, packet
+        )
+        self.store.update_post(post)
+
+        if target is not None:
+            existing_url = (
+                post.brief.target.url
+                if post.brief.target.mode == "update"
+                and (
+                    not post.brief.target.external_id
+                    or post.brief.target.external_id == target["canonical_id"]
+                )
+                else ""
+            )
+            coverage = Coverage(
+                disposition="update_existing",
+                existing_post_id=target["canonical_id"],
+                existing_url=existing_url,
+                similarity=1.0,
+                rationale=decision.reason,
+            )
+        else:
+            coverage = Coverage(
+                disposition="new",
+                similarity=0.0,
+                rationale=decision.reason,
+            )
+        binding = commissioning.commission_record(packet, decision, target)
+        if post.state in {
+            PostState.PLANNING,
+            PostState.QUEUED,
+            PostState.RESEARCHING,
+        }:
+            self._move(post, PostState.DRAFTING)
+
+        locale = post.brief.locales[0]
+        guard()
+        if locale not in post.artifacts:
+            expected_sources = commissioning.source_identities(sources)
+            writer_sources = [source.model_copy(deep=True) for source in sources]
+            with self._llm_events(post, stage="draft", locale=locale):
+                artifact = self.writer.write(
+                    brief=writer_brief,
+                    voice=voice,
+                    locale=locale,
+                    sources=writer_sources,
+                )
+            writer_problem = commissioning.writer_result_problem(
+                artifact, locale, expected_sources
+            )
+            if writer_problem is not None:
+                return self._commission_hold(
+                    post,
+                    writer_problem[0],
+                    refs=writer_problem[1],
+                    packet=packet,
+                    decision=decision,
+                    expected=raw.expected,
+                )
+            artifact.id = f"art_{post.id}_{locale}_r{artifact.revision}"
+            artifact.post_id = post.id
+            artifact.deliverable = post.brief.artifact_kind
+            artifact.role = "original"
+            artifact.parent_hash = ""
+            artifact.content_hash = ""
+            artifact.coverage = coverage
+            artifact.editorial.update(
+                {
+                    "question": raw.request.reader_question.strip(),
+                    "angle": post.brief.topic.angle,
+                    "started_at": utcnow().isoformat(),
+                }
+            )
+            artifact.editorial["commission"] = dict(binding)
+            artifact.editorial["hold"] = {
+                "reason": "independent_review_required",
+                "review": "pending_independent_review",
+            }
+            artifact.status = "held"
+            try:
+                artifact.document = deliverables.document_for(artifact)
+            except deliverables.DeliverableError:
+                return self._commission_hold(
+                    post,
+                    "invalid_writer_result",
+                    refs=("artifact.document",),
+                    packet=packet,
+                    decision=decision,
+                    expected=raw.expected,
+                )
+            # Hold + commission binding are complete before the first save.
+            self.store.put_artifact(artifact)
+            post.artifacts[locale] = artifact
+
+        return self._commission_hold(
+            post,
+            "commission_review_required",
+            packet=packet,
+            decision=decision,
+            expected=raw.expected,
+            kind="review",
+        )
+
     # -- persisted stage results -----------------------------------------
     def _retained_sources(self, post: Post) -> list[Source]:
         """Every source whose retained text this post or its artifacts rely on."""
@@ -564,20 +1005,27 @@ class Orchestrator:
             # hold, and would change the hash the first locale was delivered at.
             if post.state == PostState.PUBLISHING:
                 return self.publish(post.id)
-            if self._is_social(post.brief) and not self._social_to_draft(post.brief):
-                return self._run_social(post)
-            # A localisation is derived from its parent artifact: no research, no
-            # second author, no new sources. It runs before planning because
-            # there is nothing to plan and nothing to look up.
-            if post.brief.kind == "translation":
-                return self._run_translation(post)
+            # A recorded commission (or a pinned post with the injected
+            # provider) owns the route before social/translation/pick can read
+            # a changed kind or mode and bypass the commissioning guard.
+            commissioned = self._uses_commissioning(post)
+            if not commissioned:
+                if self._is_social(post.brief) and not self._social_to_draft(post.brief):
+                    return self._run_social(post)
+                # A localisation is derived from its parent artifact: no
+                # research, no second author, no new sources. It runs before
+                # planning because there is nothing to plan or look up.
+                if post.brief.kind == "translation":
+                    return self._run_translation(post)
 
             if post.state == PostState.QUEUED:
                 self._move(post, PostState.PLANNING)
-            if post.brief.mode == "pick":
+            if post.brief.mode == "pick" and not commissioned:
                 post.brief.topic = self._pick(post)
             guard()
             voice = self._voice(post)
+            if commissioned:
+                return self._run_commissioned(post, voice, guard)
             coverage = decide(
                 post.brief,
                 index=self.store.published_index(post.tenant, post.brief.destination.adapter),
@@ -2094,6 +2542,10 @@ class Orchestrator:
         if post.state not in {PostState.FAILED, PostState.HELD}:
             raise state.TransitionError(
                 f"only failed or held posts can be retried, not {post.state.value}"
+            )
+        if (post.refusal or {}).get("terminal") is True:
+            raise state.TransitionError(
+                "this commission decision is terminal and cannot be retried"
             )
         post.state = PostState.QUEUED
         post.error = ""

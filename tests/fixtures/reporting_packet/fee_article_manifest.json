@@ -1,0 +1,121 @@
+{
+  "schemaVersion": "manifest/1",
+  "id": "m_fee_2027_article_0001",
+  "hash": "sha256:010a9f8829f063ca49ff79619bd6f905af7228a11f9d04609f787dd0a83dc205",
+  "tenantId": "fee-desk-demo",
+  "siteId": "fees.example.test",
+  "purpose": "article",
+  "scope": {
+    "market": "Mexico",
+    "city": "Puerto Morelos",
+    "topics": [
+      "trust permit fees"
+    ],
+    "languages": [
+      "en"
+    ],
+    "window": null
+  },
+  "pins": {
+    "context": {
+      "tenantId": "fee-desk-demo",
+      "siteId": "fees.example.test",
+      "profileId": "p_fee_desk",
+      "profileRevision": 3,
+      "profileHash": "sha256:69fff23d56ea10603be315a9a409d716b75f2d6a95e82315269fb50d202f41de"
+    },
+    "knowledge": null,
+    "crawl": [],
+    "research": [
+      {
+        "runId": "run_fee_2027",
+        "purpose": "article",
+        "status": "completed",
+        "finishedAt": "2026-12-17T11:15:00Z",
+        "costUsd": 0.42
+      }
+    ]
+  },
+  "business": {
+    "businessName": {
+      "value": "Fee Desk",
+      "status": "owner_confirmed",
+      "provenance": "owner_input",
+      "sourceId": "msg_settings_0001",
+      "publicationUse": "approved",
+      "observedAt": "2026-12-17T09:00:00Z"
+    },
+    "location": {
+      "value": "Puerto Morelos, Quintana Roo",
+      "status": "owner_confirmed",
+      "provenance": "owner_input",
+      "sourceId": "msg_settings_0003",
+      "publicationUse": "approved",
+      "observedAt": "2026-12-17T09:00:00Z"
+    },
+    "services": {
+      "value": [
+        "permit filing support"
+      ],
+      "status": "owner_confirmed",
+      "provenance": "owner_input",
+      "sourceId": "msg_settings_0002",
+      "publicationUse": "approved",
+      "observedAt": "2026-12-17T09:00:00Z"
+    }
+  },
+  "withdrawn": [
+    "differentiators"
+  ],
+  "passages": [
+    {
+      "passageId": "pass:0254decae9055258c1064bf5",
+      "runId": "run_fee_2027",
+      "sourceId": "src_finance",
+      "kind": "research",
+      "url": "https://evidence.example.test/src_finance",
+      "title": "Fee notice src_finance",
+      "publisher": "Official fee desk",
+      "publishedAt": "2026-12-15T00:00:00Z",
+      "fetchedAt": "2026-12-17T11:00:00Z",
+      "contentHash": "sha256:cb471f696491c4c105b5c8b5053f8793c4d98d82a3a939cf999fb927a8974b3c",
+      "language": "en",
+      "quote": "Official notice: the filing fee is MXN 13,000.",
+      "internalUseOnly": false
+    },
+    {
+      "passageId": "pass:2812d23342cca371020445b6",
+      "runId": "run_fee_2027",
+      "sourceId": "src_gazette",
+      "kind": "research",
+      "url": "https://evidence.example.test/src_gazette",
+      "title": "Fee notice src_gazette",
+      "publisher": "Official fee desk",
+      "publishedAt": "2026-12-15T00:00:00Z",
+      "fetchedAt": "2026-12-17T11:00:00Z",
+      "contentHash": "sha256:f86caeec38f2fb4568a4301019cae547f16ac50b3a72725e6dfb5cfb8dc9e3da",
+      "language": "en",
+      "quote": "From 1 January 2027 the trust permit fee is MXN 27,000 per act.",
+      "internalUseOnly": false
+    },
+    {
+      "passageId": "pass:82543d9902c4f9c48db2129b",
+      "runId": "run_fee_2027",
+      "sourceId": "src_sre",
+      "kind": "research",
+      "url": "https://evidence.example.test/src_sre",
+      "title": "Fee notice src_sre",
+      "publisher": "Official fee desk",
+      "publishedAt": "2026-12-15T00:00:00Z",
+      "fetchedAt": "2026-12-17T11:00:00Z",
+      "contentHash": "sha256:06ef5f6f22e74ee544bf3973d37a617547a0cc5704fa028efb968728804e2335",
+      "language": "en",
+      "quote": "The filing fee rises to MXN 13,000 from 2027.",
+      "internalUseOnly": false
+    }
+  ],
+  "conflicts": [],
+  "gaps": [],
+  "createdAt": "2026-12-17T12:00:00Z",
+  "expiresAt": "2027-01-16T09:00:00.000Z"
+}
