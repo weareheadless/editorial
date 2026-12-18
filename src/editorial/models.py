@@ -535,6 +535,14 @@ class Brief(BaseModel):
 
 EXCERPT_DIGEST_VERSION = "excerpt/1"
 
+# Retained passage bounds.  The stored ``research-run/1`` source excerpt keeps
+# its own 2000-code-point contract in the research adapter; these bounds apply
+# to the passages handed to the writer and independent checks, which may also
+# carry exact companion support quotes.  They are code points (``len(str)``).
+PASSAGE_COUNT_LIMIT = 500
+PASSAGE_CHAR_LIMIT = 12_000
+PASSAGE_TOTAL_CHAR_LIMIT = 240_000
+
 
 def compute_excerpt_digest(
     passage_ids: list[str], passages: list[str], text: str

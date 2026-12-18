@@ -41,7 +41,12 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-from ..models import Source
+from ..models import (
+    PASSAGE_CHAR_LIMIT,
+    PASSAGE_COUNT_LIMIT,
+    PASSAGE_TOTAL_CHAR_LIMIT,
+    Source,
+)
 from .commission import (
     OWNERSHIP_EXTERNAL,
     OWNERSHIP_OWN,
@@ -1020,10 +1025,13 @@ def _validate_manifest_contract(
             )
 
     raw_passages = document["passages"]
-    if not isinstance(raw_passages, list) or len(raw_passages) > 500:
+    if not isinstance(raw_passages, list):
         raise _ValidationError("manifest_invalid", ("manifest.passages",))
+    if len(raw_passages) > PASSAGE_COUNT_LIMIT:
+        raise _ValidationError("passages_total_overflow", ("manifest.passages",))
     passages: list[Mapping[str, Any]] = []
     passage_by_id: dict[str, Mapping[str, Any]] = {}
+    total_quote_chars = 0
     for index, row in enumerate(raw_passages):
         ref = f"manifest.passages[{index}]"
         item = _exact_object(row, _PASSAGE_KEYS, ref)
@@ -1062,8 +1070,13 @@ def _validate_manifest_contract(
                 "manifest_invalid",
                 f"{ref}.language",
             )
-        if not isinstance(item["quote"], str) or not 1 <= len(item["quote"]) <= 2000:
+        if not isinstance(item["quote"], str) or not item["quote"]:
             raise _ValidationError("manifest_invalid", (f"{ref}.quote",))
+        if len(item["quote"]) > PASSAGE_CHAR_LIMIT:
+            raise _ValidationError("passage_overflow", (f"{ref}.quote",))
+        total_quote_chars += len(item["quote"])
+        if total_quote_chars > PASSAGE_TOTAL_CHAR_LIMIT:
+            raise _ValidationError("passages_total_overflow", ("manifest.passages",))
         if not isinstance(item["internalUseOnly"], bool):
             raise _ValidationError("manifest_invalid", (f"{ref}.internalUseOnly",))
         passages.append(item)

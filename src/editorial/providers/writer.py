@@ -10,7 +10,18 @@ from typing import Any, Protocol
 import httpx
 
 from ..deliverables import MODES, Mode, document_for, mode as deliverable_mode
-from ..models import Artifact, Brief, Claim, SocialArtifact, SocialFact, Source, slugify
+from ..models import (
+    PASSAGE_CHAR_LIMIT,
+    PASSAGE_COUNT_LIMIT,
+    PASSAGE_TOTAL_CHAR_LIMIT,
+    Artifact,
+    Brief,
+    Claim,
+    SocialArtifact,
+    SocialFact,
+    Source,
+    slugify,
+)
 from ..prompts import Prompts
 from ..social import _shape_issues
 from . import llm
@@ -104,7 +115,41 @@ def _system_prompt(voice: Voice, locale: str) -> str:
     )
 
 
-def _sources_prompt(sources: list[Source], budget: int = 6000) -> str:
+def _passage_body(source: Source, *, fallback_budget: int) -> str:
+    """Whole retained passages for the writer, never a sliced support quote.
+
+    Direct sources without passages keep their historical bounded fallback
+    text. A manifest source carries its exact retained passages (which already
+    include every kept finding's support quotes whole), so joining them must
+    not trim them; an over-limit passage or aggregate fails closed.
+    """
+    if not source.passages:
+        return source.text[:fallback_budget]
+    for passage in source.passages:
+        if len(passage) > PASSAGE_CHAR_LIMIT:
+            raise WriterError(
+                f"passage_overflow: source {source.id} passage exceeds "
+                f"{PASSAGE_CHAR_LIMIT} code points"
+            )
+    return "\n\n".join(source.passages)
+
+
+def _check_source_total(total: int, count: int) -> None:
+    if count > PASSAGE_COUNT_LIMIT:
+        raise WriterError(
+            f"passages_total_overflow: source passages exceed "
+            f"{PASSAGE_COUNT_LIMIT} entries"
+        )
+    if total > PASSAGE_TOTAL_CHAR_LIMIT:
+        raise WriterError(
+            f"passages_total_overflow: source passages exceed "
+            f"{PASSAGE_TOTAL_CHAR_LIMIT} code points"
+        )
+
+
+def _sources_prompt(
+    sources: list[Source], budget: int = PASSAGE_CHAR_LIMIT
+) -> str:
     """The source texts themselves, for a writer that is going to read them.
 
     A writer given 28 pre-extracted sentences writes around 28 sentences: the
@@ -114,17 +159,23 @@ def _sources_prompt(sources: list[Source], budget: int = 6000) -> str:
 
     Each source is trimmed to the passages the reader ranked as relevant rather
     than to its first N characters, so a long newspaper page does not spend its
-    budget on navigation and a cookie banner.
+    budget on navigation and a cookie banner. Retained passages are never
+    sliced; exceeding the finite total bound raises instead.
     """
     parts: list[str] = []
+    total = 0
+    count = 0
     for source in sources:
         if not source.text:
             continue
-        body = "\n\n".join(source.passages) if source.passages else source.text[:budget]
+        body = _passage_body(source, fallback_budget=budget)
+        total += len(body)
+        count += len(source.passages) if source.passages else 1
+        _check_source_total(total, count)
         parts.append(
             f"<source id=\"{source.id}\" url=\"{source.url}\" "
             f"title=\"{source.title}\" published=\"{source.published_at}\">\n"
-            f"{body[:budget]}\n</source>"
+            f"{body}\n</source>"
         )
     return "\n\n".join(parts)
 
@@ -222,14 +273,19 @@ def _write_prompt(
         parts.append(f"Your previous draft:\n{previous.body_markdown[:14000]}")
 
     catalogue = []
+    total = 0
+    count = 0
     for source in sources:
         if not source.text:
             continue
-        body = "\n\n".join(source.passages) if source.passages else source.text[:6000]
+        body = _passage_body(source, fallback_budget=PASSAGE_CHAR_LIMIT)
+        total += len(body)
+        count += len(source.passages) if source.passages else 1
+        _check_source_total(total, count)
         catalogue.append(
             f"<source id=\"{source.id}\" url=\"{source.url}\" "
             f"title=\"{source.title}\" published=\"{source.published_at}\">\n"
-            f"{body[:6000]}\n</source>"
+            f"{body}\n</source>"
         )
     parts.append("The reporting:\n\n" + "\n\n".join(catalogue))
     parts.append(
@@ -288,11 +344,22 @@ def _passage_catalogue(sources: list[Source]) -> str:
     one, so a mode can still cite the document by its id.
     """
     catalogue = []
+    total = 0
+    count = 0
     for source in sources:
         if not source.text:
             continue
         blocks = []
-        for position, passage in enumerate(source.passages or [source.text[:6000]]):
+        passages = source.passages or [source.text[:PASSAGE_CHAR_LIMIT]]
+        for position, passage in enumerate(passages):
+            if len(passage) > PASSAGE_CHAR_LIMIT:
+                raise WriterError(
+                    f"passage_overflow: source {source.id} passage exceeds "
+                    f"{PASSAGE_CHAR_LIMIT} code points"
+                )
+            total += len(passage)
+            count += 1
+            _check_source_total(total, count)
             passage_id = (
                 source.passage_ids[position]
                 if position < len(source.passage_ids or [])

@@ -1297,3 +1297,67 @@ def test_quote_slices_digest_and_snapshot_identity():
     )
     assert by_id.hold is None
     assert by_id.decision is not None
+
+
+def test_manifest_passage_quote_bound_is_12000_and_fails_closed():
+    from editorial.models import (
+        PASSAGE_CHAR_LIMIT,
+        PASSAGE_TOTAL_CHAR_LIMIT,
+    )
+
+    document = copy_fixture()
+    row = passage_by_source(document)["src_gazette"]
+    original = row["quote"]
+    row["quote"] = original + " " + "x" * (
+        PASSAGE_CHAR_LIMIT - len(original) - 1
+    )
+    assert len(row["quote"]) == PASSAGE_CHAR_LIMIT
+    resign(document)
+    packet = build(
+        document,
+        registry=make_registry(document, default_records(document)),
+    )
+    assert packet.hold is None and packet.decision is not None
+    gazette = next(source for source in packet.sources if source.id == "src_gazette")
+    assert gazette.passages == [row["quote"]]
+
+    over = copy_fixture()
+    over_row = passage_by_source(over)["src_gazette"]
+    over_row["quote"] = original + " " + "y" * (
+        PASSAGE_CHAR_LIMIT - len(original)
+    )
+    assert len(over_row["quote"]) == PASSAGE_CHAR_LIMIT + 1
+    resign(over)
+    packet = build(over)
+    assert packet.hold is not None
+    assert packet.hold.reason == "passage_overflow"
+    assert packet.hold.missing_refs == (
+        f"manifest.passages[{over['passages'].index(over_row)}].quote",
+    )
+
+    empty = copy_fixture()
+    empty_row = passage_by_source(empty)["src_gazette"]
+    empty_row["quote"] = ""
+    resign(empty)
+    packet = build(empty, registry=make_registry(empty, {}))
+    assert packet.hold is not None
+    assert packet.hold.reason == "manifest_invalid"
+    assert packet.hold.missing_refs == (
+        f"manifest.passages[{empty['passages'].index(empty_row)}].quote",
+    )
+
+    total = copy_fixture()
+    added = PASSAGE_TOTAL_CHAR_LIMIT // PASSAGE_CHAR_LIMIT + 1
+    for index in range(added):
+        total["passages"].append(
+            passage_row(
+                f"src_pad_{index}",
+                "z" * PASSAGE_CHAR_LIMIT,
+                passage_id_value=f"passage_pad_{index}",
+            )
+        )
+    resign(total)
+    packet = build(total)
+    assert packet.hold is not None
+    assert packet.hold.reason == "passages_total_overflow"
+    assert packet.hold.missing_refs == ("manifest.passages",)

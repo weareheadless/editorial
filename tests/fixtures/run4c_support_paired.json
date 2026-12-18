@@ -1,0 +1,1075 @@
+{
+  "schemaVersion": "research-api-fixture/1",
+  "scenario": "replay_corpus_operator_live",
+  "tenantId": "cust_disposable_intake",
+  "runId": "run_replay_corpus_disposable",
+  "requests": {
+    "legacy": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_replay_corpus_disposable?tenantId=cust_disposable_intake"
+    },
+    "companion": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_replay_corpus_disposable?tenantId=cust_disposable_intake&view=market-intelligence"
+    }
+  },
+  "legacy": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "research-run/1",
+      "kind": "research_result",
+      "runId": "run_replay_corpus_disposable",
+      "tenantId": "cust_disposable_intake",
+      "siteId": "site_disposable_intake",
+      "purpose": "market",
+      "question": "What, if anything, changed in the risks facing prospective land buyers in Quintana Roo, and what practical decisions could the evidence support?",
+      "status": "completed",
+      "startedAt": "2026-12-18T21:44:31.352Z",
+      "finishedAt": "2026-12-18T21:47:26.524Z",
+      "providers": [
+        {
+          "name": "deepseek",
+          "version": "market-analyst-turn.v6",
+          "calls": 17,
+          "model": "deepseek-v4.1-flash"
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "deepseek:d255a27d299caa70",
+          "kind": "search",
+          "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+          "title": "Detectan más de 190 desarrollos irregulares en Quintana Roo - PorEsto",
+          "publisher": "PorEsto!",
+          "publishedAt": "2026-12-06T19:13:48.000Z",
+          "fetchedAt": "2026-12-18T21:44:36.661Z",
+          "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+          "language": null,
+          "query": null,
+          "excerpt": "Quintana Roo acumula más de 190 registros de desarrollos inmobiliarios irregulares y mil carpetas de investigación por fraude inmobiliario abiertas por la Fiscalía General del Estado en lo que va del 2026. Playa del Carmen, Cancún y Tulum concentran la mayoría de los casos, de acuerdo con la propia dependencia.\n\nPor su parte, el titular de la Secretaría de Desarrollo Territorial Urbano Sustentable (Sedetus), José Alberto Alonso Ovando, informó que ha identificado al menos 121 desarrollos irregulares, principalmente en Tulum, Isla Mujeres, Playa del Carmen y Cancún.\n\nAl referirse a las declaraciones de la subsecretaria Griselda Martínez sobre el grave problema de falta de certeza jurídica patrimonial en Quintana Roo, Alonso Ovando señaló que en el Registro Estatal de Desarrollos Irregulares se contabilizan más de 190 registros en todo el estado.\n\nLa Sedetus distingue entre incumplimientos de carácter mercantil y fraude penal, pues no todo desarrollo irregular constituye un delito. Por ello, muchas denuncias se atienden por la vía civil o mercantil, y no necesariamente en el ámbito penal.\n\nEl patrón que se repite\n\nDe acuerdo con la Fiscalía, la Sedetus y la Asociación Mexicana de Profesionales Inmobiliarios (AMPI), en la mayoría de los casos se repiten prácticas como la preventa de unidades sin contar con permisos, licencias de construcción o uso de suelo; la venta de terrenos a más de una persona; los pagos a cuentas personales o a empresas distintas de las que firman los contratos; la intervención de intermediarios sin matrícula estatal de Sedetus, así como contratos con cl",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:2bca519db4fb31e3",
+          "kind": "search",
+          "url": "https://www.poresto.com:443/quintana-roo/chetumal/2026/12/4/denuncian-panistas-estefania-mercado-impulsar-aldea-mayab-bacalar.html",
+          "title": "Denuncian Panistas a Estefanía Mercado por impulsar Aldea Mayab en Bacalar - PorEsto",
+          "publisher": "PorEsto!",
+          "publishedAt": "2026-12-04T17:04:48.000Z",
+          "fetchedAt": "2026-12-18T21:44:42.571Z",
+          "contentHash": "sha256:41dd2f2d0d5ce0a5776d7d0f0f1ba7ad929c68ca107d4800a201c6610b77ad27",
+          "language": null,
+          "query": null,
+          "excerpt": "El diputado federal del PAN , Ernesto Sánchez Rodríguez , y Priscila Vera Hernández , coordinadora nacional de Medio Ambiente del Comité Ejecutivo Nacional de ese partido, presentaron una denuncia ante la Procuraduría Federal de Protección al Ambiente (Profepa) contra la administración municipal de Playa del Carmen, por presuntas irregularidades ambientales relacionadas con el desarrollo inmobiliario Aldea Mayab, ubicado en las inmediaciones de la laguna de Bacalar.\n\nLos denunciantes señalaron que el proyecto contempla departamentos de lujo , con precios cercanos al millón de dólares, y presuntamente carece de las autorizaciones ambientales federales necesarias para su construcción, lo que podría ocasionar afectaciones al equilibrio ecológico , los manglares , la biodiversidad y los recursos naturales del sistema lagunar.\n\nErnesto Sánchez Rodríguez acusó al gobierno municipal de permitir el desarrollo del proyecto y señaló que su construcción se habría realizado con el conocimiento de las autoridades estatales, sin que la población tuviera información suficiente sobre las obras.\n\nEl legislador calificó el caso como parte de lo que denominó el “cártel inmobiliario de Morena” y sostuvo que existen intereses particulares detrás de los desarrollos que, afirmó, ponen en riesgo zonas de importancia ambiental en Quintana Roo.\n\nPor su parte, Priscila Vera Hernández indicó que la falta de permisos federales pondría en duda la legalidad del proyecto y el cumplimiento de las disposiciones de protección ambiental.\n\nExplicó que, mediante la denuncia, solicitaron la intervención inmediata de la Profepa para que inspeccione el desarrollo , determine si existen infracciones a la legislación ambiental y, de ser procedente, ordene su clausura, además de establecer medidas para mitigar y reparar los posibles daños.\n",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:e3838af17a63a20a",
+          "kind": "search",
+          "url": "https://mexico.quadratin.com.mx/clausura-obras-de-proyecto-inmobiliario-en-la-laguna-de-bacalar-qroo/",
+          "title": "Clausura obras de proyecto inmobiliario en La Laguna de Bacalar, QRoo - Quadratín México",
+          "publisher": "Quadratín México",
+          "publishedAt": "2026-12-07T00:49:41.000Z",
+          "fetchedAt": "2026-12-18T21:44:43.830Z",
+          "contentHash": "sha256:0aa99de3e83d5d41fb65470d84cc75fe12ea489ea02a0e41e8cfe12aa4398bc5",
+          "language": null,
+          "query": null,
+          "excerpt": "CIUDAD DE MÉXICO, 6 de diciembre de 2026.- La Procuraduría Federal de Protección al Ambiente (Profepa) informó que, impuso la clausura total temporal de obras y actividades en proceso del proyecto inmobiliario Karma Hotel y Aldea Mayab, ubicado en el municipio de Othón P. Blanco, Quintana Roo.\n\nEsto, debido a que se realizan actividades sin contar con las autorizaciones federales en materia de impacto ambiental y cambio de uso de suelo en terrenos forestales.\n\nDurante la inspección y vigilancia, el 4 de diciembre, se identificaron obras en desarrollo que incluyen 24 edificios con un avance aproximado de 50%, así como una casa club y un muelle.\n\nEstas construcciones forman parte de un proyecto que se desarrolla en un predio de 8.22 hectáreas, en la zona del corredor turístico Xul-Há–Bacalar, donde se deben proteger los ecosistemas costeros y garantizar la conservación del humedal, el manglar y el flujo natural del agua.\n\nEl 5 de abril de 2022, la Secretaría de Medio Ambiente y Recursos Naturales (Semarnat) negó la autorización en materia de impacto ambiental y cambio de uso de suelo en terrenos forestales para el proyecto Karma Hotel, al considerar que la empresa promovente no acreditó que las obras garantizarían la protección del humedal, el manglar y el flujo del agua. También identificó deficiencias en el manejo de residuos.\n\nEntre las observaciones que sustentaron la negativa se encontraba la construcción de plataformas, andadores y un muelle mediante la instalación de 856 pilotes en una zona inundable, sin un estudio integral de la unidad hidrológica que demostrara que ",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:c03457582bd49655",
+          "kind": "search",
+          "url": "https://edit00.jornada.com.mx/2026/12/06/estados/021n1est",
+          "title": "La Jornada: Procuraduría ambiental de QR clausura desarrollo en Bacalar",
+          "publisher": "La Jornada",
+          "publishedAt": "2026-12-06T10:00:00.000Z",
+          "fetchedAt": "2026-12-18T21:44:37.857Z",
+          "contentHash": "sha256:0b600c513627508e545f73fffbc37bcb0554cbfaf43562d22f4956aaa6843c18",
+          "language": null,
+          "query": null,
+          "excerpt": "Bacalar, QR., La Procuraduría de Protección al Ambiente (PPA) de Quintana Roo, clausuró el desarrollo inmobiliario de lujo, Aldea Mayab, ubicado a la orilla de la laguna de Bacalar y antes conocido como Karma Hotel, tras detectar presuntas irregularidades en sus permisos ambientales y de construcción durante las administraciones estatales y municipales anteriores, encabezadas por el actual embajador de México en Canadá, Carlos Joaquín González, y el morenista José Alfredo Contreras Méndez.\n\nEl gobierno de la entidad solicitó la intervención de la Fiscalía General estatal y de la Auditoría Superior del Estado para que investiguen las circunstancias en las que fueron otorgados los permisos, así como las actuaciones administrativas relacionadas con el desarrollo, y determinen las responsabilidades correspondientes.\n\nEn un comunicado, informó que el 5 de abril de 2022 la Secretaría de Medio Ambiente y Recursos Naturales (Semarnat) negó la autorización del proyecto por incumplimientos de diversas disposiciones en materia de protección ambiental. Dicha resolución fue recibida el 8 de junio del mismo año por el gobierno de Joaquín González.\n\nNo obstante, el proyecto fue presentado ante la Secretaría de Ecología y Medio Ambiente en junio de 2022, omitiendo la existencia de dicha negativa y con una superficie distinta.\n\nCon dicha diligencia, el proyecto obtuvo el 12 de septiembre un permiso condicionado para construir un hotel de 56 habitaciones. Lo anterior fue notificado cinco días antes del inicio de la administración actual, encabezada por la gobernadora Mara Lezama.\n\nSin embarg",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:3c2ef0e32b80d8a5",
+          "kind": "search",
+          "url": "https://www.elpuntosobrelai.com/estefania-mercado-exhibe-documentos-de-su-salida-de-karma-hotel-y-exige-replica-a-proceso/",
+          "title": "Estefanía Mercado exhibe documentos de su salida de Karma Hotel y exige réplica a Proceso",
+          "publisher": "El Punto Sobre La i",
+          "publishedAt": "2026-12-06T20:16:47.000Z",
+          "fetchedAt": "2026-12-18T21:44:41.004Z",
+          "contentHash": "sha256:08f6c1dbb98b10736f683ca8eef04c4ec4691681b0b613467838edc771a24f44",
+          "language": null,
+          "query": null,
+          "excerpt": "La presidenta municipal de Playa del Carmen sostiene que vendió la totalidad de sus acciones en febrero de 2020, niega tener vínculos actuales con Aldea Mayab y advierte que evaluará acciones legales contra la revista.\n\nPlaya del Carmen, Quintana Roo.– La controversia por el desarrollo inmobiliario Aldea Mayab, ubicado en Bacalar, tomó un nuevo rumbo luego de que la presidenta municipal de Playa del Carmen, Estefanía Mercado Asencio, presentara documentación notarial y registral para respaldar su deslinde del proyecto y solicitara formalmente su derecho de réplica a la revista Proceso.\n\nLa presidenta municipal rechazó los señalamientos contenidos en el reportaje titulado “Aldea Mayab: El mega condominio de lujo que la alcaldesa de Playa del Carmen esconde en Bacalar”, publicado en la edición de diciembre de 2026.\n\nMercado solicitó que su aclaración sea difundida en un plazo de tres días hábiles, con el mismo espacio, visibilidad y relevancia que recibió la publicación original.\n\n“La revista Proceso insiste en difundir una noticia falsa en la que me presenta como propietaria de Aldea Mayab, un desarrollo en Bacalar”, manifestó.\n\nReconoce que fue propietaria del 50% de Karma Hotel\n\nLa documentación exhibida permite conocer parte de los antecedentes corporativos de Karma Hotel S.A. de C.V., sociedad constituida el 30 de mayo de 2019.\n\nDe acuerdo con los fragmentos del acta de asamblea general extraordinaria del 19 de febrero de 2020, Estefanía Mercado figuraba como accionista con 25 títulos, equivalentes al 50% del capital social de la empresa.\n\nLa misma documentación contiene",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:bfd615a491eb457e",
+          "kind": "search",
+          "url": "https://www.gob.mx/profepa/prensa/clausura-profepa-obras-en-proyecto-inmobiliario-en-la-laguna-de-bacalar-por-carecer-de-autorizacion-ambiental?idiom=es",
+          "title": "Clausura Profepa obras en proyecto inmobiliario en La Laguna de Bacalar, por carecer de autorización ambiental | Procuraduria Federal de Proteccion al Ambiente | Gobierno | gob.mx",
+          "publisher": "Procuraduria Federal de Proteccion al Ambiente",
+          "publishedAt": "2026-12-07T00:13:00.000Z",
+          "fetchedAt": "2026-12-18T21:44:34.696Z",
+          "contentHash": "sha256:ea53c5ff047b8d81990c793b2ff17295e7336573c0565ca3c18d2e60e511e54e",
+          "language": null,
+          "query": null,
+          "excerpt": "La Procuraduría Federal de Protección al Ambiente (Profepa) impuso la clausura total temporal de obras y actividades en proceso del proyecto inmobiliario Karma Hotel y Aldea Mayab, ubicado en el municipio de Othón P. Blanco, Quintana Roo, debido a que se realizan actividades sin contar con las autorizaciones federales en materia de impacto ambiental y cambio de uso de suelo en terrenos forestales.\n\nDurante la inspección y vigilancia este 4 de diciembre se identificaron obras en desarrollo que incluyen 24 edificios con un avance aproximado de 50%, así como una casa club y un muelle. Estas construcciones forman parte de un proyecto que se desarrolla en un predio de 8.22 hectáreas, en la zona del corredor turístico Xul-Há–Bacalar, donde se deben proteger los ecosistemas costeros y garantizar la conservación del humedal, el manglar y el flujo natural del agua.\n\nEl 5 de abril de 2022, la Secretaría de Medio Ambiente y Recursos Naturales (Semarnat) negó la autorización en materia de impacto ambiental y cambio de uso de suelo en terrenos forestales para el proyecto Karma Hotel, al considerar que la empresa promovente no acreditó que las obras garantizarían la protección del humedal, el manglar y el flujo del agua. También identificó deficiencias en el manejo de residuos.\n\nEntre las observaciones que sustentaron la negativa se encontraba la construcción de plataformas, andadores y un muelle mediante la instalación de 856 pilotes en una zona inundable, sin un estudio integral de la unidad hidrológica que demostrara que estas estructuras permitirían conservar el flujo subterráneo y p",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        }
+      ],
+      "findings": [
+        {
+          "findingId": "find:2b05aa668555bf83",
+          "statement": "Profepa imposed a total temporary closure of works and activities at the Karma Hotel and Aldea Mayab real-estate project in Othón P. Blanco, Quintana Roo, because activities were being carried out without federal authorizations for environmental impact and change of land use on forest land.",
+          "sourceIds": [
+            "deepseek:bfd615a491eb457e",
+            "deepseek:e3838af17a63a20a"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:44022199745c0abf",
+          "statement": "During the December 4, 2026 inspection, Profepa identified 24 buildings about 50% complete, plus a clubhouse and a dock, on an 8.22-hectare site in the Xul-Há–Bacalar tourism corridor where coastal ecosystems, wetland, mangrove and natural water flow must be protected.",
+          "sourceIds": [
+            "deepseek:bfd615a491eb457e",
+            "deepseek:e3838af17a63a20a"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:92d34e3995b0afbf",
+          "statement": "Semarnat denied the environmental impact and forest land-use authorization for Karma Hotel on April 5, 2022, finding the developer did not prove the works would protect the wetland, mangrove and water flow, and identified waste-management deficiencies; the denial cited platforms, walkways and a dock built with 856 pilings in a flood-prone area without an integral hydrological study.",
+          "sourceIds": [
+            "deepseek:bfd615a491eb457e",
+            "deepseek:e3838af17a63a20a"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:ed00e44b33164f2a",
+          "statement": "Despite the 2022 federal denial, 24 buildings comprising 72 apartments are reported completed as a first phase, with another 24 buildings under construction, and the establishment already has occupied apartments and units used for temporary lodging.",
+          "sourceIds": [
+            "deepseek:bfd615a491eb457e",
+            "deepseek:e3838af17a63a20a"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:f02cc6a4d7e82539",
+          "statement": "On September 12, 2022, Quintana Roo's Secretaría de Ecología y Medio Ambiente granted a conditional environmental impact authorization for Karma Hotel covering 1.595 hectares, warning that noncompliance with mitigation measures, flora and fauna rescue programs, or local ecological zoning criteria (UGA 29 and 30) could lead to revocation.",
+          "sourceIds": [
+            "deepseek:bfd615a491eb457e",
+            "deepseek:e3838af17a63a20a"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:08ba79d08d6aa057",
+          "statement": "Quintana Roo's state environmental prosecutor (PPA) closed Aldea Mayab on December 3, 2026, and the state government asked the state Attorney General's Office and the Superior Audit Office to investigate how permits were granted; the state said Semarnat's April 5, 2022 denial was received June 8, 2022 by the prior administration, yet the project was presented to the state environment secretariat in June 2022 omitting that denial and with a different surface area.",
+          "sourceIds": [
+            "deepseek:c03457582bd49655"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:68b4ec9443ec1546",
+          "statement": "Between September 2022 and January 2025, the Bacalar municipal government issued construction licenses for a housing project, subdivision authorizations in two fractions and regularization licenses, expanding the built area without linking them to the Semarnat denial or the project's environmental authorization; on September 4, 2024 the developer applied to Sedetus to convert the original Karma Hotel into Aldea Mayab, a new proposal of 144 homes.",
+          "sourceIds": [
+            "deepseek:c03457582bd49655"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:62b09e410f4ae6ed",
+          "statement": "Federal PAN legislators Ernesto Sánchez Rodríguez and Priscila Vera Hernández filed a complaint with Profepa against the Playa del Carmen municipal administration over alleged environmental irregularities at Aldea Mayab near the Bacalar lagoon, saying the project lacks required federal environmental authorizations and asking Profepa to inspect, determine infractions, order closure if warranted, and set mitigation and repair measures.",
+          "sourceIds": [
+            "deepseek:2bca519db4fb31e3"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:a37a7cc15763b24a",
+          "statement": "Playa del Carmen mayor Estefanía Mercado presented notarial and registry documents to support her disassociation from Aldea Mayab, saying she sold all her shares in Karma Hotel on February 19, 2020 and had no role in the environmental permits; the documents show she held 25 shares (50% of capital) and that after the sale the shareholders were Jacopo Lincetto (60%) and Alejandro Miguel de Anda Agnesi (40%).",
+          "sourceIds": [
+            "deepseek:3c2ef0e32b80d8a5"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:e318d538450558eb",
+          "statement": "Quintana Roo accumulates more than 190 records of irregular real-estate developments and about 1,000 investigation files for real-estate fraud opened by the state Attorney General's Office in 2026, concentrated in Playa del Carmen, Cancún and Tulum; Sedetus head José Alberto Alonso Ovando said at least 121 irregular developments have been identified, mainly in Tulum, Isla Mujeres, Playa del Carmen and Cancún.",
+          "sourceIds": [
+            "deepseek:d255a27d299caa70"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:ea884f6658453704",
+          "statement": "Recurring practices reported by the Fiscalía, Sedetus and AMPI include pre-selling units without permits, construction or land-use licenses; selling the same land to more than one buyer; payments to personal accounts or to companies other than the contracting party; use of intermediaries without a Sedetus state license; and contracts with clauses disclaiming responsibility for water, drainage and electricity service.",
+          "sourceIds": [
+            "deepseek:d255a27d299caa70"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:07f92775f0626d9c",
+          "statement": "The Benito Juárez municipal government closed nine irregular real-estate developments in 2026, four of whose sites were secured by the state Attorney General's Office for operating without subdivision licenses or corresponding authorizations; fines exceeded 2 million pesos and nearly all cases led to complaints before the Fiscalía.",
+          "sourceIds": [
+            "deepseek:d255a27d299caa70"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:f42ca743b9f1feff",
+          "statement": "Among the closed developments were Privadas Tolteca and Azteca in Supermanzana 106, where 44 residential lots were marketed without permits; both were identified through social media monitoring, where two macrolots of 22 lots each were promoted with payment facilities and advance-payment requests.",
+          "sourceIds": [
+            "deepseek:d255a27d299caa70"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:904097312e2eddc4",
+          "statement": "In November 2026, Sedetus published a list of 18 developments lacking required opinions, certificates, permits and authorizations and asked the public not to buy, promise to buy or rent in them; named developments include Gran Ciudad Mujeres, Gran Isla Continental, Costa Continental, Isla Continental, Bahía Continental, Casa Continental, Bugambilias Continental, Fraccionamiento Yahweh, Hacienda La Esperanza, Colonia Altamar, Valles del Ramal, Los Sauces, Jardines Pandora, Villa Maryvalle and Privada El Diamante.",
+          "sourceIds": [
+            "deepseek:d255a27d299caa70"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:4a688e4290644fd6",
+          "statement": "In late October 2026, Sedetus and the Playa del Carmen municipal government said two developments offered in the municipality, Aldea Calakmul and La Ceiba, lack required opinions, certificates, permits and authorizations and asked the public not to buy, promise to buy or rent in them.",
+          "sourceIds": [
+            "deepseek:d255a27d299caa70"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        },
+        {
+          "findingId": "find:10c60ac6a6a61332",
+          "statement": "Over five years, Sedetus identified 28 irregular developments in southern Quintana Roo: 18 in Othón P. Blanco, nine in Bacalar and one in Felipe Carrillo Puerto, including Villa Tikal, Imkani, Vive Tierra, Sanctum Vila, Pueblo Morebi, Ichkabal Villas, Sayab Bacalar, Arrivee Bacalar, Jaal Ja', Eco Maya, Saasil Há and Residencial Xul-Há.",
+          "sourceIds": [
+            "deepseek:d255a27d299caa70"
+          ],
+          "observedAt": "2026-12-18T21:47:26.524Z"
+        }
+      ],
+      "gaps": [],
+      "coverage": {
+        "queries": 1,
+        "sourcesConsidered": 6,
+        "sourcesKept": 6,
+        "truncated": false
+      },
+      "cost": {
+        "costUsd": 0.030337278,
+        "providerCalls": 17,
+        "wallSeconds": 175.172
+      },
+      "error": null
+    }
+  },
+  "companion": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "market-intelligence/1",
+      "kind": "market_intelligence",
+      "researchResultDigest": "sha256:228aa2a8ac472fa6c5b6330801cf23678bf7f78d0256df463f89fc9cf0fe209c",
+      "assignment": {
+        "identity": {
+          "tenantId": "cust_disposable_intake",
+          "siteId": "site_disposable_intake",
+          "runId": "run_replay_corpus_disposable"
+        },
+        "question": "What, if anything, changed in the risks facing prospective land buyers in Quintana Roo, and what practical decisions could the evidence support?",
+        "purpose": "market",
+        "profile": {
+          "revision": 1,
+          "hash": "sha256:4465a58b390578ee11744b3b7a790a7c984573bc07a4f73d88762c2070f3b34f"
+        },
+        "scope": {
+          "market": "Quintana Roo",
+          "geography": "Quintana Roo, Mexico"
+        },
+        "queryConstraints": {
+          "market": "Quintana Roo",
+          "city": null,
+          "neighborhoods": [],
+          "topics": [
+            "prospective land buyers"
+          ],
+          "languages": [
+            "es",
+            "en"
+          ]
+        },
+        "time": {
+          "from": "2026-11-30T17:53:31.000Z",
+          "to": "2026-12-07T17:53:31.000Z",
+          "asOf": "2026-12-18T21:44:31.330Z"
+        }
+      },
+      "investigation": {
+        "id": "inv_e32d41a6102295d1",
+        "status": "report",
+        "outcome": "findings",
+        "stopReason": null,
+        "rounds": 10,
+        "unresolvedQuestions": [
+          "The outcome of the state Attorney General's Office and Superior Audit Office investigations into how permits were granted for Aldea Mayab is not yet reported.",
+          "Whether Profepa's administrative proceeding will result in sanctions or additional measures beyond the temporary closure is not yet determined.",
+          "The response of Proceso magazine to the mayor's right-of-reply request and any further evidence on her alleged links to the project is not reported."
+        ]
+      },
+      "report": {
+        "outcome": "findings",
+        "findings": [
+          {
+            "findingId": "mkt_find:19a9e9a85b8ed001b7967cca",
+            "statement": "Profepa imposed a total temporary closure of works and activities at the Karma Hotel and Aldea Mayab real-estate project in Othón P. Blanco, Quintana Roo, because activities were being carried out without federal authorizations for environmental impact and change of land use on forest land.",
+            "whatChanged": "A federal environmental enforcement action (total temporary closure) was imposed on an active real-estate project in the Xul-Há–Bacalar tourism corridor.",
+            "affectedSegments": [
+              "Prospective land buyers in Othón P. Blanco / Bacalar corridor",
+              "Aldea Mayab / Karma Hotel project"
+            ],
+            "confidence": "high",
+            "sourceRefs": [
+              "ev_6c617b573e9fad93",
+              "ev_2098d851da092b55"
+            ],
+            "support": [
+              {
+                "ref": "ev_6c617b573e9fad93",
+                "sourceId": "deepseek:bfd615a491eb457e",
+                "url": "https://www.gob.mx/profepa/prensa/clausura-profepa-obras-en-proyecto-inmobiliario-en-la-laguna-de-bacalar-por-carecer-de-autorizacion-ambiental?idiom=es",
+                "contentHash": "sha256:ea53c5ff047b8d81990c793b2ff17295e7336573c0565ca3c18d2e60e511e54e",
+                "quote": "La Procuraduría Federal de Protección al Ambiente (Profepa) impuso la clausura total temporal de obras y actividades en proceso del proyecto inmobiliario Karma Hotel y Aldea Mayab, ubicado en el municipio de Othón P. Blanco, Quintana Roo, debido a que se realizan actividades sin contar con las autorizaciones federales en materia de impacto ambiental y cambio de uso de suelo en terrenos forestales.",
+                "quoteDigest": "sha256:83484ab67358259c074bfc09232e5bc77216a229b23c0334da8e73a5069d56fa",
+                "start": 0,
+                "end": 400,
+                "origin": "Profepa",
+                "role": "issuer"
+              },
+              {
+                "ref": "ev_2098d851da092b55",
+                "sourceId": "deepseek:e3838af17a63a20a",
+                "url": "https://mexico.quadratin.com.mx/clausura-obras-de-proyecto-inmobiliario-en-la-laguna-de-bacalar-qroo/",
+                "contentHash": "sha256:0aa99de3e83d5d41fb65470d84cc75fe12ea489ea02a0e41e8cfe12aa4398bc5",
+                "quote": "La Procuraduría Federal de Protección al Ambiente (Profepa) informó que, impuso la clausura total temporal de obras y actividades en proceso del proyecto inmobiliario Karma Hotel y Aldea Mayab, ubicado en el municipio de Othón P. Blanco, Quintana Roo.",
+                "quoteDigest": "sha256:40f743c37ed1e0f683fc94b9f196d75e254267591c54204f58ac49d4e80087c7",
+                "start": 43,
+                "end": 294,
+                "origin": "Profepa",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:4f18f4972320f086d5fb098f",
+            "statement": "During the December 4, 2026 inspection, Profepa identified 24 buildings about 50% complete, plus a clubhouse and a dock, on an 8.22-hectare site in the Xul-Há–Bacalar tourism corridor where coastal ecosystems, wetland, mangrove and natural water flow must be protected.",
+            "whatChanged": "Federal inspectors documented substantial construction already in progress on a site subject to wetland and mangrove protection requirements.",
+            "affectedSegments": [
+              "Xul-Há–Bacalar tourism corridor",
+              "Aldea Mayab / Karma Hotel project"
+            ],
+            "confidence": "high",
+            "sourceRefs": [
+              "ev_6c617b573e9fad93",
+              "ev_2098d851da092b55"
+            ],
+            "support": [
+              {
+                "ref": "ev_6c617b573e9fad93",
+                "sourceId": "deepseek:bfd615a491eb457e",
+                "url": "https://www.gob.mx/profepa/prensa/clausura-profepa-obras-en-proyecto-inmobiliario-en-la-laguna-de-bacalar-por-carecer-de-autorizacion-ambiental?idiom=es",
+                "contentHash": "sha256:ea53c5ff047b8d81990c793b2ff17295e7336573c0565ca3c18d2e60e511e54e",
+                "quote": "Durante la inspección y vigilancia este 4 de diciembre se identificaron obras en desarrollo que incluyen 24 edificios con un avance aproximado de 50%, así como una casa club y un muelle. Estas construcciones forman parte de un proyecto que se desarrolla en un predio de 8.22 hectáreas, en la zona del corredor turístico Xul-Há–Bacalar, donde se deben proteger los ecosistemas costeros y garantizar la conservación del humedal, el manglar y el flujo natural del agua.",
+                "quoteDigest": "sha256:634ea74456d4e297da80452efac0102ecad7515147145c91ec663839385d664c",
+                "start": 402,
+                "end": 868,
+                "origin": "Profepa",
+                "role": "issuer"
+              },
+              {
+                "ref": "ev_2098d851da092b55",
+                "sourceId": "deepseek:e3838af17a63a20a",
+                "url": "https://mexico.quadratin.com.mx/clausura-obras-de-proyecto-inmobiliario-en-la-laguna-de-bacalar-qroo/",
+                "contentHash": "sha256:0aa99de3e83d5d41fb65470d84cc75fe12ea489ea02a0e41e8cfe12aa4398bc5",
+                "quote": "Durante la inspección y vigilancia, el 4 de diciembre, se identificaron obras en desarrollo que incluyen 24 edificios con un avance aproximado de 50%, así como una casa club y un muelle.",
+                "quoteDigest": "sha256:5ea1a6f694a9e83a95e598a1c987329d3feb098a8f4945f75379cb30b2a4448d",
+                "start": 465,
+                "end": 651,
+                "origin": "Profepa",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:2713c96350f11289fcb5a93e",
+            "statement": "Semarnat denied the environmental impact and forest land-use authorization for Karma Hotel on April 5, 2022, finding the developer did not prove the works would protect the wetland, mangrove and water flow, and identified waste-management deficiencies; the denial cited platforms, walkways and a dock built with 856 pilings in a flood-prone area without an integral hydrological study.",
+            "whatChanged": "A prior federal denial of environmental authorization is documented as the basis for the current enforcement action.",
+            "affectedSegments": [
+              "Aldea Mayab / Karma Hotel project",
+              "Prospective land buyers in Bacalar corridor"
+            ],
+            "confidence": "high",
+            "sourceRefs": [
+              "ev_6c617b573e9fad93",
+              "ev_2098d851da092b55"
+            ],
+            "support": [
+              {
+                "ref": "ev_6c617b573e9fad93",
+                "sourceId": "deepseek:bfd615a491eb457e",
+                "url": "https://www.gob.mx/profepa/prensa/clausura-profepa-obras-en-proyecto-inmobiliario-en-la-laguna-de-bacalar-por-carecer-de-autorizacion-ambiental?idiom=es",
+                "contentHash": "sha256:ea53c5ff047b8d81990c793b2ff17295e7336573c0565ca3c18d2e60e511e54e",
+                "quote": "El 5 de abril de 2022, la Secretaría de Medio Ambiente y Recursos Naturales (Semarnat) negó la autorización en materia de impacto ambiental y cambio de uso de suelo en terrenos forestales para el proyecto Karma Hotel, al considerar que la empresa promovente no acreditó que las obras garantizarían la protección del humedal, el manglar y el flujo del agua. También identificó deficiencias en el manejo de residuos.",
+                "quoteDigest": "sha256:071d7b7ee4fed371b6be103d9b287e631fc097ff75c22757514d9c5d08b92384",
+                "start": 870,
+                "end": 1284,
+                "origin": "Profepa",
+                "role": "issuer"
+              },
+              {
+                "ref": "ev_2098d851da092b55",
+                "sourceId": "deepseek:e3838af17a63a20a",
+                "url": "https://mexico.quadratin.com.mx/clausura-obras-de-proyecto-inmobiliario-en-la-laguna-de-bacalar-qroo/",
+                "contentHash": "sha256:0aa99de3e83d5d41fb65470d84cc75fe12ea489ea02a0e41e8cfe12aa4398bc5",
+                "quote": "Entre las observaciones que sustentaron la negativa se encontraba la construcción de plataformas, andadores y un muelle mediante la instalación de 856 pilotes en una zona inundable, sin un estudio integral de la unidad hidrológica que demostrara que estas estructuras permitirían conservar el flujo subterráneo y proteger los ejemplares de mangle cercanos.",
+                "quoteDigest": "sha256:cbf133a2399a6088d264b573a1fc989c1af54ecd02584da7008a30422e458f0b",
+                "start": 1350,
+                "end": 1706,
+                "origin": "Profepa",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:a860c194d56cb5c8ed5d5785",
+            "statement": "Despite the 2022 federal denial, 24 buildings comprising 72 apartments are reported completed as a first phase, with another 24 buildings under construction, and the establishment already has occupied apartments and units used for temporary lodging.",
+            "whatChanged": "Construction and occupancy proceeded despite the federal denial, creating exposure for buyers of units in an unlicensed project.",
+            "affectedSegments": [
+              "Aldea Mayab / Karma Hotel project",
+              "Prospective buyers of units in the project"
+            ],
+            "confidence": "high",
+            "sourceRefs": [
+              "ev_6c617b573e9fad93",
+              "ev_2098d851da092b55"
+            ],
+            "support": [
+              {
+                "ref": "ev_6c617b573e9fad93",
+                "sourceId": "deepseek:bfd615a491eb457e",
+                "url": "https://www.gob.mx/profepa/prensa/clausura-profepa-obras-en-proyecto-inmobiliario-en-la-laguna-de-bacalar-por-carecer-de-autorizacion-ambiental?idiom=es",
+                "contentHash": "sha256:ea53c5ff047b8d81990c793b2ff17295e7336573c0565ca3c18d2e60e511e54e",
+                "quote": "Pese a la negativa de autorización, actualmente se reportan 24 edificios concluidos como parte de una primera fase, que suman 72 departamentos, además de otros 24 edificios en proceso de construcción. El establecimiento ya tiene departamentos ocupados y unidades destinadas al hospedaje temporal.",
+                "quoteDigest": "sha256:3ac66e495639c9ba7b6c8828eefbcd56ba27fae36c51287373cf18f71e7fe04e",
+                "start": 1644,
+                "end": 1940,
+                "origin": "Profepa",
+                "role": "issuer"
+              },
+              {
+                "ref": "ev_2098d851da092b55",
+                "sourceId": "deepseek:e3838af17a63a20a",
+                "url": "https://mexico.quadratin.com.mx/clausura-obras-de-proyecto-inmobiliario-en-la-laguna-de-bacalar-qroo/",
+                "contentHash": "sha256:0aa99de3e83d5d41fb65470d84cc75fe12ea489ea02a0e41e8cfe12aa4398bc5",
+                "quote": "Pese a la negativa de autorización, actualmente se reportan 24 edificios concluidos como parte de una primera fase, que suman 72 departamentos, además de otros 24 edificios en proceso de construcción. El establecimiento ya tiene departamentos ocupados y unidades destinadas al hospedaje temporal.",
+                "quoteDigest": "sha256:3ac66e495639c9ba7b6c8828eefbcd56ba27fae36c51287373cf18f71e7fe04e",
+                "start": 1708,
+                "end": 2004,
+                "origin": "Profepa",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:704a8804fa89edd49301ec4d",
+            "statement": "On September 12, 2022, Quintana Roo's Secretaría de Ecología y Medio Ambiente granted a conditional environmental impact authorization for Karma Hotel covering 1.595 hectares, warning that noncompliance with mitigation measures, flora and fauna rescue programs, or local ecological zoning criteria (UGA 29 and 30) could lead to revocation.",
+            "whatChanged": "A state conditional authorization coexists with the federal denial, creating a conflicting-permit situation for the project.",
+            "affectedSegments": [
+              "Aldea Mayab / Karma Hotel project"
+            ],
+            "confidence": "high",
+            "sourceRefs": [
+              "ev_6c617b573e9fad93",
+              "ev_2098d851da092b55"
+            ],
+            "support": [
+              {
+                "ref": "ev_6c617b573e9fad93",
+                "sourceId": "deepseek:bfd615a491eb457e",
+                "url": "https://www.gob.mx/profepa/prensa/clausura-profepa-obras-en-proyecto-inmobiliario-en-la-laguna-de-bacalar-por-carecer-de-autorizacion-ambiental?idiom=es",
+                "contentHash": "sha256:ea53c5ff047b8d81990c793b2ff17295e7336573c0565ca3c18d2e60e511e54e",
+                "quote": "Cabe agregar que el 12 de septiembre de 2022 la Secretaría de Ecología y Medio Ambiente de Quintana Roo otorgó una “autorización condicionada en materia de impacto ambiental para la preparación, construcción y operación del proyecto Karma Hotel”, para aprovechar 1.595 hectáreas, misma que señala: “El incumplimiento de las medidas de mitigación, programas de rescate de flora y fauna, criterios del Programa de Ordenamiento Ecológico Local (UGA 29 y 30) o cualquier condicionante establecida puede motivar la revocación de la autorización”.",
+                "quoteDigest": "sha256:4cc0769d9ae1956b3e638a1f4258893e815ae3a2e2a8fd1ad83cb5e90af98e26",
+                "start": 1942,
+                "end": 2483,
+                "origin": "Profepa",
+                "role": "issuer"
+              },
+              {
+                "ref": "ev_2098d851da092b55",
+                "sourceId": "deepseek:e3838af17a63a20a",
+                "url": "https://mexico.quadratin.com.mx/clausura-obras-de-proyecto-inmobiliario-en-la-laguna-de-bacalar-qroo/",
+                "contentHash": "sha256:0aa99de3e83d5d41fb65470d84cc75fe12ea489ea02a0e41e8cfe12aa4398bc5",
+                "quote": "Cabe agregar que el 12 de septiembre de 2022 la Secretaría de Ecología y Medio Ambiente de Quintana Roo otorgó una “autorización condicionada en materia de impacto ambiental para la preparación, construcción y operación del proyecto Karma Hotel”, para aprovechar 1.595 hectáreas",
+                "quoteDigest": "sha256:6e6e1b3a4b0e2e76df30c06bd1af114c6acd413dc766513fc9d400f5171459d3",
+                "start": 2006,
+                "end": 2284,
+                "origin": "Profepa",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:4c2cb50c7e184de2f064d405",
+            "statement": "Quintana Roo's state environmental prosecutor (PPA) closed Aldea Mayab on December 3, 2026, and the state government asked the state Attorney General's Office and the Superior Audit Office to investigate how permits were granted; the state said Semarnat's April 5, 2022 denial was received June 8, 2022 by the prior administration, yet the project was presented to the state environment secretariat in June 2022 omitting that denial and with a different surface area.",
+            "whatChanged": "A state-level closure and referral for criminal and audit investigation of permit issuance occurred, expanding legal exposure beyond the federal action.",
+            "affectedSegments": [
+              "Aldea Mayab / Aldea Mayab project",
+              "Prospective land buyers in Bacalar"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_99b2ed0d180800cc"
+            ],
+            "support": [
+              {
+                "ref": "ev_99b2ed0d180800cc",
+                "sourceId": "deepseek:c03457582bd49655",
+                "url": "https://edit00.jornada.com.mx/2026/12/06/estados/021n1est",
+                "contentHash": "sha256:0b600c513627508e545f73fffbc37bcb0554cbfaf43562d22f4956aaa6843c18",
+                "quote": "La Procuraduría de Protección al Ambiente (PPA) de Quintana Roo, clausuró el desarrollo inmobiliario de lujo, Aldea Mayab, ubicado a la orilla de la laguna de Bacalar y antes conocido como Karma Hotel, tras detectar presuntas irregularidades en sus permisos ambientales y de construcción durante las administraciones estatales y municipales anteriores",
+                "quoteDigest": "sha256:0740dfb90a0c937338df4bf3871bbfe783c8101db3f2c64414f7e3aee009777b",
+                "start": 14,
+                "end": 365,
+                "origin": "Gobierno de Quintana Roo",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_99b2ed0d180800cc",
+                "sourceId": "deepseek:c03457582bd49655",
+                "url": "https://edit00.jornada.com.mx/2026/12/06/estados/021n1est",
+                "contentHash": "sha256:0b600c513627508e545f73fffbc37bcb0554cbfaf43562d22f4956aaa6843c18",
+                "quote": "El gobierno de la entidad solicitó la intervención de la Fiscalía General estatal y de la Auditoría Superior del Estado para que investiguen las circunstancias en las que fueron otorgados los permisos, así como las actuaciones administrativas relacionadas con el desarrollo, y determinen las responsabilidades correspondientes.",
+                "quoteDigest": "sha256:051ab9014403347b141baac2a36ad4589ce79663b1f6bc18129851c0b2dd880c",
+                "start": 496,
+                "end": 823,
+                "origin": "Gobierno de Quintana Roo",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_99b2ed0d180800cc",
+                "sourceId": "deepseek:c03457582bd49655",
+                "url": "https://edit00.jornada.com.mx/2026/12/06/estados/021n1est",
+                "contentHash": "sha256:0b600c513627508e545f73fffbc37bcb0554cbfaf43562d22f4956aaa6843c18",
+                "quote": "No obstante, el proyecto fue presentado ante la Secretaría de Ecología y Medio Ambiente en junio de 2022, omitiendo la existencia de dicha negativa y con una superficie distinta.",
+                "quoteDigest": "sha256:0bd194871ab2b76ad686d6164223771e5920bbb726062c7fc030791d09bb39fa",
+                "start": 1153,
+                "end": 1331,
+                "origin": "Gobierno de Quintana Roo",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:054b497642a2f211a4d55f13",
+            "statement": "Between September 2022 and January 2025, the Bacalar municipal government issued construction licenses for a housing project, subdivision authorizations in two fractions and regularization licenses, expanding the built area without linking them to the Semarnat denial or the project's environmental authorization; on September 4, 2024 the developer applied to Sedetus to convert the original Karma Hotel into Aldea Mayab, a new proposal of 144 homes.",
+            "whatChanged": "Municipal permits were issued for a housing project inconsistent with the original hotel authorization, and the project was re-presented as a 144-home development.",
+            "affectedSegments": [
+              "Aldea Mayab / Karma Hotel project",
+              "Bacalar municipality"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_99b2ed0d180800cc"
+            ],
+            "support": [
+              {
+                "ref": "ev_99b2ed0d180800cc",
+                "sourceId": "deepseek:c03457582bd49655",
+                "url": "https://edit00.jornada.com.mx/2026/12/06/estados/021n1est",
+                "contentHash": "sha256:0b600c513627508e545f73fffbc37bcb0554cbfaf43562d22f4956aaa6843c18",
+                "quote": "entre septiembre de 2022 y enero de 2025, el ayuntamiento de Bacalar, presidido por Contreras Méndez (quien fue relecto para el periodo actual), otorgó licencias de construcción para un proyecto habitacional, autorizaciones de subdivisión en dos fracciones y licencias por regularización, ampliando la superficie construida; todo ello sin vincularlas con la negativa de la Semarnat, ni con la autorización ambiental del desarrollo inmobiliario.",
+                "quoteDigest": "sha256:f46632a8c642a661cee0fad56f7a3db1ac44ec49236d43dc00167b6b0833d0ad",
+                "start": 1603,
+                "end": 2047,
+                "origin": "Gobierno de Quintana Roo",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_99b2ed0d180800cc",
+                "sourceId": "deepseek:c03457582bd49655",
+                "url": "https://edit00.jornada.com.mx/2026/12/06/estados/021n1est",
+                "contentHash": "sha256:0b600c513627508e545f73fffbc37bcb0554cbfaf43562d22f4956aaa6843c18",
+                "quote": "Finalmente, el 4 de septiembre de 2024, la desarrolladora presentó ante la Secretaría de Desarrollo Territorial Urbano Sustentable una solicitud para transformar el proyecto originalmente concebido como Karma Hotel en un desarrollo llamado Aldea Mayab; una nueva propuesta de 144 viviendas, y con características ajenas al plan original.",
+                "quoteDigest": "sha256:039cb107e38a7c93675b579a1dd07b18699817ea595c307918a12c02ddd7baf1",
+                "start": 2049,
+                "end": 2386,
+                "origin": "Gobierno de Quintana Roo",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:581163f8cab1c6233b29ca74",
+            "statement": "Federal PAN legislators Ernesto Sánchez Rodríguez and Priscila Vera Hernández filed a complaint with Profepa against the Playa del Carmen municipal administration over alleged environmental irregularities at Aldea Mayab near the Bacalar lagoon, saying the project lacks required federal environmental authorizations and asking Profepa to inspect, determine infractions, order closure if warranted, and set mitigation and repair measures.",
+            "whatChanged": "A federal political complaint added pressure for federal inspection of the project.",
+            "affectedSegments": [
+              "Aldea Mayab / Karma Hotel project",
+              "Playa del Carmen municipal administration"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_b8104c8aaad22962"
+            ],
+            "support": [
+              {
+                "ref": "ev_b8104c8aaad22962",
+                "sourceId": "deepseek:2bca519db4fb31e3",
+                "url": "https://www.poresto.com:443/quintana-roo/chetumal/2026/12/4/denuncian-panistas-estefania-mercado-impulsar-aldea-mayab-bacalar.html",
+                "contentHash": "sha256:41dd2f2d0d5ce0a5776d7d0f0f1ba7ad929c68ca107d4800a201c6610b77ad27",
+                "quote": "El diputado federal del PAN , Ernesto Sánchez Rodríguez , y Priscila Vera Hernández , coordinadora nacional de Medio Ambiente del Comité Ejecutivo Nacional de ese partido, presentaron una denuncia ante la Procuraduría Federal de Protección al Ambiente (Profepa) contra la administración municipal de Playa del Carmen, por presuntas irregularidades ambientales relacionadas con el desarrollo inmobiliario Aldea Mayab, ubicado en las inmediaciones de la laguna de Bacalar.",
+                "quoteDigest": "sha256:c4812e9723b9e1caf85e794903623d581c423c184babea4fc09d195fb8604129",
+                "start": 0,
+                "end": 470,
+                "origin": "PAN legislators",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_b8104c8aaad22962",
+                "sourceId": "deepseek:2bca519db4fb31e3",
+                "url": "https://www.poresto.com:443/quintana-roo/chetumal/2026/12/4/denuncian-panistas-estefania-mercado-impulsar-aldea-mayab-bacalar.html",
+                "contentHash": "sha256:41dd2f2d0d5ce0a5776d7d0f0f1ba7ad929c68ca107d4800a201c6610b77ad27",
+                "quote": "Explicó que, mediante la denuncia, solicitaron la intervención inmediata de la Profepa para que inspeccione el desarrollo , determine si existen infracciones a la legislación ambiental y, de ser procedente, ordene su clausura, además de establecer medidas para mitigar y reparar los posibles daños.",
+                "quoteDigest": "sha256:387368ec09a011a9316e21e1d62b1f8c6308d005825962991dda52f094d485e4",
+                "start": 1529,
+                "end": 1827,
+                "origin": "PAN legislators",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:e4be4ffcb0f8290d514d16f4",
+            "statement": "Playa del Carmen mayor Estefanía Mercado presented notarial and registry documents to support her disassociation from Aldea Mayab, saying she sold all her shares in Karma Hotel on February 19, 2020 and had no role in the environmental permits; the documents show she held 25 shares (50% of capital) and that after the sale the shareholders were Jacopo Lincetto (60%) and Alejandro Miguel de Anda Agnesi (40%).",
+            "whatChanged": "The mayor publicly disputed reports linking her to the project, producing corporate documents on her exit from Karma Hotel.",
+            "affectedSegments": [
+              "Aldea Mayab / Karma Hotel project",
+              "Playa del Carmen municipal government"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_4ecf428c9d587d0d"
+            ],
+            "support": [
+              {
+                "ref": "ev_4ecf428c9d587d0d",
+                "sourceId": "deepseek:3c2ef0e32b80d8a5",
+                "url": "https://www.elpuntosobrelai.com/estefania-mercado-exhibe-documentos-de-su-salida-de-karma-hotel-y-exige-replica-a-proceso/",
+                "contentHash": "sha256:08f6c1dbb98b10736f683ca8eef04c4ec4691681b0b613467838edc771a24f44",
+                "quote": "De acuerdo con los fragmentos del acta de asamblea general extraordinaria del 19 de febrero de 2020, Estefanía Mercado figuraba como accionista con 25 títulos, equivalentes al 50% del capital social de la empresa.",
+                "quoteDigest": "sha256:c0e0c0ce7dca5450be5448f43cd750e60587c5a0cd829b95d161e5eb63566630",
+                "start": 1354,
+                "end": 1567,
+                "origin": "Estefanía Mercado (documentos exhibidos)",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_4ecf428c9d587d0d",
+                "sourceId": "deepseek:3c2ef0e32b80d8a5",
+                "url": "https://www.elpuntosobrelai.com/estefania-mercado-exhibe-documentos-de-su-salida-de-karma-hotel-y-exige-replica-a-proceso/",
+                "contentHash": "sha256:08f6c1dbb98b10736f683ca8eef04c4ec4691681b0b613467838edc771a24f44",
+                "quote": "“En 2019 ayudé a fundar Karma Hotel. El 19 de febrero de 2020 vendí todas mis acciones y dejé de ser socia, más de cuatro años antes de asumir la Presidencia Municipal”, precisó.",
+                "quoteDigest": "sha256:15e30de4b30c917de9907ba966f358bc056a2ee330589f040b491738652ef6b1",
+                "start": 1704,
+                "end": 1882,
+                "origin": "Estefanía Mercado",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_4ecf428c9d587d0d",
+                "sourceId": "deepseek:3c2ef0e32b80d8a5",
+                "url": "https://www.elpuntosobrelai.com/estefania-mercado-exhibe-documentos-de-su-salida-de-karma-hotel-y-exige-replica-a-proceso/",
+                "contentHash": "sha256:08f6c1dbb98b10736f683ca8eef04c4ec4691681b0b613467838edc771a24f44",
+                "quote": "Tras las operaciones asentadas en el acta, la composición accionaria quedó integrada por Jacopo Lincetto, con el 60%, y Alejandro Miguel de Anda Agnesi, con el 40%.",
+                "quoteDigest": "sha256:8cb8599bdbfe6f5a05c45e974b1e137cefa63df6b322dd20169f4681783037d9",
+                "start": 1884,
+                "end": 2048,
+                "origin": "Estefanía Mercado (documentos exhibidos)",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:bc6d75f8aed3455837efa2cc",
+            "statement": "Quintana Roo accumulates more than 190 records of irregular real-estate developments and about 1,000 investigation files for real-estate fraud opened by the state Attorney General's Office in 2026, concentrated in Playa del Carmen, Cancún and Tulum; Sedetus head José Alberto Alonso Ovando said at least 121 irregular developments have been identified, mainly in Tulum, Isla Mujeres, Playa del Carmen and Cancún.",
+            "whatChanged": "State authorities reported a large inventory of irregular developments and fraud investigations across Quintana Roo in 2026.",
+            "affectedSegments": [
+              "Prospective land buyers in Quintana Roo",
+              "Playa del Carmen, Cancún, Tulum, Isla Mujeres"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_abe869ed219f9d05"
+            ],
+            "support": [
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "Quintana Roo acumula más de 190 registros de desarrollos inmobiliarios irregulares y mil carpetas de investigación por fraude inmobiliario abiertas por la Fiscalía General del Estado en lo que va del 2026. Playa del Carmen, Cancún y Tulum concentran la mayoría de los casos, de acuerdo con la propia dependencia.",
+                "quoteDigest": "sha256:6d738a48e6f8c225c7bfeb20e90e2eeb5c17487633873b7eb39248834408fda7",
+                "start": 0,
+                "end": 312,
+                "origin": "Fiscalía General del Estado de Quintana Roo",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "Por su parte, el titular de la Secretaría de Desarrollo Territorial Urbano Sustentable (Sedetus), José Alberto Alonso Ovando, informó que ha identificado al menos 121 desarrollos irregulares, principalmente en Tulum, Isla Mujeres, Playa del Carmen y Cancún.",
+                "quoteDigest": "sha256:a12564453526647ffaf8dea76836efcdcd628cd1fa8220b21a2650afed343b06",
+                "start": 314,
+                "end": 571,
+                "origin": "Sedetus",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:52c15797c5a809cbcc9e0e17",
+            "statement": "Recurring practices reported by the Fiscalía, Sedetus and AMPI include pre-selling units without permits, construction or land-use licenses; selling the same land to more than one buyer; payments to personal accounts or to companies other than the contracting party; use of intermediaries without a Sedetus state license; and contracts with clauses disclaiming responsibility for water, drainage and electricity service.",
+            "whatChanged": "Authorities and the real-estate industry association identified recurring fraud and irregularity patterns affecting buyers.",
+            "affectedSegments": [
+              "Prospective land buyers in Quintana Roo"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_abe869ed219f9d05"
+            ],
+            "support": [
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "De acuerdo con la Fiscalía, la Sedetus y la Asociación Mexicana de Profesionales Inmobiliarios (AMPI), en la mayoría de los casos se repiten prácticas como la preventa de unidades sin contar con permisos, licencias de construcción o uso de suelo; la venta de terrenos a más de una persona; los pagos a cuentas personales o a empresas distintas de las que firman los contratos; la intervención de intermediarios sin matrícula estatal de Sedetus, así como contratos con cláusulas de deslinde de servicios, mediante las cuales el vendedor evita garantizar el suministro de agua, drenaje y electricidad.",
+                "quoteDigest": "sha256:71d76704b32134ed0471a689f91b7fe3528aed5772317cd18df19a18483e384c",
+                "start": 1130,
+                "end": 1729,
+                "origin": "Fiscalía General del Estado, Sedetus y AMPI",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:ffc66bb1e976e2a088e51fe0",
+            "statement": "The Benito Juárez municipal government closed nine irregular real-estate developments in 2026, four of whose sites were secured by the state Attorney General's Office for operating without subdivision licenses or corresponding authorizations; fines exceeded 2 million pesos and nearly all cases led to complaints before the Fiscalía.",
+            "whatChanged": "Municipal closures and fines were imposed on irregular developments in Benito Juárez during 2026.",
+            "affectedSegments": [
+              "Benito Juárez (Cancún)",
+              "Prospective land buyers in Cancún"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_abe869ed219f9d05"
+            ],
+            "support": [
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "El Ayuntamiento de Benito Juárez ha clausurado nueve desarrollos inmobiliarios irregulares durante el 2026. De estos, cuatro predios ya fueron asegurados por la Fiscalía General del Estado por operar sin licencia de fraccionamiento ni las autorizaciones correspondientes.",
+                "quoteDigest": "sha256:93f830c934c37246c6da112d698028ab4632ac4c01a4354d192ee2c7047a8d01",
+                "start": 1744,
+                "end": 2015,
+                "origin": "Ayuntamiento de Benito Juárez",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "Las multas impuestas superan los 2 millones de pesos y prácticamente todos los casos han derivado en denuncias ante la Fiscalía.",
+                "quoteDigest": "sha256:73899ac9d2ef7bddc84e49fac386a31cb5cd65cec92438dfa86bc4efea436b99",
+                "start": 2017,
+                "end": 2145,
+                "origin": "Ayuntamiento de Benito Juárez",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:047f6261ad8a87c7b23adf1e",
+            "statement": "Among the closed developments were Privadas Tolteca and Azteca in Supermanzana 106, where 44 residential lots were marketed without permits; both were identified through social media monitoring, where two macrolots of 22 lots each were promoted with payment facilities and advance-payment requests.",
+            "whatChanged": "Specific irregular lot sales were detected and closed in Cancún.",
+            "affectedSegments": [
+              "Supermanzana 106, Benito Juárez (Cancún)",
+              "Prospective land buyers in Cancún"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_abe869ed219f9d05"
+            ],
+            "support": [
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "Entre ellos se encuentran las Privadas Tolteca y Azteca, en la Supermanzana 106, donde se comercializaban 44 lotes residenciales sin permisos. Ambos desarrollos fueron identificados mediante el monitoreo de redes sociales, donde se promocionaban dos macrolotes con 22 terrenos cada uno, ofrecidos a la venta con facilidades de pago y solicitud de anticipos.",
+                "quoteDigest": "sha256:5ced687765bfbc4117c4170b39b4aeb28d602ca035fa5cbc53e5477e9d511bc8",
+                "start": 2147,
+                "end": 2504,
+                "origin": "Ayuntamiento de Benito Juárez",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:0c190fa0dfc3960177509605",
+            "statement": "In November 2026, Sedetus published a list of 18 developments lacking required opinions, certificates, permits and authorizations and asked the public not to buy, promise to buy or rent in them; named developments include Gran Ciudad Mujeres, Gran Isla Continental, Costa Continental, Isla Continental, Bahía Continental, Casa Continental, Bugambilias Continental, Fraccionamiento Yahweh, Hacienda La Esperanza, Colonia Altamar, Valles del Ramal, Los Sauces, Jardines Pandora, Villa Maryvalle and Privada El Diamante.",
+            "whatChanged": "Sedetus publicly warned against transactions in 18 named developments.",
+            "affectedSegments": [
+              "Zona continental (Isla Mujeres)",
+              "Prospective land buyers in Quintana Roo"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_abe869ed219f9d05"
+            ],
+            "support": [
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "En noviembre, la Sedetus difundió una lista de 18 desarrollos que carecen de dictámenes, constancias, permisos y autorizaciones exigidos por la ley, por lo que pidió a la ciudadanía no realizar compraventas, promesas de compraventa ni rentas en ellos.",
+                "quoteDigest": "sha256:1602527db0bb31bf6e3f943b950c5414262530e48c50bfb2bb7d9134d6158e15",
+                "start": 2524,
+                "end": 2775,
+                "origin": "Sedetus",
+                "role": "republication"
+              },
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "En la lista aparecen Gran Ciudad Mujeres, Gran Isla Continental, Costa Continental, Isla Continental, Bahía Continental, Casa Continental, Bugambilias Continental, Fraccionamiento Yahweh, Hacienda La Esperanza, Colonia Altamar, Valles del Ramal, Los Sauces, Jardines Pandora, Villa Maryvalle y Privada El Diamante, entre otros.",
+                "quoteDigest": "sha256:9e61f19a04d546f15ea5f2d8b8a9fdba2f9af7c16f2694aa2b954b583cde6f15",
+                "start": 2777,
+                "end": 3104,
+                "origin": "Sedetus",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:4952bee7c8075fa75f7be33a",
+            "statement": "In late October 2026, Sedetus and the Playa del Carmen municipal government said two developments offered in the municipality, Aldea Calakmul and La Ceiba, lack required opinions, certificates, permits and authorizations and asked the public not to buy, promise to buy or rent in them.",
+            "whatChanged": "State and municipal authorities warned against transactions in two named Playa del Carmen developments.",
+            "affectedSegments": [
+              "Playa del Carmen",
+              "Prospective land buyers in Playa del Carmen"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_abe869ed219f9d05"
+            ],
+            "support": [
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "A finales de octubre, Sedetus y el Ayuntamiento de Playa del Carmen informaron que dos desarrollos ofertados en el municipio, Aldea Calakmul y La Ceiba, no cuentan con los dictámenes, constancias, permisos ni autorizaciones que exige la ley, por lo que pidieron a la ciudadanía no realizar compraventas, promesas de compraventa ni rentas en ellos.",
+                "quoteDigest": "sha256:7cd094f6d86ac2cb458a4cfc8909c07cc732afa9c8739898f8628cd9c5a17ebc",
+                "start": 3124,
+                "end": 3471,
+                "origin": "Sedetus y Ayuntamiento de Playa del Carmen",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:e704873263a92761b8d7ad76",
+            "statement": "Over five years, Sedetus identified 28 irregular developments in southern Quintana Roo: 18 in Othón P. Blanco, nine in Bacalar and one in Felipe Carrillo Puerto, including Villa Tikal, Imkani, Vive Tierra, Sanctum Vila, Pueblo Morebi, Ichkabal Villas, Sayab Bacalar, Arrivee Bacalar, Jaal Ja', Eco Maya, Saasil Há and Residencial Xul-Há.",
+            "whatChanged": "A multi-year inventory of irregular developments in southern Quintana Roo was reported.",
+            "affectedSegments": [
+              "Othón P. Blanco",
+              "Bacalar",
+              "Felipe Carrillo Puerto",
+              "Prospective land buyers in southern Quintana Roo"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_abe869ed219f9d05"
+            ],
+            "support": [
+              {
+                "ref": "ev_abe869ed219f9d05",
+                "sourceId": "deepseek:d255a27d299caa70",
+                "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+                "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+                "quote": "En cinco años, la Sedetus ha identificado 28 desarrollos irregulares en el sur: 18 en Othón P. Blanco, nueve en Bacalar y uno en Felipe Carrillo Puerto. Entre ellos figuran Villa Tikal, Imkani, Vive Tierra, Sanctum Vila, Pueblo Morebi, Ichkabal Villas, Sayab Bacalar, Arrivee Bacalar, Jaal Ja’, Eco Maya, Saasil Há y Residencial Xul-Há.",
+                "quoteDigest": "sha256:6e61e3ae38d3563799cc00908c7539254f069490e8cabcb866035f115e4a9184",
+                "start": 3489,
+                "end": 3825,
+                "origin": "Sedetus",
+                "role": "republication"
+              }
+            ]
+          }
+        ],
+        "whatChanged": [
+          "Profepa imposed a total temporary closure on the Karma Hotel/Aldea Mayab project in Othón P. Blanco for lacking federal environmental and forest land-use authorizations.",
+          "Quintana Roo's PPA closed Aldea Mayab on December 3, 2026 and the state sought criminal and audit investigations into permit issuance.",
+          "State authorities reported more than 190 irregular development records and about 1,000 real-estate fraud investigation files in 2026, with named closures and warnings in Cancún, Playa del Carmen and the south of the state.",
+          "Federal PAN legislators filed a Profepa complaint over Aldea Mayab, and the Playa del Carmen mayor publicly disputed reports linking her to the project."
+        ],
+        "affectedSegments": [
+          "Prospective land buyers in Quintana Roo",
+          "Othón P. Blanco / Bacalar corridor",
+          "Playa del Carmen",
+          "Cancún (Benito Juárez)",
+          "Tulum",
+          "Isla Mujeres",
+          "Southern Quintana Roo (Othón P. Blanco, Bacalar, Felipe Carrillo Puerto)"
+        ],
+        "comparisonBaseline": null,
+        "businessImplications": [
+          "Prospective buyers should verify federal environmental authorization (Semarnat) and state/municipal permits independently, because the Aldea Mayab case shows a project can hold a state conditional permit while lacking federal authorization and still be marketed and occupied.",
+          "Buyers should check whether a development appears on Sedetus's irregular-development registry or public warning lists before paying deposits or signing promises to buy.",
+          "Payment should go to the contracting company's account, not personal accounts or third parties, and contracts should not disclaim water, drainage and electricity service obligations.",
+          "Buyers should confirm the seller's or intermediary's Sedetus state license and avoid pre-sale purchases without construction and land-use permits.",
+          "The volume of fraud files and closures suggests heightened enforcement risk in 2026, but also that buyers face real risk of purchasing in projects later closed or subject to investigation."
+        ],
+        "confidence": "medium",
+        "counterevidence": [
+          "The Playa del Carmen mayor presented notarial and registry documents showing she sold her Karma Hotel shares in February 2020, disputing reports linking her to Aldea Mayab; the project's environmental legality remains a separate question.",
+          "Sedetus distinguishes commercial breaches from criminal fraud, noting not every irregular development constitutes a crime and many complaints proceed through civil or commercial channels.",
+          "The state conditional environmental authorization of September 12, 2022 for Karma Hotel coexists with the federal denial, so the permit status is contested rather than uniformly absent."
+        ],
+        "unresolvedConflicts": [
+          "Profepa describes the closure as a federal action for lack of federal authorizations, while La Jornada reports the state PPA closed the project on December 3, 2026; the two accounts differ on which authority ordered the closure and on the date.",
+          "La Jornada reports the state conditional permit was for a 56-room hotel, while Profepa describes the September 12, 2022 authorization as covering 1.595 hectares for preparation, construction and operation of Karma Hotel; the scope of the authorized project is not reconciled."
+        ],
+        "unresolvedQuestions": [
+          "The outcome of the state Attorney General's Office and Superior Audit Office investigations into how permits were granted for Aldea Mayab is not yet reported.",
+          "Whether Profepa's administrative proceeding will result in sanctions or additional measures beyond the temporary closure is not yet determined.",
+          "The response of Proceso magazine to the mayor's right-of-reply request and any further evidence on her alleged links to the project is not reported."
+        ],
+        "sourceRefs": [
+          "ev_6c617b573e9fad93",
+          "ev_2098d851da092b55",
+          "ev_99b2ed0d180800cc",
+          "ev_b8104c8aaad22962",
+          "ev_4ecf428c9d587d0d",
+          "ev_abe869ed219f9d05"
+        ]
+      },
+      "readSources": [
+        {
+          "ref": "ev_6c617b573e9fad93",
+          "sourceId": "deepseek:bfd615a491eb457e",
+          "url": "https://www.gob.mx/profepa/prensa/clausura-profepa-obras-en-proyecto-inmobiliario-en-la-laguna-de-bacalar-por-carecer-de-autorizacion-ambiental?idiom=es",
+          "contentHash": "sha256:ea53c5ff047b8d81990c793b2ff17295e7336573c0565ca3c18d2e60e511e54e",
+          "excerptDigest": "sha256:bebfc4351c1c3f56d63c8fd7a29b32edd463c79796dce1c624c3ceff420eebd8",
+          "selection": {
+            "kind": "selected_passage",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 1600
+          }
+        },
+        {
+          "ref": "ev_2098d851da092b55",
+          "sourceId": "deepseek:e3838af17a63a20a",
+          "url": "https://mexico.quadratin.com.mx/clausura-obras-de-proyecto-inmobiliario-en-la-laguna-de-bacalar-qroo/",
+          "contentHash": "sha256:0aa99de3e83d5d41fb65470d84cc75fe12ea489ea02a0e41e8cfe12aa4398bc5",
+          "excerptDigest": "sha256:37e620add744555c0cd7a53371d61952038db288214d8f2c1a5e771a7067c0f1",
+          "selection": {
+            "kind": "selected_passage",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 1600
+          }
+        },
+        {
+          "ref": "ev_99b2ed0d180800cc",
+          "sourceId": "deepseek:c03457582bd49655",
+          "url": "https://edit00.jornada.com.mx/2026/12/06/estados/021n1est",
+          "contentHash": "sha256:0b600c513627508e545f73fffbc37bcb0554cbfaf43562d22f4956aaa6843c18",
+          "excerptDigest": "sha256:28cb075434685d2cc48d01322bd4d5b10f3cdcc03c2294535745dbe3bcb5aafa",
+          "selection": {
+            "kind": "selected_passage",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 1600
+          }
+        },
+        {
+          "ref": "ev_b8104c8aaad22962",
+          "sourceId": "deepseek:2bca519db4fb31e3",
+          "url": "https://www.poresto.com:443/quintana-roo/chetumal/2026/12/4/denuncian-panistas-estefania-mercado-impulsar-aldea-mayab-bacalar.html",
+          "contentHash": "sha256:41dd2f2d0d5ce0a5776d7d0f0f1ba7ad929c68ca107d4800a201c6610b77ad27",
+          "excerptDigest": "sha256:41dd2f2d0d5ce0a5776d7d0f0f1ba7ad929c68ca107d4800a201c6610b77ad27",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 1828
+          }
+        },
+        {
+          "ref": "ev_4ecf428c9d587d0d",
+          "sourceId": "deepseek:3c2ef0e32b80d8a5",
+          "url": "https://www.elpuntosobrelai.com/estefania-mercado-exhibe-documentos-de-su-salida-de-karma-hotel-y-exige-replica-a-proceso/",
+          "contentHash": "sha256:08f6c1dbb98b10736f683ca8eef04c4ec4691681b0b613467838edc771a24f44",
+          "excerptDigest": "sha256:aeb1b91fa97cf647c12d62c6d7873fc96875b61b7eff06285e69f1b72d8ab24b",
+          "selection": {
+            "kind": "selected_passage",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 1600
+          }
+        },
+        {
+          "ref": "ev_abe869ed219f9d05",
+          "sourceId": "deepseek:d255a27d299caa70",
+          "url": "https://www.poresto.com:443/quintana-roo/2026/12/6/detectan-desarrollos-irregulares-quintana-roo.html",
+          "contentHash": "sha256:ce1ae13eaaab1f7f67b56448863442da8e45302b96f4930bb7788ca0a1d0b99f",
+          "excerptDigest": "sha256:5828a8e499e53f7b269adbe8473ee9e6240b797c5dbd42f25aa7780231b1eb17",
+          "selection": {
+            "kind": "selected_passage",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 1600
+          }
+        }
+      ]
+    }
+  }
+}

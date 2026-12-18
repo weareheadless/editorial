@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from editorial.models import PASSAGE_CHAR_LIMIT
 from editorial.providers import research_commissioning as rc
 from editorial.providers.commission import (
     Authority,
@@ -38,6 +39,9 @@ from tests.test_document_set_comparison import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+RUN4C_SUPPORT_FIXTURE = (
+    ROOT / "tests" / "fixtures" / "run4c_support_paired.json"
+)
 SUPPORT_FIXTURE = (
     ROOT / "tests" / "fixtures" / "research_api" / "support_paired.json"
 )
@@ -611,7 +615,7 @@ def test_two_support_quotes_for_one_ref_are_kept_as_one_root_and_reach_passage()
     )
     assert support["quote"] in passage["quote"]
     assert second_quote in passage["quote"]
-    assert len(passage["quote"]) <= 2000
+    assert len(passage["quote"]) <= PASSAGE_CHAR_LIMIT
     packet = build_reporting_packet(
         result.inputs.manifest,
         expected=result.inputs.expected,
@@ -720,7 +724,7 @@ def test_support_quote_outside_retained_excerpt_is_accepted_and_reaches_writer_p
     )
     assert original_quote in passage["quote"]
     assert retained_excerpt in passage["quote"]
-    assert len(passage["quote"]) <= 2000
+    assert len(passage["quote"]) <= PASSAGE_CHAR_LIMIT
     packet = build_reporting_packet(
         result.inputs.manifest,
         expected=result.inputs.expected,
@@ -1323,3 +1327,268 @@ def test_semantic_support_problem_excludes_only_its_finding():
     )
     assert packet.hold is None and packet.decision is not None
     assert packet.decision.disposition == "new"
+
+
+def test_run4c_packet_keeps_every_support_quote_whole_in_writer_and_reviewer_passages():
+    from editorial.models import Brief
+    from editorial.providers import claim_review, writer
+
+    fixture = json.loads(RUN4C_SUPPORT_FIXTURE.read_text(encoding="utf-8"))
+    legacy = fixture["legacy"]["body"]
+    companion = fixture["companion"]["body"]
+    assignment = companion["assignment"]
+    companion_digest = "sha256:" + hashlib.sha256(
+        canonical_json(companion).encode("utf-8")
+    ).hexdigest()
+    result = rc.build_research_commissioning_input(
+        fixture["legacy"],
+        fixture["companion"],
+        tenant=legacy["tenantId"],
+        site_id=legacy["siteId"],
+        run_id=legacy["runId"],
+        profile_revision=assignment["profile"]["revision"],
+        profile_hash=assignment["profile"]["hash"],
+        assignment_id="assignment_run4c_regression",
+        purpose="article",
+        topic_identity="document_set_topic_988be55c05e4d6c3cccd27a921ea502e",
+        profile_id="p_run4c_regression",
+        context_expiry=datetime(
+            2026, 12, 19, 21, 47, 26, 524000, tzinfo=timezone.utc
+        ),
+        as_of=datetime(2026, 12, 18, 21, 47, 26, 524000, tzinfo=timezone.utc),
+        expected_companion_digest=companion_digest,
+    )
+    assert result.status == "consideration" and result.inputs is not None
+    kept_ids = {row.finding_id for row in result.material.findings}
+    assert len(kept_ids) == 16
+
+    quotes: list[tuple[str, str]] = []
+    for finding in companion["report"]["findings"]:
+        if finding["findingId"] not in kept_ids:
+            continue
+        for row in finding.get("support") or []:
+            if row["quote"]:
+                quotes.append((row["sourceId"], row["quote"]))
+    assert len(quotes) == 30
+
+    packet = build_reporting_packet(
+        result.inputs.manifest,
+        expected=result.inputs.expected,
+        request=result.inputs.request,
+        provenance=result.inputs.provenance,
+    )
+    assert packet.hold is None and packet.decision is not None
+    assert len(packet.sources) == 6
+    packet_by_source = {source.id: source for source in packet.sources}
+    for source in packet.sources:
+        assert source.passages
+        assert all(
+            1 <= len(passage) <= PASSAGE_CHAR_LIMIT
+            for passage in source.passages
+        )
+
+    for source_id, quote in quotes:
+        source = packet_by_source[source_id]
+        assert any(quote in passage for passage in source.passages), (
+            source_id,
+            quote,
+        )
+
+    brief = Brief.model_validate(
+        {
+            "tenant": legacy["tenantId"],
+            "mode": "brief",
+            "locales": ["en"],
+            "topic": {
+                "question": assignment["question"],
+                "primary_keyword": "Quintana Roo land risks",
+            },
+            "evidence": {"min_sources": 1},
+            "policy": {"approval": "owner", "publish": False},
+        }
+    )
+    writer_prompt = writer._write_prompt(
+        brief=brief, locale="en", sources=list(packet.sources)
+    )
+    pinned = {
+        "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
+        "checker": {"model": "glm-5.3-flash", "family": "zhipu"},
+    }
+    wire_sources = claim_review._wire_sources(
+        claim_review._freeze_sources(list(packet.sources))
+    )
+    review_request = claim_review._build_review_request(
+        {
+            "digest": "sha256:" + "a" * 64,
+            "locale": "en",
+            "deliverable": "article",
+            "surfaces": [],
+            "assertions": [],
+        },
+        pinned,
+        wire_sources,
+        [{"id": "point_demo", "description": "State the change."}],
+    )
+    review_passages = {
+        source["id"]: [passage["text"] for passage in source["passages"]]
+        for source in review_request["sources"]
+    }
+    for source_id, quote in quotes:
+        assert quote in writer_prompt, (source_id, quote)
+        assert any(quote in passage for passage in review_passages[source_id]), (
+            source_id,
+            quote,
+        )
+
+
+def test_support_quote_outside_excerpt_keeps_long_excerpt_and_quote_whole():
+    fixture = _load_support()
+    companion = fixture["companion"]["body"]
+    legacy = fixture["legacy"]["body"]
+    issuer = next(
+        row
+        for row in companion["report"]["findings"]
+        if row["support"][0]["role"] == "issuer"
+    )
+    support = issuer["support"][0]
+    original_quote = support["quote"]
+    source = next(
+        row
+        for row in legacy["sources"]
+        if row["sourceId"] == support["sourceId"]
+    )
+    binding = next(
+        row for row in companion["readSources"] if row["ref"] == support["ref"]
+    )
+    retained_excerpt = "R" * 1900
+    selection_start = 12
+    source["excerpt"] = retained_excerpt
+    binding["excerptDigest"] = (
+        "sha256:" + hashlib.sha256(retained_excerpt.encode("utf-8")).hexdigest()
+    )
+    binding["selection"] = {
+        "kind": "selected_passage",
+        "unit": "unicode_code_point",
+        "start": selection_start,
+        "end": selection_start + len(retained_excerpt),
+    }
+    support["start"] = selection_start + len(retained_excerpt) + 25
+    support["end"] = support["start"] + len(original_quote)
+    _recompute_support_ids(fixture)
+    _refresh_companion_digest(fixture)
+
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    passage = next(
+        row
+        for row in result.inputs.manifest["passages"]
+        if row["passageId"] == support["ref"]
+    )
+    assert retained_excerpt in passage["quote"]
+    assert original_quote in passage["quote"]
+    assert passage["quote"] == (
+        retained_excerpt + "\n\n" + original_quote
+    )
+    assert len(passage["quote"]) <= PASSAGE_CHAR_LIMIT
+    assert len(passage["quote"]) > 2000
+    packet = build_reporting_packet(
+        result.inputs.manifest,
+        expected=result.inputs.expected,
+        request=result.inputs.request,
+        provenance=result.inputs.provenance,
+    )
+    assert packet.hold is None and packet.decision is not None
+    issuer_source = next(
+        row for row in packet.sources if row.id == support["sourceId"]
+    )
+    assert passage["quote"] in issuer_source.passages
+
+
+def test_compose_passage_quote_spills_overflow_quotes_whole_without_trimming():
+    excerpt = "E" * 11940
+    first = "F" * 50
+    overflow = "O" * 100
+    combined, retained, leftover = rc._compose_passage_quote(
+        excerpt, [first, overflow]
+    )
+    assert retained == len(excerpt)
+    assert leftover == (overflow,)
+    assert combined == excerpt + rc._PASSAGE_QUOTE_SEPARATOR + first
+    assert len(combined) <= rc.PASSAGE_CHAR_LIMIT
+    assert overflow not in combined
+    assert len(overflow) <= PASSAGE_CHAR_LIMIT
+
+
+def test_commissioning_holds_named_errors_at_passage_and_total_bounds(monkeypatch):
+    fixture = _load_support()
+    monkeypatch.setattr(rc, "PASSAGE_CHAR_LIMIT", 50)
+    passage_result = _run_adapter(fixture)
+    assert passage_result.status == "hold"
+    assert passage_result.reason == "passage_overflow"
+    assert passage_result.inputs is None
+
+    monkeypatch.setattr(rc, "PASSAGE_CHAR_LIMIT", PASSAGE_CHAR_LIMIT)
+    monkeypatch.setattr(rc, "PASSAGE_TOTAL_CHAR_LIMIT", 100)
+    total_result = _run_adapter(fixture)
+    assert total_result.status == "hold"
+    assert total_result.reason == "passages_total_overflow"
+    assert total_result.inputs is None
+
+
+def test_overflow_support_quotes_become_whole_support_only_passages():
+    fixture = _load_support()
+    companion = fixture["companion"]["body"]
+    finding = next(
+        row
+        for row in companion["report"]["findings"]
+        if row["support"][0]["role"] == "issuer"
+    )
+    base = finding["support"][0]
+    quotes: list[str] = []
+    rows = []
+    for index in range(20):
+        quote = f"QUOTE{index:02d}_" + "x" * 592
+        assert len(quote) == 600
+        start = 10_000 + index * 1_000
+        row = {key: base[key] for key in SUPPORT_FIELDS}
+        row["quote"] = quote
+        row["quoteDigest"] = (
+            "sha256:" + hashlib.sha256(quote.encode("utf-8")).hexdigest()
+        )
+        row["start"] = start
+        row["end"] = start + len(quote)
+        rows.append(row)
+        quotes.append(quote)
+    finding["support"] = rows
+    _recompute_support_ids(fixture)
+    _refresh_companion_digest(fixture)
+
+    result = _run_adapter(fixture)
+    assert result.status == "consideration" and result.inputs is not None
+    manifest = result.inputs.manifest
+    manifest_passages = manifest["passages"]
+    assert all(
+        1 <= len(row["quote"]) <= PASSAGE_CHAR_LIMIT
+        for row in manifest_passages
+    )
+    assert any(
+        row["passageId"].startswith("support_")
+        or ":support:" in row["passageId"]
+        for row in manifest_passages
+    )
+    for quote in quotes:
+        assert any(quote in row["quote"] for row in manifest_passages), quote
+
+    packet = build_reporting_packet(
+        result.inputs.manifest,
+        expected=result.inputs.expected,
+        request=result.inputs.request,
+        provenance=result.inputs.provenance,
+    )
+    assert packet.hold is None and packet.decision is not None
+    for quote in quotes:
+        assert any(
+            quote in passage
+            for source in packet.sources
+            for passage in source.passages
+        ), quote

@@ -132,3 +132,73 @@ def test_a_kicker_that_omits_the_place_is_not_a_usable_copy():
     assert names_place("AVENIDA 10, PLAYA DEL CARMEN", "Playa del Carmen")
     assert names_place("PLAYA DEL CARMEN · AVENIDA 10", "Playa del Carmen")
     assert not names_place("AVENIDA 10", "Playa del Carmen")
+
+
+def test_research_passages_reach_the_social_writer_whole_and_bounded():
+    from editorial.social_copy import user_prompt
+
+    passage = "START_" + "x" * (12000 - len("START_") - len("_TAIL")) + "_TAIL"
+    assert len(passage) == 12000
+    research = [
+        {"theme": f"theme {index}", "summary": "summary", "passages": [passage]}
+        for index in range(9)
+    ]
+    prompt = user_prompt(
+        locale="en",
+        subject="Playa del Carmen",
+        angle="Angle",
+        voice={},
+        brand={},
+        evidence=[],
+        research=research,
+    )
+    for index in range(9):
+        assert f"theme {index}" in prompt
+    assert prompt.count(passage) == 9
+
+    many_passages = user_prompt(
+        locale="en",
+        subject="Playa del Carmen",
+        angle="Angle",
+        voice={},
+        brand={},
+        evidence=[],
+        research=[
+            {
+                "theme": "all passages",
+                "summary": "summary",
+                "passages": [f"passage-{index}" for index in range(7)],
+            }
+        ],
+    )
+    for index in range(7):
+        assert f"passage-{index}" in many_passages
+
+    with pytest.raises(SocialCopyError, match="passage_overflow"):
+        user_prompt(
+            locale="en",
+            subject="Playa del Carmen",
+            angle="Angle",
+            voice={},
+            brand={},
+            evidence=[],
+            research=[{"theme": "t", "summary": "s", "passages": ["x" * 12001]}],
+        )
+
+
+def test_social_writer_total_research_passages_bound(monkeypatch):
+    from editorial import social_copy
+
+    monkeypatch.setattr(social_copy, "PASSAGE_TOTAL_CHAR_LIMIT", 12000)
+    with pytest.raises(SocialCopyError, match="passages_total_overflow"):
+        social_copy.user_prompt(
+            locale="en",
+            subject="Playa del Carmen",
+            angle="Angle",
+            voice={},
+            brand={},
+            evidence=[],
+            research=[
+                {"theme": "t", "summary": "s", "passages": ["x" * 6000, "y" * 6000, "z"]}
+            ],
+        )

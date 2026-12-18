@@ -12,9 +12,23 @@ material, and almost nothing about how to use it.
 
 from __future__ import annotations
 
-from editorial.models import Brief, Claim, Coverage, Source
+import pytest
+
+from editorial.models import (
+    PASSAGE_CHAR_LIMIT,
+    Brief,
+    Claim,
+    Coverage,
+    Source,
+)
 from editorial.providers.voice import BUILTIN
-from editorial.providers.writer import _system_prompt, _write_prompt
+from editorial.providers.writer import (
+    WriterError,
+    _passage_catalogue,
+    _sources_prompt,
+    _system_prompt,
+    _write_prompt,
+)
 
 
 def brief(**overrides) -> Brief:
@@ -126,3 +140,60 @@ def test_a_revision_carries_the_rejected_facts_and_the_previous_draft():
     )
     assert "62% is in no source" in prompt
     assert "The draft that was rejected" in prompt
+
+
+def _bounded_source(source_id: str, passage: str) -> Source:
+    return Source(
+        id=source_id,
+        url=f"https://example.mx/{source_id}",
+        title=f"Long source {source_id}",
+        text=passage,
+        passages=[passage],
+        passage_ids=[f"p_{source_id}"],
+    )
+
+
+def test_a_12000_code_point_passage_reaches_the_writer_whole():
+    prefix, suffix = "START_", "_TAIL"
+    passage = prefix + "x" * (PASSAGE_CHAR_LIMIT - len(prefix) - len(suffix)) + suffix
+    assert len(passage) == 12000
+    source = _bounded_source("src_long", passage)
+    prompt = _write_prompt(
+        brief=brief(), locale="en", sources=[source]
+    )
+    assert passage in prompt
+    assert suffix in prompt
+    assert passage in _sources_prompt([source])
+    assert passage in _passage_catalogue([source])
+
+
+def test_passage_over_12000_fails_closed_with_named_error():
+    passage = "x" * (PASSAGE_CHAR_LIMIT + 1)
+    source = _bounded_source("src_too_long", passage)
+    calls = [
+        lambda: _write_prompt(brief=brief(), locale="en", sources=[source]),
+        lambda: _sources_prompt([source]),
+        lambda: _passage_catalogue([source]),
+    ]
+    for call in calls:
+        with pytest.raises(WriterError, match="passage_overflow"):
+            call()
+
+
+def test_joined_source_passages_over_total_bound_fail_closed(monkeypatch):
+    from editorial.providers import writer as writer_module
+
+    monkeypatch.setattr(writer_module, "PASSAGE_TOTAL_CHAR_LIMIT", 12000)
+    passage = "x" * 7000
+    bounded = [
+        _bounded_source("src_one", passage),
+        _bounded_source("src_two", passage),
+    ]
+    calls = [
+        lambda: _write_prompt(brief=brief(), locale="en", sources=bounded),
+        lambda: _sources_prompt(bounded),
+        lambda: _passage_catalogue(bounded),
+    ]
+    for call in calls:
+        with pytest.raises(WriterError, match="passages_total_overflow"):
+            call()

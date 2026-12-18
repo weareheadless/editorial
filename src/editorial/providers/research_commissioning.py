@@ -89,6 +89,11 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from ..models import (
+    PASSAGE_CHAR_LIMIT,
+    PASSAGE_COUNT_LIMIT,
+    PASSAGE_TOTAL_CHAR_LIMIT,
+)
 from .commission import (
     DISPOSITION_SKIP,
     MIN_INDEPENDENT_ROOTS,
@@ -1396,42 +1401,36 @@ def _support_quotes_for_ref(
 def _compose_passage_quote(
     excerpt: str, support_quotes: Sequence[str]
 ) -> tuple[str, int, tuple[str, ...]]:
-    """Keep the exact support quote(s) in the bounded writer/reviewer passage.
+    """Keep exact support quotes whole in the bounded writer/reviewer passage.
 
     Returns ``(quote_text, retained_excerpt_chars, leftover_support_quotes)``.
-    The manifest passage remains at most ``_EXCERPT_CHAR_LIMIT`` characters.
-    Normal support quotes that already occur in the excerpt leave it intact;
-    otherwise support quotes are appended and the excerpt tail is trimmed to
-    fit. Only overflow from unusually many quotes sharing one citation becomes
-    separate support passages handled by the caller.
+    The stored research-run/1 excerpt is retained whole (it remains bounded by
+    the 2000-code-point excerpt contract); missing support quotes from the
+    companion are appended whole while the combined passage stays within
+    ``PASSAGE_CHAR_LIMIT``. Quotes that do not fit are carried by separate
+    support-only passages handled by the caller. No excerpt or support quote
+    is ever trimmed: a passage or quote over the bound fails closed with
+    ``passage_overflow``.
     """
+    if len(excerpt) > PASSAGE_CHAR_LIMIT:
+        _fail("passage_overflow", "passage.quote")
     missing = tuple(
         quote for quote in support_quotes if quote and quote not in excerpt
     )
     if not missing:
         return excerpt, len(excerpt), ()
     separator = _PASSAGE_QUOTE_SEPARATOR
-    # Reserve one excerpt character plus the separator when trimming so the
-    # excerpt provenance slice remains non-empty and valid.
-    max_block = _EXCERPT_CHAR_LIMIT - len(separator) - 1
-    kept: list[str] = []
+    combined = excerpt
     leftover: list[str] = []
     for quote in missing:
-        candidate = separator.join([*kept, quote])
-        if len(candidate) <= max_block or not kept:
-            kept.append(quote)
+        if len(quote) > PASSAGE_CHAR_LIMIT:
+            _fail("passage_overflow", "passage.support_quote")
+        candidate = combined + separator + quote
+        if len(candidate) <= PASSAGE_CHAR_LIMIT:
+            combined = candidate
         else:
             leftover.append(quote)
-    block = separator.join(kept)
-    budget = _EXCERPT_CHAR_LIMIT - len(block) - len(separator)
-    if budget < 1:
-        # A single bounded support quote is far smaller than the limit, so
-        # this is unreachable under the validated shape; fail closed instead
-        # of emitting an invalid passage.
-        _fail("support_invalid", "passage.support")
-    excerpt_part = excerpt[:budget]
-    combined = excerpt_part + separator + block
-    return combined, len(excerpt_part), tuple(leftover)
+    return combined, len(excerpt), tuple(leftover)
 
 
 def _validate_companion(body: Any) -> Mapping[str, Any]:
@@ -2273,6 +2272,7 @@ def _build_packet_inputs(
     used_passage_ids = {
         citation.passage_id for citation in active_material.citations
     }
+    total_passage_chars = 0
     for citation in active_material.citations:
         source = legacy_sources[citation.source_id]
 
@@ -2299,7 +2299,19 @@ def _build_packet_inputs(
         passage_quote, excerpt_chars, leftover_quotes = _compose_passage_quote(
             citation.excerpt, support_quotes
         )
-        passages.append(passage_row(citation.passage_id, passage_quote))
+
+        def append_passage(passage_id: str, quote_text: str) -> None:
+            nonlocal total_passage_chars
+            if not 1 <= len(quote_text) <= PASSAGE_CHAR_LIMIT:
+                _fail("passage_overflow", f"passage:{passage_id}.quote")
+            if len(passages) >= PASSAGE_COUNT_LIMIT:
+                _fail("passages_total_overflow", "manifest.passages")
+            total_passage_chars += len(quote_text)
+            if total_passage_chars > PASSAGE_TOTAL_CHAR_LIMIT:
+                _fail("passages_total_overflow", "manifest.passages")
+            passages.append(passage_row(passage_id, quote_text))
+
+        append_passage(citation.passage_id, passage_quote)
         entries = facts_by_ref.get(citation.ref, [])
         records: list[ProvenanceRecord] = []
         quote_start = min(citation.quote_start, max(0, excerpt_chars - 1))
@@ -2345,7 +2357,7 @@ def _build_packet_inputs(
             ]
             if not extra_entries:
                 continue
-            passages.append(passage_row(extra_id, leftover))
+            append_passage(extra_id, leftover)
             extra_records: list[ProvenanceRecord] = []
             for finding, fact in extra_entries:
                 eligibility, root, authority = record_plans[

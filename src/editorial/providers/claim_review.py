@@ -108,7 +108,13 @@ import json
 import re
 from typing import Any, Callable, Sequence
 
-from ..models import Artifact, Source
+from ..models import (
+    PASSAGE_CHAR_LIMIT,
+    PASSAGE_COUNT_LIMIT,
+    PASSAGE_TOTAL_CHAR_LIMIT,
+    Artifact,
+    Source,
+)
 from . import calculations
 from . import extraction as _extraction
 from .extraction import ExtractionError
@@ -297,6 +303,8 @@ def _freeze_sources(sources: Any) -> list[dict[str, Any]]:
         raise ClaimReviewError("missing_sources", "at least one retained source is required")
     frozen: list[dict[str, Any]] = []
     seen_sources: set[str] = set()
+    total_chars = 0
+    total_passages = 0
     for item in sources:
         if not isinstance(item, Source):
             raise ClaimReviewError(
@@ -336,6 +344,23 @@ def _freeze_sources(sources: Any) -> list[dict[str, Any]]:
             if type(text) is not str or not text.strip():
                 raise ClaimReviewError(
                     "invalid_passage", "passage text must be a non-empty string"
+                )
+            if len(text) > PASSAGE_CHAR_LIMIT:
+                raise ClaimReviewError(
+                    "passage_overflow",
+                    f"passage text exceeds {PASSAGE_CHAR_LIMIT} code points",
+                )
+            total_passages += 1
+            if total_passages > PASSAGE_COUNT_LIMIT:
+                raise ClaimReviewError(
+                    "passages_total_overflow",
+                    f"source passages exceed {PASSAGE_COUNT_LIMIT} entries",
+                )
+            total_chars += len(text)
+            if total_chars > PASSAGE_TOTAL_CHAR_LIMIT:
+                raise ClaimReviewError(
+                    "passages_total_overflow",
+                    f"source passages exceed {PASSAGE_TOTAL_CHAR_LIMIT} code points",
                 )
             frozen_passages.append({"passage_id": passage_id, "text": text})
         frozen.append({"id": source_id, "passages": frozen_passages})

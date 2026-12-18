@@ -2090,3 +2090,42 @@ def test_attribution_required_point_shape_is_validated_before_transport(point, c
     )
     assert ext_calls == [] and rev_calls == []
     _assert_incomplete(result, code)
+
+
+def test_source_passage_bounds_fail_closed_before_any_transport():
+    from editorial.models import PASSAGE_CHAR_LIMIT
+
+    at_boundary = "x" * PASSAGE_CHAR_LIMIT
+    source = Source(
+        id="src_boundary",
+        passages=[at_boundary],
+        passage_ids=["p_boundary"],
+    )
+    frozen = claim_review._freeze_sources([source])
+    assert frozen[0]["passages"][0]["text"] == at_boundary
+
+    too_long = Source(
+        id="src_too_long",
+        passages=["x" * (PASSAGE_CHAR_LIMIT + 1)],
+        passage_ids=["p_too_long"],
+    )
+    result, ext_calls, rev_calls = _run(
+        _article(),
+        [too_long],
+        review_factory=lambda request: None,
+    )
+    assert ext_calls == [] and rev_calls == []
+    _assert_incomplete(result, "passage_overflow")
+
+    too_much = Source(
+        id="src_too_much",
+        passages=["x" * PASSAGE_CHAR_LIMIT] * 21,
+        passage_ids=[f"p_{index}" for index in range(21)],
+    )
+    result, ext_calls, rev_calls = _run(
+        _article(),
+        [too_much],
+        review_factory=lambda request: None,
+    )
+    assert ext_calls == [] and rev_calls == []
+    _assert_incomplete(result, "passages_total_overflow")

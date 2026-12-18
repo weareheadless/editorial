@@ -447,11 +447,14 @@ no inputs for the whole run. Finding-level semantic support problems exclude
 that finding with a recorded issue instead of holding the run.
 
 For every supported finding all of its support quotes reach the
-writer/reviewer passage: quotes already inside the retained excerpt leave it
-unchanged, quotes outside the excerpt are appended to the excerpt in the
-manifest passage (bounded to the existing 2000-character passage limit,
-trimming the excerpt tail when needed), and overflow support quotes become
-bounded support-only passages carrying the same provenance record.
+writer/reviewer passage whole: the retained excerpt is kept unchanged, support
+quotes outside the excerpt are appended to it while the combined passage stays
+within 12,000 code points (the stored excerpt contract remains 2,000 code
+points), and support quotes that do not fit become bounded support-only
+passages carrying the same provenance record. No excerpt or support quote is
+trimmed; a passage or support quote beyond the bound holds closed with
+`passage_overflow`, and a manifest exceeding the 500-entry or 240,000-code-point
+total bound holds closed with `passages_total_overflow`.
 
 When support is present, provider judgments replace the legacy source-quality
 path for that material. Eligibility is per support item: `issuer`,

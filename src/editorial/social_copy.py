@@ -20,6 +20,11 @@ from dataclasses import dataclass
 
 import httpx
 
+from .models import (
+    PASSAGE_CHAR_LIMIT,
+    PASSAGE_COUNT_LIMIT,
+    PASSAGE_TOTAL_CHAR_LIMIT,
+)
 from .providers import llm
 from .providers.writer import WriterError
 from .social import _shape_issues
@@ -187,15 +192,43 @@ def user_prompt(
     research = research or []
     if research:
         lines = ["What the research turned up:"]
-        for item in research[:8]:
+        total_passage_chars = 0
+        passage_count = 0
+        for item in research:
             theme = str(item.get("theme") or "").strip()
             summary = str(item.get("summary") or "").strip()
-            passages = [str(p).strip() for p in (item.get("passages") or []) if str(p).strip()]
+            passages: list[str] = []
+            for raw_passage in item.get("passages") or []:
+                passage = (
+                    raw_passage
+                    if isinstance(raw_passage, str)
+                    else str(raw_passage)
+                )
+                if not passage.strip():
+                    continue
+                if len(passage) > PASSAGE_CHAR_LIMIT:
+                    raise SocialCopyError(
+                        "passage_overflow: research passage exceeds "
+                        f"{PASSAGE_CHAR_LIMIT} code points"
+                    )
+                passage_count += 1
+                if passage_count > PASSAGE_COUNT_LIMIT:
+                    raise SocialCopyError(
+                        "passages_total_overflow: research passages exceed "
+                        f"{PASSAGE_COUNT_LIMIT} entries"
+                    )
+                total_passage_chars += len(passage)
+                if total_passage_chars > PASSAGE_TOTAL_CHAR_LIMIT:
+                    raise SocialCopyError(
+                        "passages_total_overflow: research passages exceed "
+                        f"{PASSAGE_TOTAL_CHAR_LIMIT} code points"
+                    )
+                passages.append(passage)
             if not (theme or summary):
                 continue
             line = f"- {theme}: {summary}" if theme else f"- {summary}"
             if passages:
-                line += "\n  " + "\n  ".join(passage[:1600] for passage in passages[:6])
+                line += "\n  " + "\n  ".join(passages)
             lines.append(line)
         parts.append("\n".join(lines))
     parts.append("Evidence:\n" + _evidence_block(evidence))
@@ -326,6 +359,7 @@ class OpenAIWriter:
                     evidence=evidence,
                     page=page,
                     recent_captions=recent_captions,
+                    research=research,
                     medium=medium,
                     method=method,
                     caption_job=caption_job,
