@@ -204,6 +204,36 @@ def test_sse_error_mid_stream_retries_like_a_5xx_then_falls_through(monkeypatch)
     assert llm.last_call().skipped[0]["status"] == 502
 
 
+def test_gateway_429_is_remembered_and_skipped_by_the_next_call(monkeypatch):
+    _gateway_env(monkeypatch)
+    calls = _patch_stream(
+        monkeypatch,
+        [
+            _FakeStreamResponse(status=429, body=b"quota"),
+            _FakeStreamResponse(chunks=[_sse(["one"])]),
+            _FakeStreamResponse(chunks=[_sse(["two"])]),
+        ],
+    )
+    providers = [
+        llm.Provider("opencode", GW_URL, GW_TOKEN, "m", gateway=True),
+        llm.Provider("commandcode", GW_URL, GW_TOKEN, "m", gateway=True),
+    ]
+
+    _, first = llm.chat(system="s", user="u", providers=providers)
+    assert first.name == "commandcode"
+    _, second = llm.chat(system="s", user="u", providers=providers)
+    assert second.name == "commandcode"
+    assert [c["json"]["model"] for c in calls] == [
+        "custom-opencode-go/m",
+        "custom-commandcode/m",
+        "custom-commandcode/m",
+    ]
+    skipped = llm.last_call().skipped
+    assert [(row["name"], row["kind"], row["status"]) for row in skipped] == [
+        ("opencode", "exhausted", 429),
+    ]
+
+
 def test_stream_closed_without_finish_reason_retries(monkeypatch):
     _gateway_env(monkeypatch)
     truncated = _sse(["half"], done=False, finish_reason=None)

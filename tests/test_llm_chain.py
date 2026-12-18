@@ -892,6 +892,132 @@ def test_exhausted_providers_are_skipped_immediately_without_retry(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("status", [402, 429])
+def test_an_exhausted_provider_is_remembered_and_skipped_by_later_calls(monkeypatch, caplog, status):
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="editorial.providers.llm")
+    providers = _providers("opencode", "commandcode")
+    seen: list[str] = []
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [
+                _Response(status, f"out of credits {providers[0].api_key}"),
+                _ok(),
+                _ok(),
+            ],
+            seen,
+        ),
+    )
+
+    _, first = llm.chat(system="s", user="u", providers=providers)
+    assert first.name == "commandcode"
+    assert len(seen) == 2
+
+    _, second = llm.chat(system="s", user="u", providers=providers)
+    assert second.name == "commandcode"
+    assert seen == [
+        "https://opencode.invalid/v1/chat/completions",
+        "https://commandcode.invalid/v1/chat/completions",
+        "https://commandcode.invalid/v1/chat/completions",
+    ]
+    skipped = llm.last_call().skipped
+    assert [(row["name"], row["kind"], row["status"]) for row in skipped] == [
+        ("opencode", "exhausted", status),
+    ]
+    assert providers[0].api_key not in skipped[0]["detail"]
+
+    logs = [record.getMessage() for record in caplog.records if record.name == "editorial.providers.llm"]
+    assert len(logs) == 1
+    assert "opencode" in logs[0] and str(status) in logs[0]
+    assert providers[0].api_key not in logs[0]
+
+
+def test_exhausted_provider_is_tried_again_after_the_cooldown(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(llm.time, "monotonic", lambda: clock[0])
+    providers = _providers("opencode", "commandcode")
+    seen: list[str] = []
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_Response(429, "quota"), _ok(), _ok(), _ok()], seen),
+    )
+
+    llm.chat(system="s", user="u", providers=providers)
+    assert len(seen) == 2
+
+    clock[0] += llm.EXHAUSTED_COOLDOWN_SECONDS - 1
+    llm.chat(system="s", user="u", providers=providers)
+    assert len(seen) == 3
+    assert llm.last_call().provider == "commandcode"
+
+    clock[0] += 2
+    _, provider = llm.chat(system="s", user="u", providers=providers)
+    assert provider.name == "opencode"
+    assert len(seen) == 4
+    assert llm.last_call().skipped == []
+
+
+def test_chain_error_keeps_the_whole_summary_and_redacts_every_key(monkeypatch):
+    providers = _providers("opencode", "commandcode", "openrouter")
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post(
+            [
+                _Response(402, f"out of credits {providers[0].api_key} " + "a" * 200),
+                _Response(429, f"insufficient quota {providers[1].api_key} " + "b" * 200),
+                _Response(429, f"rate limited {providers[2].api_key} " + "c" * 200),
+            ],
+            [],
+        ),
+    )
+    with pytest.raises(llm.LLMUnavailable) as excinfo:
+        llm.chat(system="s", user="u", providers=providers)
+    message = str(excinfo.value)
+    assert len(message) > 300
+    for provider in providers:
+        assert f"{provider.name}:" in message
+        assert provider.api_key not in message
+        assert provider.api_key not in repr(excinfo.value.skipped)
+
+
+def test_transient_5xx_and_timeouts_are_not_remembered(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm, "_sleep", sleeps.append)
+    providers = _providers("opencode", "commandcode")
+    seen: list[str] = []
+    monkeypatch.setattr(
+        llm.httpx,
+        "post",
+        _fake_post([_Response(503, "busy"), _Response(503, "busy"), _Response(503, "busy"), _ok(), _ok()], seen),
+    )
+    _, first = llm.chat(system="s", user="u", providers=providers)
+    assert first.name == "commandcode"
+    _, second = llm.chat(system="s", user="u", providers=providers)
+    assert second.name == "opencode"
+    assert len(seen) == 5
+
+    timeouts = _providers("opencode", "commandcode")
+    seen.clear()
+
+    def post(url, **kwargs):
+        seen.append(url)
+        if len(seen) <= 3:
+            raise httpx.ReadTimeout("slow", request=httpx.Request("POST", url))
+        return _ok()
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    _, third = llm.chat(system="s", user="u", providers=timeouts)
+    assert third.name == "commandcode"
+    _, fourth = llm.chat(system="s", user="u", providers=timeouts)
+    assert fourth.name == "opencode"
+    assert len(seen) == 5
+
+
 def test_bad_request_raises_immediately_without_retry_or_sleep(monkeypatch):
     sleeps: list[float] = []
     seen: list[str] = []

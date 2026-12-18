@@ -21,7 +21,9 @@ default is `opencode,commandcode,openrouter`, the order the platform's own
 from __future__ import annotations
 
 import json
+import logging
 import os
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -33,6 +35,7 @@ from typing import Any, Callable, Iterable, Iterator
 import httpx
 
 DEFAULT_KEYS_FILE = "/SOCIAL/configs/llm.env"
+_LOGGER = logging.getLogger(__name__)
 
 # A browser-shaped agent. Two of the three gateways sit behind Cloudflare and
 # answer the library's default `python-httpx/…` with an opaque `403 error code:
@@ -252,6 +255,55 @@ PROVIDERS: dict[str, tuple[str, str]] = {
     "openrouter": ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash"),
 }
 DEFAULT_ORDER = ("opencode", "commandcode", "openrouter")
+# A provider that answers 402/429 is out of credits or quota for this process
+# window; remember it so later calls do not pay the failed round trip again.
+EXHAUSTED_COOLDOWN_SECONDS = 15 * 60
+# Keyed by the provider the caller configured, never by a credential value.
+_EXHAUSTED: dict[tuple[str, str, str, bool], tuple[float, int]] = {}
+_EXHAUSTED_LOCK = threading.Lock()
+
+
+def _provider_key(provider: Provider) -> tuple[str, str, str, bool]:
+    return (provider.name, provider.base_url, provider.model, provider.gateway)
+
+
+def reset_exhausted_providers() -> None:
+    """Forget every remembered 402/429 provider (for tests and explicit resets)."""
+    with _EXHAUSTED_LOCK:
+        _EXHAUSTED.clear()
+
+
+def _exhausted_status(provider: Provider) -> tuple[int, float] | None:
+    """(status, seconds remaining) when this provider is still in its cooldown."""
+    key = _provider_key(provider)
+    now = time.monotonic()
+    with _EXHAUSTED_LOCK:
+        entry = _EXHAUSTED.get(key)
+        if entry is None:
+            return None
+        until, status = entry
+        if now >= until:
+            del _EXHAUSTED[key]
+            return None
+        return status, max(1.0, until - now)
+
+
+def _mark_exhausted(provider: Provider, status: int) -> None:
+    key = _provider_key(provider)
+    now = time.monotonic()
+    with _EXHAUSTED_LOCK:
+        previous = _EXHAUSTED.get(key)
+        _EXHAUSTED[key] = (now + EXHAUSTED_COOLDOWN_SECONDS, status)
+    if previous is None or previous[0] <= now:
+        # Once per cooldown window, without the response body or any credential.
+        _LOGGER.warning(
+            "llm provider %s is exhausted (HTTP %s); skipping it for %s seconds",
+            provider.name,
+            status,
+            EXHAUSTED_COOLDOWN_SECONDS,
+        )
+
+
 # Every chat call gets this long to answer per provider unless the caller
 # overrides it; slow reasoning models can take many minutes.
 DEFAULT_TIMEOUT_SECONDS = 1800.0
@@ -614,6 +666,25 @@ def chat(
     skipped: list[dict[str, Any]] = []
     invalid_responses = 0
     for provider in candidates:
+        cooldown = _exhausted_status(provider)
+        if cooldown is not None:
+            status, remaining = cooldown
+            detail = (
+                f"skipped: provider answered {status} earlier; "
+                f"marked exhausted for {int(round(remaining))}s more"
+            )
+            skipped.append(
+                _skipped(
+                    provider,
+                    kind="exhausted",
+                    elapsed_ms=0,
+                    detail=detail,
+                    secrets=secrets,
+                    status=status,
+                )
+            )
+            reasons.append(f"{provider.name}: {detail}")
+            continue
         has_max_tokens = "max_tokens" in (payload or {})
         max_tokens = payload.get("max_tokens") if payload else None
         for attempt in range(1, UNUSABLE_RETRIES_PER_PROVIDER + 1):
@@ -830,6 +901,8 @@ def chat(
                     attempt=attempt,
                 )
             )
+            if status in (402, 429):
+                _mark_exhausted(provider, status)
             reasons.append(f"{provider.name}: {status} {text}")
             # The account cannot answer this request; do not ask it again.
             break
