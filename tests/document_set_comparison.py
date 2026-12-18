@@ -2102,6 +2102,8 @@ def _record_decision(
         "target": assessment["target"],
         "blockers": [],
     }
+    excluded_findings = copy.deepcopy(report.get("excluded_findings") or [])
+    assessment["excluded_findings"] = copy.deepcopy(excluded_findings)
     report["commissioning"] = {
         "adapter_status": "consideration",
         "adapter_reason": "",
@@ -2110,6 +2112,7 @@ def _record_decision(
         "source_count": len(packet.sources),
         "passage_count": len(packet.selected_passage_ids),
         "finding_count": len(findings),
+        "excluded_findings": copy.deepcopy(excluded_findings),
         "brief": {
             "tenant": brief.tenant,
             "destination": brief.destination.model_dump(mode="json"),
@@ -2147,6 +2150,7 @@ def _record_decision(
         "probe": probe,
         "required_points": required_points,
         "findings": findings,
+        "excluded_findings": copy.deepcopy(excluded_findings),
         "material": None,
         "report": report,
     }
@@ -2199,6 +2203,7 @@ def _prepare(
         "missing_inputs": [],
         "blockers": [],
         "provider_result": None,
+        "excluded_findings": [],
         "commissioning": None,
         "assessment": None,
         "drafting": None,
@@ -2605,12 +2610,24 @@ def _prepare(
             manifest_id=context.manifest_id,
             **evidence_kwargs,
         )
+        excluded_findings = [
+            row.to_dict()
+            for row in (
+                result.excluded_findings
+                if hasattr(result, "excluded_findings")
+                else result.material.excluded_findings
+                if result.material is not None
+                else ()
+            )
+        ]
+        report["excluded_findings"] = copy.deepcopy(excluded_findings)
         provider_summary = {
             "status": result.status,
             "reason": result.reason,
             "missing_refs": list(result.missing_refs),
             "terminal": result.terminal,
             "finding_ids": list(result.provenance.finding_ids) if result.provenance else [],
+            "excluded_findings": copy.deepcopy(excluded_findings),
             "investigation_status": result.provenance.investigation_status if result.provenance else None,
             "legacy_status": result.provenance.legacy_status if result.provenance else None,
         }
@@ -2650,7 +2667,7 @@ def _prepare(
             return report, None
         inputs = result.inputs
         findings = list(result.material.findings) if result.material else []
-        if not findings:
+        if not findings and not excluded_findings:
             report["blockers"].append(
                 _issue("commissioning_hold", "commissioning", "consideration returned no validated findings")
             )
@@ -2831,6 +2848,11 @@ def evaluate_prepared_document_set_coverage(
     findings = list(prepared["findings"])
     base_coverage = inputs.request.coverage
     pin = config["_plan"]["pin"]
+
+    if not findings:
+        # Every validated finding failed the evidence gate; the genuine
+        # needs_reporting decision and recorded exclusions remain as-is.
+        return report, dict(prepared)
 
     if base_coverage is None:
         report["blockers"].append(

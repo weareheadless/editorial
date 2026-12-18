@@ -91,6 +91,7 @@ from typing import Any
 
 from .commission import (
     DISPOSITION_SKIP,
+    MIN_INDEPENDENT_ROOTS,
     OWNERSHIP_EXTERNAL,
     Authority,
     CommissionRequest,
@@ -256,6 +257,23 @@ _REPORT_KEYS = frozenset(
 _REPORT_FINDING_KEYS = frozenset(
     {"findingId", "statement", "whatChanged", "affectedSegments", "confidence", "sourceRefs"}
 )
+_REPORT_FINDING_OPTIONAL_KEYS = frozenset({"support"})
+_SUPPORT_KEYS = frozenset(
+    {
+        "ref",
+        "sourceId",
+        "url",
+        "contentHash",
+        "quote",
+        "quoteDigest",
+        "start",
+        "end",
+        "origin",
+        "role",
+    }
+)
+_SUPPORT_ROLES = frozenset({"issuer", "original_reporting", "republication"})
+_SUPPORT_PRIMARY_ROLES = frozenset({"issuer", "original_reporting"})
 _READ_SOURCE_REQUIRED_KEYS = frozenset(
     {"ref", "sourceId", "url", "contentHash", "excerptDigest"}
 )
@@ -454,16 +472,35 @@ def _stable_finding_id(
     affected_segments: Sequence[str],
     confidence: str,
     source_ids: Sequence[str],
+    support: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
-    body = canonical_json(
-        {
-            "statement": statement,
-            "whatChanged": what_changed,
-            "affectedSegments": list(affected_segments),
-            "confidence": confidence,
-            "sourceIds": sorted(set(source_ids)),
-        }
-    )
+    document: dict[str, Any] = {
+        "statement": statement,
+        "whatChanged": what_changed,
+        "affectedSegments": list(affected_segments),
+        "confidence": confidence,
+        "sourceIds": sorted(set(source_ids)),
+    }
+    if support is not None:
+        document["support"] = [
+            {
+                field: row[field]
+                for field in (
+                    "ref",
+                    "sourceId",
+                    "url",
+                    "contentHash",
+                    "quote",
+                    "quoteDigest",
+                    "start",
+                    "end",
+                    "origin",
+                    "role",
+                )
+            }
+            for row in support
+        ]
+    body = canonical_json(document)
     return "mkt_find:" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:24]
 
 
@@ -719,6 +756,37 @@ class CitationBinding:
 
 
 @dataclass(frozen=True)
+class FindingSupport:
+    """One validated research-reported supporting quote and source judgment."""
+
+    ref: str
+    source_id: str
+    url: str
+    content_hash: str
+    quote: str
+    quote_digest: str
+    start: int
+    end: int
+    origin: str
+    role: str
+
+
+@dataclass(frozen=True)
+class ExcludedFinding:
+    """A validated provider finding dropped from the story by the evidence gate."""
+
+    finding_id: str
+    issue: str
+
+    @property
+    def reason(self) -> str:
+        return self.issue
+
+    def to_dict(self) -> dict[str, str]:
+        return {"finding_id": self.finding_id, "issue": self.issue}
+
+
+@dataclass(frozen=True)
 class ResearchFinding:
     """A citeable finding statement with its exact citation bindings."""
 
@@ -732,6 +800,7 @@ class ResearchFinding:
     source_ids: tuple[str, ...]
     observed_at: str
     citations: tuple[CitationBinding, ...]
+    support: tuple[FindingSupport, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -757,6 +826,7 @@ class ResearchMaterial:
     what_changed: tuple[str, ...]
     affected_segments: tuple[str, ...]
     gaps: tuple[ResearchGap, ...]
+    excluded_findings: tuple[ExcludedFinding, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -827,6 +897,12 @@ class ResearchCommissioningResult:
     @property
     def citations(self) -> tuple[CitationBinding, ...]:
         return self.material.citations if self.material is not None else ()
+
+    @property
+    def excluded_findings(self) -> tuple[ExcludedFinding, ...]:
+        return (
+            self.material.excluded_findings if self.material is not None else ()
+        )
 
 
 # -- validation of provider response contracts --------------------------------
@@ -1056,6 +1132,123 @@ def _validate_assignment(raw: Any) -> Mapping[str, Any]:
     return doc
 
 
+def _validate_support_shape(raw: Any, ref: str) -> None:
+    if not isinstance(raw, list) or len(raw) > 20:
+        _fail("support_invalid", ref)
+    seen_refs: set[str] = set()
+    for index, row in enumerate(raw):
+        row_ref = f"{ref}[{index}]"
+        item = _strict_object(
+            row,
+            keys=_SUPPORT_KEYS,
+            reason="support_invalid",
+            ref=row_ref,
+        )
+        if not _identifier(item["ref"]):
+            _fail("support_invalid", f"{row_ref}.ref")
+        if item["ref"] in seen_refs:
+            _fail("support_invalid", f"{row_ref}.ref")
+        seen_refs.add(item["ref"])
+        if not _identifier(item["sourceId"]):
+            _fail("support_invalid", f"{row_ref}.sourceId")
+        _text(item["url"], max_len=2000, reason="support_invalid", ref=f"{row_ref}.url")
+        if not _sha256_value(item["contentHash"]):
+            _fail("support_invalid", f"{row_ref}.contentHash")
+        quote = _text(
+            item["quote"], max_len=600, reason="support_invalid", ref=f"{row_ref}.quote"
+        )
+        if not quote.strip():
+            _fail("support_invalid", f"{row_ref}.quote")
+        if not _sha256_value(item["quoteDigest"]):
+            _fail("support_invalid", f"{row_ref}.quoteDigest")
+        if item["quoteDigest"] != _text_digest(quote):
+            _fail("support_invalid", f"{row_ref}.quoteDigest")
+        if not _int_value(item["start"], 0) or not _int_value(item["end"], 1):
+            _fail("support_invalid", f"{row_ref}.span")
+        if item["end"] <= item["start"]:
+            _fail("support_invalid", f"{row_ref}.span")
+        if item["end"] - item["start"] != len(quote):
+            _fail("support_invalid", f"{row_ref}.span")
+        origin = _text(
+            item["origin"], max_len=200, reason="support_invalid", ref=f"{row_ref}.origin"
+        )
+        if not origin.strip():
+            _fail("support_invalid", f"{row_ref}.origin")
+        if item["role"] not in _SUPPORT_ROLES:
+            _fail("support_invalid", f"{row_ref}.role")
+
+
+def _validate_finding_support_bindings(
+    companion: Mapping[str, Any],
+    by_ref: Mapping[str, CitationBinding],
+) -> dict[str, tuple[FindingSupport, ...]]:
+    report = companion["report"]
+    if report is None:
+        return {}
+    bindings: dict[str, tuple[FindingSupport, ...]] = {}
+    for index, finding in enumerate(report["findings"]):
+        if "support" not in finding:
+            continue
+        raw_rows = finding["support"]
+        ref_name = f"report.findings[{index}].support"
+        source_refs = set(finding["sourceRefs"])
+        row_refs = {row["ref"] for row in raw_rows}
+        if len(raw_rows) != len(row_refs) or row_refs != source_refs:
+            _fail("support_binding_mismatch", ref_name)
+        parsed: list[FindingSupport] = []
+        for row_index, row in enumerate(raw_rows):
+            cit_ref = f"{ref_name}[{row_index}]"
+            citation = by_ref.get(row["ref"])
+            if citation is None:
+                _fail("support_binding_mismatch", f"{cit_ref}.ref")
+            if (
+                row["sourceId"] != citation.source_id
+                or row["url"] != citation.url
+                or row["contentHash"] != citation.content_hash
+            ):
+                _fail("support_binding_mismatch", cit_ref)
+            # The quote must be the exact excerpt slice at the declared span.
+            # Provider support spans are offsets in the selected document; the
+            # companion read source retains the excerpt slice (shifted by the
+            # selection start when present) on a Unicode code-point basis.
+            base = (
+                citation.selection_start if citation.selection_kind else 0
+            )
+            rel_start = row["start"] - base
+            rel_end = row["end"] - base
+            if (
+                rel_start < 0
+                or rel_end > len(citation.excerpt)
+                or row["end"] - row["start"] != len(row["quote"])
+                or citation.excerpt[rel_start:rel_end] != row["quote"]
+            ):
+                _fail("support_binding_mismatch", f"{cit_ref}.span")
+            parsed.append(
+                FindingSupport(
+                    ref=row["ref"],
+                    source_id=row["sourceId"],
+                    url=row["url"],
+                    content_hash=row["contentHash"],
+                    quote=row["quote"],
+                    quote_digest=row["quoteDigest"],
+                    start=row["start"],
+                    end=row["end"],
+                    origin=row["origin"],
+                    role=row["role"],
+                )
+            )
+        bindings[finding["findingId"]] = tuple(parsed)
+    return bindings
+
+
+def _normalized_origin(origin: str) -> str:
+    return " ".join(origin.casefold().split())
+
+
+def _support_origin_root(run_id: str, origin: str) -> str:
+    return f"research_origin:{run_id}:{_normalized_origin(origin)}"
+
+
 def _validate_companion(body: Any) -> Mapping[str, Any]:
     doc = _strict_object(
         body, keys=_ENVELOPE_KEYS, reason="companion_invalid", ref="companion.body"
@@ -1104,7 +1297,12 @@ def _validate_companion(body: Any) -> Mapping[str, Any]:
         for index, row in enumerate(report["findings"]):
             ref = f"report.findings[{index}]"
             item = _strict_object(
-                row, keys=_REPORT_FINDING_KEYS, reason="companion_invalid", ref=ref
+                row,
+                keys=_REPORT_FINDING_KEYS | _REPORT_FINDING_OPTIONAL_KEYS,
+                required=_REPORT_FINDING_KEYS,
+                optional=_REPORT_FINDING_OPTIONAL_KEYS,
+                reason="companion_invalid",
+                ref=ref,
             )
             if not _identifier(item["findingId"]):
                 _fail("companion_invalid", f"{ref}.findingId")
@@ -1126,6 +1324,8 @@ def _validate_companion(body: Any) -> Mapping[str, Any]:
                 reason="companion_invalid",
                 ref=f"{ref}.sourceRefs",
             )
+            if "support" in item:
+                _validate_support_shape(item["support"], f"{ref}.support")
         for key in (
             "whatChanged",
             "affectedSegments",
@@ -1364,6 +1564,7 @@ def _build_material(
     by_ref: Mapping[str, CitationBinding],
     *,
     include_facts: bool,
+    support_bindings: Mapping[str, tuple[FindingSupport, ...]] | None = None,
 ) -> ResearchMaterial:
     investigation = companion["investigation"]
     report = companion["report"]
@@ -1412,6 +1613,9 @@ def _build_material(
                 affected_segments=finding["affectedSegments"],
                 confidence=finding["confidence"],
                 source_ids=mapped_source_ids,
+                support=(
+                    finding["support"] if "support" in finding else None
+                ),
             )
             if finding["findingId"] != expected_id:
                 _fail("finding_id_mismatch", f"{ref_name}.findingId")
@@ -1434,6 +1638,9 @@ def _build_material(
                     source_ids=mapped_source_ids,
                     observed_at=legacy_finding["observedAt"],
                     citations=finding_citations,
+                    support=(
+                        (support_bindings or {}).get(finding["findingId"], ())
+                    ),
                 )
             )
         if report_multiset != legacy_multiset:
@@ -1463,6 +1670,59 @@ def _build_material(
 # -- ReportingPacketInputs construction ---------------------------------------
 
 
+def _filtered_support_material(
+    material: ResearchMaterial,
+    supported: Sequence[ResearchFinding],
+    excluded: Sequence[ExcludedFinding],
+    excluded_texts: Sequence[str],
+) -> ResearchMaterial:
+    used_refs = {
+        citation.ref
+        for finding in supported
+        for citation in finding.citations
+    }
+    citations = tuple(
+        citation for citation in material.citations if citation.ref in used_refs
+    )
+    needles = tuple(
+        sorted(
+            {
+                value.strip()
+                for value in excluded_texts
+                if isinstance(value, str) and len(value.strip()) >= 8
+            }
+        )
+    )
+
+    def keep(values: Sequence[str]) -> tuple[str, ...]:
+        if not needles:
+            return tuple(values)
+        return tuple(
+            value
+            for value in values
+            if not any(needle in value for needle in needles)
+        )
+
+    unresolved_questions = keep(material.unresolved_questions)
+    unresolved_conflicts = keep(material.unresolved_conflicts)
+    return ResearchMaterial(
+        outcome=material.outcome,
+        findings=tuple(supported),
+        citations=citations,
+        implications=keep(material.implications),
+        uncertainty=unresolved_questions + unresolved_conflicts,
+        unresolved_questions=unresolved_questions,
+        unresolved_conflicts=unresolved_conflicts,
+        counterevidence=keep(material.counterevidence),
+        confidence=material.confidence,
+        comparison_baseline=material.comparison_baseline,
+        what_changed=keep(material.what_changed),
+        affected_segments=keep(material.affected_segments),
+        gaps=material.gaps,
+        excluded_findings=tuple(excluded),
+    )
+
+
 def _build_packet_inputs(
     legacy: Mapping[str, Any],
     companion: Mapping[str, Any],
@@ -1481,7 +1741,7 @@ def _build_packet_inputs(
     explicit_target_revision: str,
     companion_digest: str,
     evidence: VerifiedProviderEvidence | None = None,
-) -> ReportingPacketInputs:
+) -> tuple[ReportingPacketInputs, ResearchMaterial]:
     assignment = companion["assignment"]
     scope = Scope(tenant=tenant, site=site_id or "")
     if not scope.site:
@@ -1559,27 +1819,15 @@ def _build_packet_inputs(
         for finding in material.findings
     }
 
-    passages: list[dict[str, Any]] = []
-    provenances: dict[str, tuple[ProvenanceRecord, ...]] = {}
-    facts_by_ref: dict[str, list[tuple[ResearchFinding, FactAssertion]]] = {}
-    for finding in material.findings:
-        fact = FactAssertion(
-            key=comparison_keys[finding.finding_id],
-            value=finding.statement,
-            scope="",
-            qualification="",
-        )
-        for citation in finding.citations:
-            facts_by_ref.setdefault(citation.ref, []).append((finding, fact))
+    support_active = any(finding.support for finding in material.findings)
 
     # An exact trusted attestation with action ``controlling_authority`` binds
     # one Authority to one finding. No other authority action, URL, publisher
     # or cross-claim attestation may supply or share authority.
-    finding_authority: dict[str, Authority | None] = {}
-    authority_by_fact_key: dict[str, Authority] = {}
-    for finding in material.findings:
-        candidates: set[Authority] = set()
-        if evidence is not None:
+    pinned_authority: dict[str, Authority | None] = {}
+    if evidence is not None:
+        for finding in material.findings:
+            candidates: set[Authority] = set()
             claim = next(
                 (
                     item
@@ -1607,22 +1855,187 @@ def _build_packet_inputs(
                                 identity=quote.attestation_id,
                             )
                         )
-        if len(candidates) > 1:
+            if len(candidates) > 1:
+                _fail(
+                    "ambiguous_controlling_authority",
+                    f"finding:{finding.finding_id}",
+                )
+            pinned_authority[finding.finding_id] = (
+                next(iter(candidates)) if candidates else None
+            )
+
+    support_authority: dict[str, Authority | None] = {}
+    if support_active:
+        for finding in material.findings:
+            issuer_origins = sorted(
+                {
+                    _normalized_origin(row.origin)
+                    for row in finding.support
+                    if row.role == "issuer"
+                }
+            )
+            if len(issuer_origins) > 1:
+                _fail(
+                    "ambiguous_controlling_authority",
+                    f"finding:{finding.finding_id}",
+                )
+            support_authority[finding.finding_id] = (
+                Authority(
+                    scope=issuer_origins[0],
+                    identity=finding.finding_id,
+                )
+                if issuer_origins
+                else None
+            )
+
+    finding_authority: dict[str, Authority | None] = {}
+    authority_by_fact_key: dict[str, Authority] = {}
+    for finding in material.findings:
+        pinned = pinned_authority.get(finding.finding_id)
+        support_auth = support_authority.get(finding.finding_id)
+        if pinned is not None and support_auth is not None and pinned != support_auth:
             _fail(
                 "ambiguous_controlling_authority",
                 f"finding:{finding.finding_id}",
             )
-        authority = next(iter(candidates)) if candidates else None
+        authority = pinned if pinned is not None else support_auth
         finding_authority[finding.finding_id] = authority
-        if authority is not None:
-            fact_key = comparison_keys[finding.finding_id]
-            previous = authority_by_fact_key.get(fact_key)
-            if previous is not None and previous != authority:
-                _fail("ambiguous_controlling_authority", f"fact:{fact_key}")
-            authority_by_fact_key[fact_key] = authority
+        if authority is None:
+            continue
+        fact_key = comparison_keys[finding.finding_id]
+        previous = authority_by_fact_key.get(fact_key)
+        if previous is not None and previous != authority:
+            _fail("ambiguous_controlling_authority", f"fact:{fact_key}")
+        authority_by_fact_key[fact_key] = authority
 
     legacy_sources = {row["sourceId"]: row for row in legacy["sources"]}
-    for citation in material.citations:
+    # (eligibility, root, authority) per finding/citation before any exclusion.
+    record_plans: dict[tuple[str, str], tuple[str, str, Authority | None]] = {}
+    for finding in material.findings:
+        support_by_ref = {row.ref: row for row in finding.support}
+        finding_auth = finding_authority.get(finding.finding_id)
+        pinned = pinned_authority.get(finding.finding_id)
+        for citation in finding.citations:
+            source = legacy_sources[citation.source_id]
+            base_eligibility = (
+                ELIGIBILITY_PRIMARY
+                if source.get("sourceQuality") in _VERIFIED_PRIMARY_QUALITIES
+                else ELIGIBILITY_INELIGIBLE
+            )
+            exact_pinned = False
+            if pinned is not None and evidence is not None:
+                quote = evidence.quote_for(finding.finding_id, citation.ref)
+                exact_pinned = (
+                    quote is not None
+                    and quote.claim_id == finding.finding_id
+                    and quote.ref == citation.ref
+                    and quote.source_id == citation.source_id
+                    and quote.url == citation.url
+                    and quote.content_hash == citation.content_hash
+                    and quote.quote_start == citation.quote_start
+                    and quote.quote_end == citation.quote_end
+                    and quote.quote == citation.excerpt
+                    and quote.quote_digest == citation.excerpt_digest
+                    and quote.authority_status == "attested"
+                    and quote.authority_action == CONTROLLING_AUTHORITY_ACTION
+                    and quote.attestation_id == pinned.identity
+                    and quote.attestor_id == pinned.scope
+                )
+            if support_active and finding.support:
+                row = support_by_ref[citation.ref]
+                root = _support_origin_root(legacy["runId"], row.origin)
+                if pinned is not None:
+                    if exact_pinned:
+                        record_plans[(finding.finding_id, citation.ref)] = (
+                            ELIGIBILITY_PRIMARY,
+                            root,
+                            pinned,
+                        )
+                    else:
+                        record_plans[(finding.finding_id, citation.ref)] = (
+                            ELIGIBILITY_INELIGIBLE,
+                            root,
+                            None,
+                        )
+                else:
+                    eligible = row.role in _SUPPORT_PRIMARY_ROLES
+                    record_plans[(finding.finding_id, citation.ref)] = (
+                        ELIGIBILITY_PRIMARY if eligible else ELIGIBILITY_INELIGIBLE,
+                        root,
+                        finding_auth if eligible else None,
+                    )
+            else:
+                if pinned is not None:
+                    if exact_pinned:
+                        record_plans[(finding.finding_id, citation.ref)] = (
+                            ELIGIBILITY_PRIMARY,
+                            _UNATTESTED_PROVENANCE_ROOT,
+                            pinned,
+                        )
+                    else:
+                        record_plans[(finding.finding_id, citation.ref)] = (
+                            ELIGIBILITY_INELIGIBLE,
+                            _UNATTESTED_PROVENANCE_ROOT,
+                            None,
+                        )
+                else:
+                    record_plans[(finding.finding_id, citation.ref)] = (
+                        base_eligibility,
+                        _UNATTESTED_PROVENANCE_ROOT,
+                        None,
+                    )
+
+    supported_findings: list[ResearchFinding] = []
+    excluded_findings: list[ExcludedFinding] = []
+    excluded_texts: list[str] = []
+    if support_active:
+        for finding in material.findings:
+            primary = [
+                plan
+                for citation in finding.citations
+                for plan in (record_plans[(finding.finding_id, citation.ref)],)
+                if plan[0] == ELIGIBILITY_PRIMARY
+            ]
+            required_authority = finding_authority.get(finding.finding_id)
+            issue: str | None = None
+            if not primary:
+                issue = "missing_reporting"
+            elif required_authority is not None:
+                if any(authority != required_authority for _e, _r, authority in primary):
+                    issue = "incorrect_authority"
+            elif len({root for _e, root, _a in primary}) < MIN_INDEPENDENT_ROOTS:
+                issue = "insufficient_independent_provenance"
+            if issue is not None:
+                excluded_findings.append(
+                    ExcludedFinding(finding_id=finding.finding_id, issue=issue)
+                )
+                excluded_texts.extend((finding.statement, finding.what_changed))
+                excluded_texts.extend(finding.affected_segments)
+            else:
+                supported_findings.append(finding)
+        active_material = _filtered_support_material(
+            material,
+            supported_findings,
+            excluded_findings,
+            excluded_texts,
+        )
+    else:
+        active_material = material
+
+    facts_by_ref: dict[str, list[tuple[ResearchFinding, FactAssertion]]] = {}
+    for finding in active_material.findings:
+        fact = FactAssertion(
+            key=comparison_keys[finding.finding_id],
+            value=finding.statement,
+            scope="",
+            qualification="",
+        )
+        for citation in finding.citations:
+            facts_by_ref.setdefault(citation.ref, []).append((finding, fact))
+
+    passages: list[dict[str, Any]] = []
+    provenances: dict[str, tuple[ProvenanceRecord, ...]] = {}
+    for citation in active_material.citations:
         source = legacy_sources[citation.source_id]
         passages.append(
             {
@@ -1641,53 +2054,16 @@ def _build_packet_inputs(
                 "internalUseOnly": False,
             }
         )
-        source_quality = source.get("sourceQuality")
-        base_eligibility = (
-            ELIGIBILITY_PRIMARY
-            if source_quality in _VERIFIED_PRIMARY_QUALITIES
-            else ELIGIBILITY_INELIGIBLE
-        )
         records: list[ProvenanceRecord] = []
         for finding, fact in facts_by_ref.get(citation.ref, []):
-            authority = finding_authority.get(finding.finding_id)
-            record_eligibility = base_eligibility
-            record_authority: Authority | None = None
-            if authority is not None:
-                # Require the exact verified quote binding for this finding,
-                # citation and controlling-authority attestation. Other quotes
-                # for the same fact stay ineligible and cannot block or satisfy
-                # the controlling-authority observation.
-                quote = (
-                    evidence.quote_for(finding.finding_id, citation.ref)
-                    if evidence is not None
-                    else None
-                )
-                exact_quote = (
-                    quote is not None
-                    and quote.claim_id == finding.finding_id
-                    and quote.ref == citation.ref
-                    and quote.source_id == citation.source_id
-                    and quote.url == citation.url
-                    and quote.content_hash == citation.content_hash
-                    and quote.quote_start == citation.quote_start
-                    and quote.quote_end == citation.quote_end
-                    and quote.quote == citation.excerpt
-                    and quote.quote_digest == citation.excerpt_digest
-                    and quote.authority_status == "attested"
-                    and quote.authority_action == CONTROLLING_AUTHORITY_ACTION
-                    and quote.attestation_id == authority.identity
-                    and quote.attestor_id == authority.scope
-                )
-                if not exact_quote:
-                    record_eligibility = ELIGIBILITY_INELIGIBLE
-                else:
-                    record_eligibility = ELIGIBILITY_PRIMARY
-                    record_authority = authority
+            eligibility, root, authority = record_plans[
+                (finding.finding_id, citation.ref)
+            ]
             records.append(
                 ProvenanceRecord(
-                    authority=record_authority,
-                    root=_UNATTESTED_PROVENANCE_ROOT,
-                    eligibility=record_eligibility,
+                    authority=authority,
+                    root=root,
+                    eligibility=eligibility,
                     fact=fact,
                     quote_start=citation.quote_start,
                     quote_end=citation.quote_end,
@@ -1741,14 +2117,14 @@ def _build_packet_inputs(
     }
     manifest["hash"] = hash_manifest(manifest)
 
-    affected_audience = tuple(material.affected_segments) + tuple(
+    affected_audience = tuple(active_material.affected_segments) + tuple(
         segment
-        for finding in material.findings
+        for finding in active_material.findings
         for segment in finding.affected_segments
     )
-    what_changed_summary = tuple(material.what_changed) + tuple(
+    what_changed_summary = tuple(active_material.what_changed) + tuple(
         finding.what_changed
-        for finding in material.findings
+        for finding in active_material.findings
         if finding.what_changed
     )
     analysis = build_bounded_analysis(
@@ -1759,12 +2135,12 @@ def _build_packet_inputs(
         companion_digest=companion_digest,
         affected_audience=affected_audience,
         what_changed_summary=what_changed_summary,
-        implications=material.implications,
-        counterevidence=material.counterevidence,
-        unresolved_questions=material.unresolved_questions,
-        unresolved_conflicts=material.unresolved_conflicts,
-        confidence=material.confidence,
-        comparison_baseline=material.comparison_baseline,
+        implications=active_material.implications,
+        counterevidence=active_material.counterevidence,
+        unresolved_questions=active_material.unresolved_questions,
+        unresolved_conflicts=active_material.unresolved_conflicts,
+        confidence=active_material.confidence,
+        comparison_baseline=active_material.comparison_baseline,
     )
     analysis_problem = bounded_analysis_problem(
         analysis,
@@ -1784,9 +2160,9 @@ def _build_packet_inputs(
             scope="",
             controlling_authority=finding_authority.get(finding.finding_id),
         )
-        for finding in material.findings
+        for finding in active_material.findings
     )
-    if not required_facts:
+    if not required_facts and not support_active:
         _fail("outcome_invalid", "report.findings")
 
     expected = ManifestExpectation(
@@ -1838,7 +2214,7 @@ def _build_packet_inputs(
     )
     if packet.hold is not None:
         raise _Fail(packet.hold.reason, packet.hold.missing_refs)
-    return inputs
+    return inputs, active_material
 
 
 # -- public adapter ------------------------------------------------------------
@@ -2014,6 +2390,7 @@ def build_research_commissioning_input(
         companion_digest = _canonical_digest(companion_response["body"])
 
         citations, by_ref = _validate_citations(legacy, companion)
+        support_bindings = _validate_finding_support_bindings(companion, by_ref)
 
         provenance = ResearchProvenance(
             tenant=tenant,
@@ -2037,7 +2414,12 @@ def build_research_commissioning_input(
         # Validate finding identity/citation correspondence before exposing any
         # outcome mapping; non-fact material never carries facts on a hold.
         material = _build_material(
-            legacy, companion, citations, by_ref, include_facts=False
+            legacy,
+            companion,
+            citations,
+            by_ref,
+            include_facts=False,
+            support_bindings=support_bindings,
         )
 
         # Optional provider evidence handoff verification. Missing trust pins
@@ -2192,9 +2574,14 @@ def build_research_commissioning_input(
         if actionable_context is None:
             _fail("missing_trusted_as_of", "as_of")
         consideration_material = _build_material(
-            legacy, companion, citations, by_ref, include_facts=True
+            legacy,
+            companion,
+            citations,
+            by_ref,
+            include_facts=True,
+            support_bindings=support_bindings,
         )
-        inputs = _build_packet_inputs(
+        inputs, active_material = _build_packet_inputs(
             legacy,
             companion,
             consideration_material,
@@ -2218,7 +2605,7 @@ def build_research_commissioning_input(
             missing_refs=(),
             inputs=inputs,
             provenance=provenance,
-            material=consideration_material,
+            material=active_material,
             terminal=False,
             retryable=False,
         )

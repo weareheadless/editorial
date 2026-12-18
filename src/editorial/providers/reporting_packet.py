@@ -1352,10 +1352,14 @@ def build_reporting_packet(
             tuple(f"run:{run_id}" for run_id in sorted(passage_run_set - pinned_run_set)),
         )
     if pinned_run_set - passage_run_set:
-        return hold(
-            "run_selection_mismatch",
-            tuple(f"run:{run_id}" for run_id in sorted(pinned_run_set - passage_run_set)),
-        )
+        # A finding-narrowed story with zero supported findings still builds
+        # an evidence-bound declaration for the genuine policy decision, but
+        # no passage from any selected run is contributed to writer inputs.
+        if request.required_facts or contract["passages"]:
+            return hold(
+                "run_selection_mismatch",
+                tuple(f"run:{run_id}" for run_id in sorted(pinned_run_set - passage_run_set)),
+            )
 
     # 8. Truncation gaps affect evidence completeness; no local scope proof exists.
     truncating = sorted(

@@ -20,3 +20,11 @@ legacy (`research-run/1`) and optional companion (`market-intelligence/1` or
 `error/1` 404) GET responses. They contain only synthetic `.example` URLs,
 synthetic ids and response bodies: no credentials, auth headers or bucket keys.
 They are test data only; no network or live provider call is made.
+
+`support_paired.json` is a locally constructed synthetic capture (not copied
+from the provider repository) in the exact optional `support` shape of
+`market-intelligence/1`: each finding has the provider support fields
+(`ref`, `sourceId`, `url`, `contentHash`, `quote`, `quoteDigest`, `start`,
+`end`, `origin`, `role`) and support-aware finding ids. It contains synthetic
+`.example` URLs and exercise data only: no credentials, auth headers, bucket
+keys or live call bodies.

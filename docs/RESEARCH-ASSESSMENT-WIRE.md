@@ -420,6 +420,48 @@ Fail-closed reasons include `missing_evidence_attachment`,
 attestation or corpus document therefore holds with no inputs and no
 fabricated trust.
 
+### Provider finding support judgments
+
+`market-intelligence/1` findings may optionally carry `support`: one entry per
+finding `sourceRef` (unique, exact set equality, at most 20 entries) with
+`ref`, `sourceId`, `url`, `contentHash`, `quote`, `quoteDigest`, `start`,
+`end`, `origin` and `role` (`issuer`, `original_reporting` or `republication`).
+The provider computes the quote span in Unicode code points in the retained
+document and the support-aware `findingId` includes the support rows.
+`build_research_commissioning_input` verifies the strict object shape,
+`quoteDigest == sha256(quote)`, ordered offsets equal to the quote length,
+exact excerpt slice, and `sourceId`/`url`/`contentHash` against the companion
+read source binding; any mismatch holds closed with `support_invalid` or
+`support_binding_mismatch` and no inputs.
+
+When support is present, provider judgments replace the legacy source-quality
+path for that material: `issuer` and `original_reporting` support entries are
+`primary`, `republication` entries are `ineligible`. Each provenance root is
+`research_origin:<runId>:<origin>` where `<origin>` is case-folded and
+whitespace-collapsed, so labels differing only in case or spacing share one
+root. An `issuer` entry produces `Authority(scope=<normalized origin>,
+identity=<findingId>)` as controlling authority for that one finding only; it
+never applies to another finding. Absent support keeps the previous legacy
+`sourceQuality`/pinned-attestation mapping and behavior, and existing
+attestation tests remain unchanged.
+
+A finding failing the evidence gate (no primary support, incorrect pinned
+authority, or fewer than `MIN_INDEPENDENT_ROOTS` distinct roots when no
+controlling authority applies) is excluded from the story instead of blocking
+it. Exclusions are recorded as `{"finding_id": ..., "issue": ...}` and flow
+through the adapter material, document-set report, assessment, commissioning
+summary and provider result. Excluded findings contribute no required facts,
+passages, provenance records, required points or writer/analysis material;
+supported findings proceed to the genuine `build_reporting_packet` /
+`decide_commission` decision. With zero supported findings the adapter still
+builds evidence-bound inputs (empty passages/records) and the genuine policy
+returns terminal `needs_reporting` (`missing_required_facts` when coverage is
+complete; the harness's incomplete coverage snapshot holds at
+`unknown_coverage`) with the recorded exclusion reasons. Thresholds and
+`MIN_INDEPENDENT_ROOTS` are unchanged. The offline constructed fixture and
+coverage are in `tests/fixtures/research_api/support_paired.json` and
+`tests/test_finding_support.py`.
+
 ### Explicitly pinned reconstructed public documents
 
 Strict historical replay remains the default and never changes eligibility of
