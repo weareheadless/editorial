@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import copy
 import hashlib
 import html as html_lib
@@ -28,7 +27,6 @@ import re
 import shlex
 import sys
 import unicodedata
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
@@ -898,7 +896,6 @@ def validate_prior_document(
     summary["body_sha256"] = _sha256_bytes(body_html.encode("utf-8"))
     summary["body_text_sha256"] = _sha256_bytes(body_text.encode("utf-8"))
     summary["body_chars"] = len(body_text)
-    summary["body_text"] = body_text
     expected_body = prior_conf.get("expectedBodyTextSha256")
     if expected_body is not None and summary["body_text_sha256"] != _normalize_sha256(expected_body):
         blockers.append(
@@ -1445,88 +1442,6 @@ def _required_points_from_findings(
         ]
 
 
-def _bounded_document_set_decision(
-    findings: Sequence[Any],
-    prior_body_text: str,
-    target_id: str,
-    target_revision: str,
-) -> tuple[Callable[[Any], Any], dict[str, Any]]:
-    """Build the bounded prior-document decision closure.
-
-    The prior body itself is the coverage basis: a finding is considered
-    present only when its exact normalized statement occurs literally in the
-    supplied prior body. No coverage fact keys are fabricated and no site-wide
-    completeness is asserted. Missing literal statements yield update_existing
-    against the supplied prior document target; full literal coverage yields
-    skip. Provider validation and writer/review boundaries remain real.
-    """
-    from editorial.providers.commission import (
-        DISPOSITION_SKIP,
-        DISPOSITION_UPDATE,
-        CommissionDecision,
-        UpdateTarget,
-        input_digest,
-    )
-
-    normalized_body = _normalize_text(prior_body_text)
-    checks: list[dict[str, Any]] = []
-    covered_ids: list[str] = []
-    uncovered: list[Any] = []
-    for finding in findings:
-        fid = str(getattr(finding, "finding_id", "") or "")
-        statement = _normalize_text(str(getattr(finding, "statement", "") or ""))
-        matched = bool(statement) and statement in normalized_body
-        checks.append({"finding_id": fid, "literal_in_prior_body": matched})
-        if matched:
-            covered_ids.append(fid)
-        else:
-            uncovered.append(finding)
-
-    def decide(bound_request: Any) -> Any:
-        digest = input_digest(bound_request)
-        if not uncovered:
-            return CommissionDecision(
-                DISPOSITION_SKIP,
-                "bounded_prior_document_contains_findings",
-                (),
-                digest,
-            )
-        return CommissionDecision(
-            DISPOSITION_UPDATE,
-            "bounded_prior_document_missing_findings",
-            tuple(f"finding:{getattr(finding, 'finding_id', '')}" for finding in uncovered),
-            digest,
-            UpdateTarget(target_id, target_revision),
-        )
-
-    metadata = {
-        "decision_source": "bounded_document_set_literal_prior_body",
-        "match_method": "exact_normalized_statement_substring",
-        "prior_body_chars": len(normalized_body),
-        "findings_checked": checks,
-        "covered_finding_ids": covered_ids,
-        "uncovered_finding_ids": [
-            str(getattr(finding, "finding_id", "")) for finding in uncovered
-        ],
-        "coverage_snapshot_complete": False,
-        "site_history_complete": False,
-        "coverage_item_facts_count": 0,
-    }
-    return decide, metadata
-
-
-@contextlib.contextmanager
-def _patched_bounded_decision(decision_fn: Callable[[Any], Any]):
-    from editorial.providers import reporting_packet
-
-    original = reporting_packet.decide_commission
-    reporting_packet.decide_commission = decision_fn
-    try:
-        yield
-    finally:
-        reporting_packet.decide_commission = original
-
-
 def _paired_summary(paired: Mapping[str, Any]) -> dict[str, Any]:
     legacy = paired.get("legacy")
     companion = paired.get("companion")
@@ -1732,7 +1647,6 @@ def _prepare(
         prior, prior_blockers = validate_prior_document(
             prior_path, config, corpus_dir=corpus_path
         )
-        prior_body_text = prior.pop("body_text", "") if isinstance(prior, dict) else ""
         report["prior_document"] = prior
         if prior_blockers:
             report["blockers"].extend(prior_blockers)
@@ -1922,16 +1836,12 @@ def _prepare(
         if report["blockers"]:
             return report, None
 
-        decision_fn, match_metadata = _bounded_document_set_decision(
-            findings, prior_body_text, assembly["target_id"], assembly["target_revision"]
+        packet = reporting_packet.build_reporting_packet(
+            inputs.manifest,
+            expected=inputs.expected,
+            request=inputs.request,
+            provenance=inputs.provenance,
         )
-        with _patched_bounded_decision(decision_fn):
-            packet = reporting_packet.build_reporting_packet(
-                inputs.manifest,
-                expected=inputs.expected,
-                request=inputs.request,
-                provenance=inputs.provenance,
-            )
         if packet.hold is not None:
             report["blockers"].append(
                 _issue("reporting_packet_hold", "commissioning", f"real reporting packet held: {packet.hold.reason}", packet.hold.missing_refs)
@@ -1965,6 +1875,11 @@ def _prepare(
                 report["blockers"].extend(points_blockers)
                 return report, None
             required_points = derived_points
+        request_coverage = inputs.request.coverage
+        coverage_item_facts_count = sum(
+            len(item.facts) for item in request_coverage.items
+        ) if request_coverage is not None else 0
+        required_fact_keys = [fact.key for fact in inputs.request.required_facts]
         assessment = {
             "disposition": decision.disposition,
             "reason": decision.reason,
@@ -1975,22 +1890,72 @@ def _prepare(
                 else None
             ),
             "terminal": terminal,
-            "decision_source": match_metadata["decision_source"],
-            "prior_body_match": {
-                "match_method": match_metadata["match_method"],
-                "prior_body_chars": match_metadata["prior_body_chars"],
-                "prior_document_body_text_sha256": (prior or {}).get("body_text_sha256"),
-                "findings_checked": match_metadata["findings_checked"],
-                "covered_finding_ids": match_metadata["covered_finding_ids"],
-                "uncovered_finding_ids": match_metadata["uncovered_finding_ids"],
-            },
+            "decision_source": "editorial.providers.commission.decide_commission",
+            "decision_override": False,
             "coverage_boundary": {
                 "kind": "supplied_prior_document_only",
                 "site_history_complete": False,
-                "coverage_snapshot_complete": False,
-                "coverage_item_facts_count": 0,
+                "coverage_snapshot_complete": bool(
+                    request_coverage is not None and request_coverage.complete
+                ),
+                "coverage_snapshot_id": (
+                    request_coverage.snapshot_id if request_coverage is not None else None
+                ),
+                "coverage_item_facts_count": coverage_item_facts_count,
+                "prior_document_body_text_sha256": (prior or {}).get("body_text_sha256"),
+                "prior_document_body_chars": (prior or {}).get("body_chars"),
+                "prior_body_text_used_by_decision": False,
                 "coverage_keys_fabricated": 0,
                 "owner_claims_added": 0,
+            },
+            "minimum_real_decision_input": {
+                "decision_engine": "editorial.providers.commission.decide_commission",
+                "coverage_required": {
+                    "complete": True,
+                    "scope": {
+                        "tenant": inputs.request.scope.tenant,
+                        "site": inputs.request.scope.site,
+                    },
+                    "snapshot_id": inputs.request.coverage_snapshot_id,
+                    "revision": "<non-empty supplied coverage snapshot revision>",
+                    "items": [
+                        {
+                            "canonical_id": assembly["target_id"],
+                            "revision": assembly["target_revision"],
+                            "topic_identity": inputs.request.topic_identity,
+                            "facts": [
+                                {
+                                    "key": key,
+                                    "value": "<exact canonical value evidenced in the supplied document set>",
+                                    "scope": "",
+                                    "qualification": "",
+                                }
+                                for key in required_fact_keys
+                            ],
+                        }
+                    ],
+                },
+                "required_fact_keys": required_fact_keys,
+                "required_fact_ownership": sorted(
+                    {fact.ownership for fact in inputs.request.required_facts}
+                ),
+                "decision_effects": {
+                    "target_facts_match_required_values": "skip",
+                    "target_facts_missing_or_differ": "update_existing",
+                    "no_coverage_item_with_topic_identity": "new",
+                },
+                "observations_source": (
+                    "already supplied by the validated capture manifest; each required "
+                    "external fact needs fresh primary observations with matching fact "
+                    "scope and identical canonical value from at least two distinct "
+                    "provenance roots, unless the required fact pins a matching "
+                    "controlling authority"
+                ),
+                "not_supplied_by_harness": [
+                    "coverage.complete=true",
+                    "structured coverage facts for the supplied prior document",
+                    "semantic extraction or paraphrase matching of prose prior body",
+                ],
             },
         }
         drafting = {
@@ -2044,8 +2009,6 @@ def _prepare(
             "config": config,
             "assembly": assembly,
             "probe": probe,
-            "decision_fn": decision_fn,
-            "prior_body_text": prior_body_text,
             "required_points": required_points,
             "findings": findings,
             "material": result.material,
@@ -2155,37 +2118,36 @@ def run_prepared_draft(
     review_transport: Any = None,
     aggregate_budget: Any = None,
 ) -> dict[str, Any]:
-    """Run the real Orchestrator under the bounded document-set decision."""
+    """Run the real Orchestrator after the genuine commission decision."""
     probe = prepared["probe"]
     assessment = probe.get("assessment") or {}
     config = prepared["config"]
-    with _patched_bounded_decision(prepared["decision_fn"]):
-        if assessment.get("terminal") is True:
-            return dec7_replay.run_isolated_commissioned_draft(
-                probe,
-                work_dir,
-                model_transport=None,
-                voice_source=config.get("_profile_path"),
-            )
-        if extraction_transport is not None and review_transport is not None:
-            return dec7_replay.run_isolated_commissioned_draft(
-                probe,
-                work_dir,
-                model_transport=model_transport,
-                extraction_transport=extraction_transport,
-                review_transport=review_transport,
-                review_pin=config["_plan"]["pin"],
-                required_points=prepared["required_points"],
-                aggregate_budget=aggregate_budget,
-                approved_model_metadata=config["_plan"]["approved_model_metadata"],
-                voice_source=config.get("_profile_path"),
-            )
+    if assessment.get("terminal") is True:
+        return dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work_dir,
+            model_transport=None,
+            voice_source=config.get("_profile_path"),
+        )
+    if extraction_transport is not None and review_transport is not None:
         return dec7_replay.run_isolated_commissioned_draft(
             probe,
             work_dir,
             model_transport=model_transport,
+            extraction_transport=extraction_transport,
+            review_transport=review_transport,
+            review_pin=config["_plan"]["pin"],
+            required_points=prepared["required_points"],
+            aggregate_budget=aggregate_budget,
+            approved_model_metadata=config["_plan"]["approved_model_metadata"],
             voice_source=config.get("_profile_path"),
         )
+    return dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        work_dir,
+        model_transport=model_transport,
+        voice_source=config.get("_profile_path"),
+    )
 
 
 def _run_prepared_comparison(

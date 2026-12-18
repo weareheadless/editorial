@@ -12,9 +12,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from tests import dec7_replay
 from tests import document_set_comparison as dsc
-from tests.dec7_bounded_transport import BoundedSingleUseTransport, read_record_events
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = ROOT / "tests" / "fixtures" / "research_api" / "findings_independent_provenance.json"
@@ -274,39 +272,61 @@ def test_run1_failed_research_pair_stops_cleanly_with_no_decision_or_writer(tmp_
     assert report["assembly"]["capture_clock"] == "2027-04-05T09:00:00Z"
 
 
-def test_successful_capture_reaches_body_based_decision_and_derives_required_points(tmp_path):
+def test_successful_capture_returns_genuine_needs_reporting_without_forced_draft(tmp_path):
     config_path, corpus, prior_path, paired_path, config, fixture = _setup_success(tmp_path)
-    report = dsc.preflight(
+    report, prepared = dsc._prepare(
         config_path=config_path,
         corpus_dir=corpus,
         prior_document=prior_path,
         paired_path=paired_path,
     )
-    assert report["status"] == "ready", report["blockers"]
+    assert report["status"] == "no_draft"
     assert report["blockers"] == []
     assessment = report["assessment"]
-    assert assessment["disposition"] == "update_existing"
-    assert assessment["reason"] == "bounded_prior_document_missing_findings"
-    assert assessment["prior_body_match"]["uncovered_finding_ids"] == [
-        fixture["companion"]["body"]["report"]["findings"][0]["findingId"]
-    ]
-    assert assessment["coverage_boundary"] == {
-        "kind": "supplied_prior_document_only",
-        "site_history_complete": False,
-        "coverage_snapshot_complete": False,
-        "coverage_item_facts_count": 0,
-        "coverage_keys_fabricated": 0,
-        "owner_claims_added": 0,
-    }
+    assert assessment["disposition"] == "needs_reporting"
+    assert assessment["reason"] == "unknown_coverage"
+    assert assessment["missing_refs"] == ["coverage.complete"]
+    assert assessment["target"] is None
+    assert assessment["terminal"] is True
+    assert assessment["decision_source"] == "editorial.providers.commission.decide_commission"
+    assert assessment["decision_override"] is False
+    boundary = assessment["coverage_boundary"]
+    assert boundary["site_history_complete"] is False
+    assert boundary["coverage_snapshot_complete"] is False
+    assert boundary["coverage_item_facts_count"] == 0
+    assert boundary["prior_body_text_used_by_decision"] is False
+    assert boundary["coverage_keys_fabricated"] == 0
+    assert boundary["owner_claims_added"] == 0
+    assert "prior_body_match" not in assessment
     lookup = report["assembly"]["assembled_lookup"]
     assignment = lookup["assignments"][0]
     assert assignment["coverage"]["complete"] is False
     assert assignment["coverage"]["items"][0]["facts"] == []
-    # Required reviewer points are exactly evidenced finding statements.
-    points = report["review_inputs"]["required_points"]
-    assert len(points) == 1
-    assert points[0]["description"] == fixture["companion"]["body"]["report"]["findings"][0]["statement"]
-    assert report["review_inputs"]["required_points_source"] == "derived_from_validated_findings"
+    minimum = assessment["minimum_real_decision_input"]
+    assert minimum["decision_engine"] == "editorial.providers.commission.decide_commission"
+    required_coverage = minimum["coverage_required"]
+    assert required_coverage["complete"] is True
+    assert required_coverage["scope"] == {
+        "tenant": config["executionScope"]["tenant"],
+        "site": config["executionScope"]["site_id"],
+    }
+    assert required_coverage["snapshot_id"] == assignment["coverage"]["snapshotId"]
+    item = required_coverage["items"][0]
+    assert item["canonical_id"] == report["assembly"]["target_id"]
+    assert item["revision"] == report["assembly"]["target_revision"]
+    assert item["topic_identity"] == report["assembly"]["topic_identity"]
+    assert [row["key"] for row in item["facts"]] == minimum["required_fact_keys"]
+    assert minimum["required_fact_keys"]
+    assert minimum["required_fact_ownership"] == ["external"]
+    assert minimum["decision_effects"] == {
+        "target_facts_match_required_values": "skip",
+        "target_facts_missing_or_differ": "update_existing",
+        "no_coverage_item_with_topic_identity": "new",
+    }
+    # No reviewer points are invented for a no-draft outcome.
+    assert report["review_inputs"]["required_points"] == []
+    assert report["review_inputs"]["required_points_source"] == "not_needed_no_draft"
+    assert report["readiness"]["review_inputs_ready"] is False
     # Brief contains only supplied exercised scope/voice/question, not reference metadata.
     brief = report["commissioning"]["brief"]
     reference = config["referenceArticle"]
@@ -319,113 +339,62 @@ def test_successful_capture_reaches_body_based_decision_and_derives_required_poi
     assert brief["destination"]["domain"] == config["executionScope"]["domain"]
     assert brief["voice"] == config["profile"]["voice"]
     assert report["review_inputs"]["claim_review_only"] is True
+    assert prepared is not None
+    result = dsc.run_prepared_draft(prepared, tmp_path / "work", model_transport=object())
+    assert result["state"] == "held"
+    assert result["refusal_decision"] == "needs_reporting"
+    assert result["refusal_reason"] == "unknown_coverage"
+    assert result["artifact_revision"] is None
+    assert result["model_calls"] == 0
 
 
-def test_prior_body_literal_content_actually_changes_decision(tmp_path):
+def test_literal_and_paraphrase_prior_bodies_do_not_override_real_decision(tmp_path):
     profile = _profile_file(tmp_path)
     fixture = _success_paired(tmp_path, profile)
     statement = fixture["companion"]["body"]["report"]["findings"][0]["statement"]
-    config_path, corpus, prior_path, paired_path, config, _ = _setup_success(
-        tmp_path,
-        profile=profile,
-        prior_html=(
-            '<html><body><div class="body"><p>Older guide. '
-            + statement
-            + "</p></div></body></html>"
-        ),
+    paraphrase = (
+        "Earlier guidance explained that from May 2027 cargo barges visiting "
+        "Cinderport pay more per metre each day, while the weekly rubbish charge ends."
     )
-    report, prepared = dsc._prepare(
-        config_path=config_path,
-        corpus_dir=corpus,
-        prior_document=prior_path,
-        paired_path=paired_path,
-    )
-    assert report["status"] == "no_draft"
-    assert report["assessment"]["disposition"] == "skip"
-    assert report["assessment"]["prior_body_match"]["covered_finding_ids"] == [
-        fixture["companion"]["body"]["report"]["findings"][0]["findingId"]
-    ]
-    assert report["review_inputs"]["required_points"] == []
-    assert report["review_inputs"]["required_points_source"] == "not_needed_no_draft"
-    assert prepared is not None
-    terminal = dsc.run_prepared_draft(prepared, tmp_path / "work-terminal")
-    assert terminal["state"] == "held"
-    assert terminal["refusal_decision"] == "skip"
-    assert terminal["artifact_revision"] is None
-    assert terminal["model_calls"] == 0
-
-
-def test_successful_offline_capture_runs_through_decision_and_writer_boundary(tmp_path):
-    config_path, corpus, prior_path, paired_path, config, fixture = _setup_success(tmp_path)
-    report, prepared = dsc._prepare(
-        config_path=config_path,
-        corpus_dir=corpus,
-        prior_document=prior_path,
-        paired_path=paired_path,
-    )
-    assert report["status"] == "ready" and prepared is not None
-    passage = prepared["probe"]["inputs"].manifest["passages"][0]
-    quote = passage["quote"]
-    source_id = passage["sourceId"]
-    payload = {
-        "title": "Synthetic updated analysis",
-        "dek": "Held pending review.",
-        "slug": "synthetic-updated-analysis",
-        "excerpt": "Held pending review.",
-        "body_markdown": "## What changed\n\n" + quote + "\n\n## Status\n\nHeld pending review.",
-        "meta_title": "Synthetic updated analysis",
-        "meta_description": "Synthetic writer-boundary fixture.",
-        "claims": [{"text": "The source states the change.", "quote": quote, "source_id": source_id}],
-    }
-    calls = []
-
-    def inner(request):
-        calls.append(copy.deepcopy(request))
-        return {
-            "model": "recording-offline",
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {"content": json.dumps(payload)},
-                }
-            ],
-            "usage": {"prompt_tokens": 900, "completion_tokens": 700, "total_tokens": 1600},
-        }
-
-    def counter(_canonical):
-        return 4000
-
-    transport = BoundedSingleUseTransport(
-        inner=inner,
-        run_record_path=tmp_path / "writer-record.jsonl",
-        pinned_model="recording-offline",
-        input_token_counter=counter,
-        max_output_tokens=24000,
-        input_rate_units_per_token=2,
-        output_rate_units_per_token=10,
-        approved_ceiling_units=5_000_000,
-    )
-    work = tmp_path / "work"
-    result = dsc.run_prepared_draft(
-        prepared,
-        work,
-        model_transport=transport,
-    )
-    assert result["state"] == "held"
-    assert result["artifact_status"] == "held"
-    assert result["artifact_coverage"]["disposition"] == "update_existing"
-    assert result["record_events"] if False else True
-    assert read_record_events(tmp_path / "writer-record.jsonl")[-1]["state"] == "settled"
-    assert len(calls) == 1
-    prompt = calls[0]["system"] + "\n" + calls[0]["user"]
-    reference = config["referenceArticle"]
-    for value in (reference["url"], reference["slug"], reference["domain"], reference["path"]):
-        assert value not in prompt
-    # Exact supplied profile source reaches the writer; prior body and derived
-    # reviewer points are not injected into the writer prompt.
-    assert "plain spoken analysis" in prompt
-    assert "Prior coverage text" not in prompt
-    assert fixture["companion"]["body"]["report"]["findings"][0]["statement"] not in calls[0]["user"]
+    assert paraphrase != statement
+    assert statement not in paraphrase
+    for name, snippet in (("literal", statement), ("paraphrase", paraphrase)):
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        case_profile = _profile_file(case_dir)
+        config_path, corpus, prior_path, paired_path, _config_data, _fixture = _setup_success(
+            case_dir,
+            profile=case_profile,
+            prior_html=(
+                '<html><body><div class="body"><p>Older guide. '
+                + snippet
+                + "</p></div></body></html>"
+            ),
+        )
+        report, prepared = dsc._prepare(
+            config_path=config_path,
+            corpus_dir=corpus,
+            prior_document=prior_path,
+            paired_path=paired_path,
+        )
+        assert report["status"] == "no_draft", (name, report["blockers"])
+        assert report["blockers"] == []
+        assessment = report["assessment"]
+        assert assessment["disposition"] == "needs_reporting", name
+        assert assessment["reason"] == "unknown_coverage", name
+        assert assessment["missing_refs"] == ["coverage.complete"], name
+        assert assessment["target"] is None, name
+        assert "prior_body_match" not in assessment, name
+        assert assessment["coverage_boundary"]["prior_body_text_used_by_decision"] is False
+        assert assessment["coverage_boundary"]["coverage_snapshot_complete"] is False
+        assert report["review_inputs"]["required_points"] == []
+        assert report["review_inputs"]["required_points_source"] == "not_needed_no_draft"
+        assert prepared is not None
+        result = dsc.run_prepared_draft(prepared, case_dir / "work")
+        assert result["refusal_decision"] == "needs_reporting"
+        assert result["refusal_reason"] == "unknown_coverage"
+        assert result["artifact_revision"] is None
+        assert result["model_calls"] == 0
 
 
 def test_preflight_rejects_site_history_completeness_and_prior_inside_corpus(tmp_path):
