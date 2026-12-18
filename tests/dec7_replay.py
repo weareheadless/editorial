@@ -2526,6 +2526,7 @@ def run_isolated_commissioned_draft(
     required_points: Any = None,
     aggregate_budget: Any = None,
     approved_model_metadata: Any = None,
+    voice_source: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run the real commissioned Orchestrator for an assessed probe.
 
@@ -2626,11 +2627,17 @@ def run_isolated_commissioned_draft(
     base.mkdir(parents=True, exist_ok=True)
     voice_dir = base / "voices"
     voice_dir.mkdir(parents=True, exist_ok=True)
-    source_voice = ROOT / "voices" / f"{brief.voice}.json"
-    if source_voice.is_file():
-        (voice_dir / source_voice.name).write_text(
-            source_voice.read_text(encoding="utf-8"), encoding="utf-8"
-        )
+    if voice_source is not None:
+        supplied_voice = Path(voice_source)
+        if not supplied_voice.is_file():
+            raise ReplayBlocked("supplied voice profile source is missing")
+        (voice_dir / f"{brief.voice}.json").write_bytes(supplied_voice.read_bytes())
+    else:
+        source_voice = ROOT / "voices" / f"{brief.voice}.json"
+        if source_voice.is_file():
+            (voice_dir / source_voice.name).write_text(
+                source_voice.read_text(encoding="utf-8"), encoding="utf-8"
+            )
     settings = Settings(
         db_path=str(base / "editorial.db"),
         artifact_dir=str(base / "artifacts"),

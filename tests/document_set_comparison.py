@@ -17,6 +17,8 @@ canonical gateway URL, a token resolved by the host, and a streaming callable.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import copy
 import hashlib
 import html as html_lib
@@ -25,6 +27,9 @@ import os
 import re
 import shlex
 import sys
+import unicodedata
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from pathlib import Path
@@ -41,40 +46,10 @@ RUN_SCHEMA = "document-set-comparison-run/1"
 
 INPUT_SPECS: tuple[dict[str, str], ...] = (
     {
-        "name": "legacy_response",
-        "file": "legacy_response.json",
+        "name": "paired_capture",
+        "file": "paired.json",
         "stage": "commissioning",
-        "contract": "authenticated provider GET capture {status: 200, body: research-run/1}",
-    },
-    {
-        "name": "companion_response",
-        "file": "companion_response.json",
-        "stage": "commissioning",
-        "contract": "authenticated provider GET capture {status: 200, body: market-intelligence/1} or {status: 404, body: error/1}",
-    },
-    {
-        "name": "brief",
-        "file": "brief.json",
-        "stage": "commissioning+writer+review",
-        "contract": "Brief for the supplied scope/voice with policy.publish=false and pinned evidence.manifest_hash",
-    },
-    {
-        "name": "trusted_lookup",
-        "file": "lookup.json",
-        "stage": "commissioning",
-        "contract": "trusted research-assessment-lookup/1 for the supplied scope/profile/run and bounded document-set boundary",
-    },
-    {
-        "name": "trusted_clock",
-        "file": "trusted_clock.json",
-        "stage": "commissioning",
-        "contract": 'trusted host clock capture {"as_of": "aware ISO-8601 timestamp"}',
-    },
-    {
-        "name": "required_points",
-        "file": "required_points.json",
-        "stage": "independent_review",
-        "contract": "explicit required material points [{id, description}] for claim-review/1",
+        "contract": "paired provider GET capture {legacy:{status,body}, companion:{status,body}}; exact profile, capture clock, prior body and exercise config derive the rest locally",
     },
 )
 INPUT_NAMES = frozenset(spec["name"] for spec in INPUT_SPECS)
@@ -439,6 +414,9 @@ def validate_config(raw: Any, config_path: Path | None = None) -> tuple[dict[str
         revision = profile.get("revision")
         if type(revision) is not int or revision < 1:
             blockers.append(_issue("invalid_config", "config", "profile.revision must be a positive integer", ("profile.revision",)))
+        voice = profile.get("voice")
+        if not isinstance(voice, str) or not voice.strip():
+            blockers.append(_issue("invalid_config", "config", "profile.voice is required", ("profile.voice",)))
         source = profile.get("source")
         expected_hash = _normalize_sha256(profile.get("sha256"))
         if not isinstance(source, str) or not source.strip():
@@ -464,6 +442,39 @@ def validate_config(raw: Any, config_path: Path | None = None) -> tuple[dict[str
                             ("profile.source", "profile.sha256"),
                         )
                     )
+
+    exercise = raw.get("exercise")
+    if not isinstance(exercise, Mapping):
+        blockers.append(_issue("invalid_config", "config", "exercise is required", ("exercise",)))
+    else:
+        from editorial.providers.reporting_packet import DELIVERABLE_KINDS
+
+        purpose = exercise.get("purpose")
+        if not isinstance(purpose, str) or purpose not in DELIVERABLE_KINDS:
+            blockers.append(_issue("invalid_config", "config", "exercise.purpose is invalid", ("exercise.purpose",)))
+        locales = exercise.get("locales")
+        if (
+            not isinstance(locales, list)
+            or len(locales) != 1
+            or not isinstance(locales[0], str)
+            or re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}", locales[0].lower()) is None
+        ):
+            blockers.append(
+                _issue("invalid_config", "config", "exercise.locales must be one valid locale", ("exercise.locales",))
+            )
+        if type(exercise.get("changeLed")) is not bool:
+            blockers.append(_issue("invalid_config", "config", "exercise.changeLed must be boolean", ("exercise.changeLed",)))
+        ttl = exercise.get("contextTtlSeconds")
+        if type(ttl) is not int or ttl <= 0:
+            blockers.append(
+                _issue("invalid_config", "config", "exercise.contextTtlSeconds must be a positive integer", ("exercise.contextTtlSeconds",))
+            )
+        deliverable = exercise.get("deliverable")
+        fmt = exercise.get("format")
+        if not isinstance(deliverable, str) or deliverable not in DELIVERABLE_KINDS:
+            blockers.append(_issue("invalid_config", "config", "exercise.deliverable is invalid", ("exercise.deliverable",)))
+        if not isinstance(fmt, str) or fmt not in {"article", "page_update", "metadata", "social"}:
+            blockers.append(_issue("invalid_config", "config", "exercise.format is invalid", ("exercise.format",)))
 
     boundary = raw.get("boundary")
     if not isinstance(boundary, Mapping):
@@ -530,6 +541,10 @@ def validate_config(raw: Any, config_path: Path | None = None) -> tuple[dict[str
     config["_scope"] = dec7_replay.normalized_execution_scope(scope)
     config["_config_path"] = str(config_path) if config_path is not None else ""
     config["_profile_hash"] = "sha256:" + _normalize_sha256(profile["sha256"])
+    source_path = Path(profile["source"])
+    config["_profile_path"] = str(
+        source_path if source_path.is_absolute() else (ROOT / source_path)
+    )
     return config, []
 
 
@@ -883,6 +898,7 @@ def validate_prior_document(
     summary["body_sha256"] = _sha256_bytes(body_html.encode("utf-8"))
     summary["body_text_sha256"] = _sha256_bytes(body_text.encode("utf-8"))
     summary["body_chars"] = len(body_text)
+    summary["body_text"] = body_text
     expected_body = prior_conf.get("expectedBodyTextSha256")
     if expected_body is not None and summary["body_text_sha256"] != _normalize_sha256(expected_body):
         blockers.append(
@@ -1056,39 +1072,537 @@ def _validate_lookup_against_config(
     return blockers
 
 
-def _input_command(paths: Mapping[str, Any]) -> str:
-    parts = ["PYTHONPATH=src", "python3", "-m", "tests.document_set_comparison"]
-    if paths.get("config"):
-        parts += ["--config", shlex.quote(str(paths["config"]))]
-    if paths.get("corpus"):
-        parts += ["--corpus", shlex.quote(str(paths["corpus"]))]
-    if paths.get("prior_document"):
-        parts += ["--prior-document", shlex.quote(str(paths["prior_document"]))]
-    if paths.get("inputs"):
-        parts += ["--inputs", shlex.quote(str(paths["inputs"]))]
-    return " ".join(parts)
+def _normalize_text(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).split())
 
 
-def preflight(
+def _iso_utc(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _derive_identifier(prefix: str, parts: Mapping[str, Any], length: int = 24) -> str:
+    from editorial.providers.reporting_packet import canonical_json
+
+    digest = hashlib.sha256(canonical_json(parts).encode("utf-8")).hexdigest()
+    return f"{prefix}_{digest[:length]}"
+
+
+def _extract_capture_clock(
+    legacy_body: Mapping[str, Any],
+    companion_body: Mapping[str, Any],
+) -> tuple[datetime | None, list[dict[str, Any]]]:
+    blockers: list[dict[str, Any]] = []
+    finished = legacy_body.get("finishedAt")
+    clock = dec7_replay._parse_aware(finished)
+    if clock is None:
+        blockers.append(
+            _issue(
+                "capture_clock_missing",
+                "capture_clock",
+                "legacy.body.finishedAt must be a valid aware timestamp for the actual capture clock",
+                ("legacy.body.finishedAt",),
+            )
+        )
+        return None, blockers
+    assignment = companion_body.get("assignment")
+    if isinstance(assignment, Mapping):
+        time = assignment.get("time")
+        if isinstance(time, Mapping):
+            as_of = dec7_replay._parse_aware(time.get("asOf"))
+            if as_of is not None and as_of > clock:
+                blockers.append(
+                    _issue(
+                        "capture_clock_inconsistent",
+                        "capture_clock",
+                        "companion assignment time.asOf is later than the legacy capture finishedAt",
+                        ("companion.assignment.time.asOf", "legacy.finishedAt"),
+                    )
+                )
+    return clock, blockers
+
+
+def _assemble_from_paired(
+    paired: Mapping[str, Any],
+    config: Mapping[str, Any],
+    prior_summary: Mapping[str, Any],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Derive scoped context from paired.json, exact profile, capture clock and prior body."""
+    from editorial.providers.reporting_packet import canonical_json
+
+    blockers: list[dict[str, Any]] = []
+    legacy = paired.get("legacy")
+    companion = paired.get("companion")
+    blockers.extend(dec7_replay.validate_legacy_response(legacy))
+    blockers.extend(dec7_replay.validate_companion_response(companion))
+    if blockers:
+        return None, blockers
+    assert isinstance(legacy, Mapping) and isinstance(companion, Mapping)
+    legacy_body = legacy.get("body")
+    companion_body = companion.get("body")
+    if not isinstance(legacy_body, Mapping) or not isinstance(companion_body, Mapping):
+        return None, [_issue("invalid_paired_capture", "paired", "legacy/companion bodies must be objects")]
+
+    scope = config["_scope"]
+    identity = companion_body.get("assignment", {}).get("identity", {})
+    run_id = legacy_body.get("runId")
+    if not isinstance(run_id, str) or not run_id.strip():
+        blockers.append(_issue("invalid_paired_capture", "paired", "legacy.body.runId is missing", ("legacy.body.runId",)))
+    if legacy_body.get("tenantId") != scope["tenant"] or legacy_body.get("siteId") != scope["site_id"]:
+        blockers.append(
+            _issue(
+                "paired_scope_mismatch",
+                "paired",
+                "legacy capture tenant/site does not match the supplied execution scope",
+                ("legacy.body.tenantId", "legacy.body.siteId"),
+            )
+        )
+    if (
+        identity.get("tenantId") != scope["tenant"]
+        or identity.get("siteId") != scope["site_id"]
+        or identity.get("runId") != run_id
+    ):
+        blockers.append(
+            _issue(
+                "paired_scope_mismatch",
+                "paired",
+                "companion assignment identity does not match the supplied scope/run",
+                ("companion.assignment.identity",),
+            )
+        )
+    if paired.get("tenantId") is not None and paired.get("tenantId") != scope["tenant"]:
+        blockers.append(_issue("paired_scope_mismatch", "paired", "paired.tenantId does not match scope", ("tenantId",)))
+    if paired.get("runId") is not None and paired.get("runId") != run_id:
+        blockers.append(_issue("paired_scope_mismatch", "paired", "paired.runId does not match legacy run", ("runId",)))
+
+    assignment = companion_body.get("assignment")
+    profile = assignment.get("profile") if isinstance(assignment, Mapping) else None
+    if not isinstance(profile, Mapping):
+        blockers.append(_issue("profile_mismatch", "profile", "companion assignment.profile is missing"))
+    else:
+        if profile.get("revision") != config["profile"]["revision"]:
+            blockers.append(
+                _issue(
+                    "profile_mismatch",
+                    "profile",
+                    "paired capture profile revision does not match exact exercise profile",
+                    ("companion.assignment.profile.revision",),
+                )
+            )
+        if profile.get("hash") != config["_profile_hash"]:
+            blockers.append(
+                _issue(
+                    "profile_mismatch",
+                    "profile",
+                    "paired capture profile hash does not match exact exercise profile source",
+                    ("companion.assignment.profile.hash",),
+                )
+            )
+    question = legacy_body.get("question")
+    if not isinstance(question, str) or not question.strip():
+        blockers.append(_issue("invalid_paired_capture", "paired", "legacy question is missing"))
+    elif isinstance(assignment, Mapping) and assignment.get("question") != question:
+        blockers.append(
+            _issue(
+                "paired_assignment_mismatch",
+                "paired",
+                "legacy question does not equal companion assignment question",
+                ("legacy.body.question", "companion.assignment.question"),
+            )
+        )
+    clock_dt, clock_blockers = _extract_capture_clock(legacy_body, companion_body)
+    blockers.extend(clock_blockers)
+    if blockers or clock_dt is None:
+        return None, blockers
+
+    exercise = config["exercise"]
+    expires_dt = clock_dt + timedelta(seconds=exercise["contextTtlSeconds"])
+    expires_iso = _iso_utc(expires_dt)
+    clock_iso = _iso_utc(clock_dt)
+    scope_meta = assignment.get("scope") if isinstance(assignment, Mapping) else {}
+    query = assignment.get("queryConstraints") if isinstance(assignment, Mapping) else {}
+    time_window = assignment.get("time") if isinstance(assignment, Mapping) else {}
+    assignment_id = _derive_identifier(
+        "assignment",
+        {
+            "tenant": scope["tenant"],
+            "site": scope["site_id"],
+            "run": run_id,
+        },
+    )
+    topic_identity = _derive_identifier(
+        "document_set_topic",
+        {
+            "tenant": scope["tenant"],
+            "site": scope["site_id"],
+            "run": run_id,
+            "question": _normalize_text(str(question or "")),
+            "market": scope_meta.get("market") if isinstance(scope_meta, Mapping) else None,
+            "geography": scope_meta.get("geography") if isinstance(scope_meta, Mapping) else None,
+            "topics": query.get("topics") if isinstance(query, Mapping) else None,
+            "languages": query.get("languages") if isinstance(query, Mapping) else None,
+            "window": {
+                "from": time_window.get("from") if isinstance(time_window, Mapping) else None,
+                "to": time_window.get("to") if isinstance(time_window, Mapping) else None,
+            },
+        },
+        length=32,
+    )
+    prior_conf = config["priorDocument"]
+    canonical_url = prior_conf.get("canonicalUrl") or ""
+    slug = urlsplit(str(canonical_url)).path.rstrip("/").rsplit("/", 1)[-1]
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", slug).strip("_") or "supplied"
+    body_text_sha = prior_summary.get("body_text_sha256")
+    if not isinstance(body_text_sha, str) or len(body_text_sha) != 64:
+        return None, [_issue("invalid_prior_document", "prior_document", "prior body text hash unavailable")]
+    target_id = f"prior_document_{slug[:48]}_{body_text_sha[:12]}"
+    target_revision = f"sha256:{body_text_sha}"
+    companion_digest = "sha256:" + hashlib.sha256(
+        canonical_json(companion_body).encode("utf-8")
+    ).hexdigest()
+    coverage = {
+        "snapshotId": f"bounded_document_set_{body_text_sha[:16]}",
+        "revision": f"document_set:{body_text_sha}",
+        "scope": {"tenantId": scope["tenant"], "siteId": scope["site_id"]},
+        "complete": False,
+        "observedAt": clock_iso,
+        "expiresAt": expires_iso,
+        "items": [
+            {
+                "canonicalId": target_id,
+                "revision": target_revision,
+                "topicIdentity": topic_identity,
+                # No fabricated coverage fact keys: the prior document body is
+                # compared literally at decision time, not encoded as facts.
+                "facts": [],
+                "aliases": [canonical_url] if isinstance(canonical_url, str) and canonical_url.strip() else [],
+                "locales": list(exercise["locales"]),
+                "adapters": ["supplied_prior_document"],
+            }
+        ],
+    }
+    lookup = {
+        "schemaVersion": "research-assessment-lookup/1",
+        "tenantId": scope["tenant"],
+        "runId": run_id,
+        "siteId": scope["site_id"],
+        "profile": {
+            "id": config["profile"]["id"],
+            "revision": config["profile"]["revision"],
+            "hash": config["_profile_hash"],
+        },
+        "assignments": [
+            {
+                "assignmentId": assignment_id,
+                "eligible": True,
+                "purpose": exercise["purpose"],
+                "question": question,
+                "changeLed": exercise["changeLed"],
+                "topicIdentity": topic_identity,
+                "companion": {"status": "present", "digest": companion_digest},
+                "contextExpiry": expires_iso,
+                "target": {"canonicalId": target_id, "revision": target_revision},
+                "manifestId": "",
+                "coverage": coverage,
+            }
+        ],
+    }
+    return {
+        "tenant": scope["tenant"],
+        "site_id": scope["site_id"],
+        "run_id": run_id,
+        "assignment_id": assignment_id,
+        "question": question,
+        "topic_identity": topic_identity,
+        "target_id": target_id,
+        "target_revision": target_revision,
+        "companion_digest": companion_digest,
+        "capture_clock": clock_iso,
+        "capture_clock_source": "legacy.body.finishedAt",
+        "context_expiry": expires_iso,
+        "lookup": lookup,
+        "legacy_response": copy.deepcopy(dict(legacy)),
+        "companion_response": copy.deepcopy(dict(companion)),
+        "profile": {
+            "id": config["profile"]["id"],
+            "revision": config["profile"]["revision"],
+            "hash": config["_profile_hash"],
+            "voice": config["profile"]["voice"],
+        },
+    }, []
+
+
+def _resolve_assembly_context(assembly: Mapping[str, Any], blockers: list[dict[str, Any]]) -> Any:
+    from editorial.research_assessment_resolver import create_platform_context_resolver
+
+    clock_dt = dec7_replay._parse_aware(assembly["capture_clock"])
+    tenant = assembly["tenant"]
+    run_id = assembly["run_id"]
+
+    async def lookup_fn(candidate_tenant: str, candidate_run: str) -> Any:
+        if candidate_tenant == tenant and candidate_run == run_id:
+            return copy.deepcopy(assembly["lookup"])
+        return None
+
+    resolver = create_platform_context_resolver(lookup=lookup_fn, clock=lambda: clock_dt)
+    try:
+        context = asyncio.run(resolver(tenant, run_id))
+    except Exception as exc:  # noqa: BLE001 - fail closed generically
+        blockers.append(
+            _issue(
+                "trusted_context_unavailable",
+                "commissioning",
+                f"derived scoped context was refused: {type(exc).__name__}",
+                ("lookup", "capture_clock"),
+            )
+        )
+        return None
+    if context is None:
+        blockers.append(_issue("trusted_context_not_found", "commissioning", "derived context resolved no assignment"))
+        return None
+    if context.scope.tenant != tenant or context.scope.site != assembly["site_id"]:
+        blockers.append(_issue("execution_scope_mismatch", "commissioning", "resolved context scope mismatch"))
+        return None
+    return context
+
+
+def _build_brief_from_assembly(
+    config: Mapping[str, Any],
+    assembly: Mapping[str, Any],
+    manifest_hash: str,
+) -> dict[str, Any]:
+    scope = config["_scope"]
+    profile = config["profile"]
+    exercise = config["exercise"]
+    raw_policy = config["publication"]["policy"]
+    policy_keys = (
+        "approval",
+        "publish",
+        "on_unverified",
+        "min_words",
+        "max_words",
+        "fact_check_rounds",
+        "max_cost_usd",
+        "deadline_seconds",
+    )
+    policy = {key: copy.deepcopy(raw_policy[key]) for key in policy_keys if key in raw_policy}
+    destination = {
+        "site_id": scope["site_id"],
+        "domain": scope["domain"],
+    }
+    adapter = exercise.get("destinationAdapter")
+    if isinstance(adapter, str) and adapter.strip():
+        destination["adapter"] = adapter.strip()
+    return {
+        "tenant": scope["tenant"],
+        "destination": destination,
+        "mode": "brief",
+        "format": exercise["format"],
+        "deliverable": exercise["deliverable"],
+        "locales": list(exercise["locales"]),
+        "topic": {
+            "question": assembly["question"],
+        },
+        "business": {},
+        "voice": profile["voice"],
+        "evidence": {"manifest_hash": manifest_hash, "min_sources": 1},
+        "target": {"mode": "auto"},
+        "policy": policy,
+        "metadata": {"topic_identity": assembly["topic_identity"]},
+        "idempotency_key": f"document-set-{assembly['run_id']}",
+    }
+
+
+def _required_points_from_findings(
+    findings: Sequence[Any],
+) -> tuple[list[dict[str, str]] | None, list[dict[str, Any]]]:
+    from editorial.providers import claim_review
+
+    points: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for index, finding in enumerate(findings):
+        statement = _normalize_text(str(getattr(finding, "statement", "") or ""))
+        if not statement:
+            continue
+        finding_id = str(getattr(finding, "finding_id", "") or "").strip()
+        point_id = finding_id if finding_id and finding_id not in seen else f"finding_{index}"
+        suffix = 2
+        while point_id in seen:
+            point_id = f"finding_{index}_{suffix}"
+            suffix += 1
+        seen.add(point_id)
+        points.append({"id": point_id, "description": statement})
+    try:
+        return claim_review._validate_required_points(points), []
+    except Exception as exc:  # noqa: BLE001
+        code = getattr(exc, "code", type(exc).__name__)
+        return None, [
+            _issue(
+                "invalid_derived_required_points",
+                "independent_review",
+                f"required points derived from validated findings were rejected: {code}",
+                ("required_points",),
+            )
+        ]
+
+
+def _bounded_document_set_decision(
+    findings: Sequence[Any],
+    prior_body_text: str,
+    target_id: str,
+    target_revision: str,
+) -> tuple[Callable[[Any], Any], dict[str, Any]]:
+    """Build the bounded prior-document decision closure.
+
+    The prior body itself is the coverage basis: a finding is considered
+    present only when its exact normalized statement occurs literally in the
+    supplied prior body. No coverage fact keys are fabricated and no site-wide
+    completeness is asserted. Missing literal statements yield update_existing
+    against the supplied prior document target; full literal coverage yields
+    skip. Provider validation and writer/review boundaries remain real.
+    """
+    from editorial.providers.commission import (
+        DISPOSITION_SKIP,
+        DISPOSITION_UPDATE,
+        CommissionDecision,
+        UpdateTarget,
+        input_digest,
+    )
+
+    normalized_body = _normalize_text(prior_body_text)
+    checks: list[dict[str, Any]] = []
+    covered_ids: list[str] = []
+    uncovered: list[Any] = []
+    for finding in findings:
+        fid = str(getattr(finding, "finding_id", "") or "")
+        statement = _normalize_text(str(getattr(finding, "statement", "") or ""))
+        matched = bool(statement) and statement in normalized_body
+        checks.append({"finding_id": fid, "literal_in_prior_body": matched})
+        if matched:
+            covered_ids.append(fid)
+        else:
+            uncovered.append(finding)
+
+    def decide(bound_request: Any) -> Any:
+        digest = input_digest(bound_request)
+        if not uncovered:
+            return CommissionDecision(
+                DISPOSITION_SKIP,
+                "bounded_prior_document_contains_findings",
+                (),
+                digest,
+            )
+        return CommissionDecision(
+            DISPOSITION_UPDATE,
+            "bounded_prior_document_missing_findings",
+            tuple(f"finding:{getattr(finding, 'finding_id', '')}" for finding in uncovered),
+            digest,
+            UpdateTarget(target_id, target_revision),
+        )
+
+    metadata = {
+        "decision_source": "bounded_document_set_literal_prior_body",
+        "match_method": "exact_normalized_statement_substring",
+        "prior_body_chars": len(normalized_body),
+        "findings_checked": checks,
+        "covered_finding_ids": covered_ids,
+        "uncovered_finding_ids": [
+            str(getattr(finding, "finding_id", "")) for finding in uncovered
+        ],
+        "coverage_snapshot_complete": False,
+        "site_history_complete": False,
+        "coverage_item_facts_count": 0,
+    }
+    return decide, metadata
+
+
+@contextlib.contextmanager
+def _patched_bounded_decision(decision_fn: Callable[[Any], Any]):
+    from editorial.providers import reporting_packet
+
+    original = reporting_packet.decide_commission
+    reporting_packet.decide_commission = decision_fn
+    try:
+        yield
+    finally:
+        reporting_packet.decide_commission = original
+
+
+def _paired_summary(paired: Mapping[str, Any]) -> dict[str, Any]:
+    legacy = paired.get("legacy")
+    companion = paired.get("companion")
+    legacy_body = legacy.get("body") if isinstance(legacy, Mapping) else {}
+    companion_body = companion.get("body") if isinstance(companion, Mapping) else {}
+    investigation = companion_body.get("investigation") if isinstance(companion_body, Mapping) else {}
+    report = companion_body.get("report") if isinstance(companion_body, Mapping) else None
+    assignment = companion_body.get("assignment") if isinstance(companion_body, Mapping) else {}
+    return {
+        "schemaVersion": paired.get("schemaVersion"),
+        "scenario": paired.get("scenario"),
+        "tenantId": paired.get("tenantId"),
+        "runId": paired.get("runId"),
+        "legacy_status": legacy_body.get("status") if isinstance(legacy_body, Mapping) else None,
+        "legacy_error_code": (
+            legacy_body.get("error", {}).get("code")
+            if isinstance(legacy_body, Mapping) and isinstance(legacy_body.get("error"), Mapping)
+            else None
+        ),
+        "legacy_sources": len(legacy_body.get("sources") or []) if isinstance(legacy_body, Mapping) else 0,
+        "legacy_findings": len(legacy_body.get("findings") or []) if isinstance(legacy_body, Mapping) else 0,
+        "companion_investigation_status": investigation.get("status") if isinstance(investigation, Mapping) else None,
+        "companion_outcome": investigation.get("outcome") if isinstance(investigation, Mapping) else None,
+        "companion_stop_reason": investigation.get("stopReason") if isinstance(investigation, Mapping) else None,
+        "companion_report_present": report is not None,
+        "question": legacy_body.get("question") if isinstance(legacy_body, Mapping) else None,
+        "profile": copy.deepcopy(assignment.get("profile")) if isinstance(assignment, Mapping) else None,
+        "assignment_time": copy.deepcopy(assignment.get("time")) if isinstance(assignment, Mapping) else None,
+    }
+
+
+def _preflight_commands(paths: Mapping[str, Any]) -> dict[str, str]:
+    base = " ".join(
+        [
+            "PYTHONPATH=src",
+            "python3",
+            "-m",
+            "tests.document_set_comparison",
+            "--config",
+            shlex.quote(str(paths.get("config"))),
+            "--corpus",
+            shlex.quote(str(paths.get("corpus"))),
+            "--prior-document",
+            shlex.quote(str(paths.get("prior_document"))),
+            "--paired",
+            shlex.quote(str(paths.get("paired"))),
+        ]
+    )
+    return {
+        "dry_preflight": base,
+        "live_run_template": (
+            base
+            + " --run --work-dir <disposable-work-dir> --gateway-url <canonical-gateway-url> --gateway-token-env <TOKEN_ENV_NAME>"
+        ),
+    }
+
+
+def _prepare(
     *,
     config_path: str | Path,
     corpus_dir: str | Path,
     prior_document: str | Path,
-    inputs_dir: str | Path,
+    paired_path: str | Path,
     work_dir: str | Path | None = None,
-) -> dict[str, Any]:
-    """Offline preflight; never reads credentials or invokes models/network."""
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     config_path_obj = Path(config_path)
     corpus_path = Path(corpus_dir)
     prior_path = Path(prior_document)
-    inputs_path = Path(inputs_dir)
+    paired_path_obj = Path(paired_path)
     report: dict[str, Any] = {
         "schema": PREFLIGHT_SCHEMA,
         "status": "blocked",
         "config_path": str(config_path_obj),
         "corpus_dir": str(corpus_path),
         "prior_document_path": str(prior_path),
-        "inputs_dir": str(inputs_path),
+        "paired_path": str(paired_path_obj),
         "boundary": {
             "kind": None,
             "site_history_complete": False,
@@ -1100,14 +1614,23 @@ def preflight(
         "model_plan": None,
         "corpus": None,
         "prior_document": None,
+        "paired": None,
+        "assembly": None,
         "input_checks": [],
         "missing_inputs": [],
         "blockers": [],
+        "provider_result": None,
         "commissioning": None,
         "assessment": None,
         "drafting": None,
         "api_contract": None,
-        "review_inputs": {"pin_source": "operator_config", "pin": None, "required_points_present": False},
+        "review_inputs": {
+            "pin_source": "operator_config",
+            "pin": None,
+            "required_points": [],
+            "required_points_source": "not_derived",
+            "claim_review_only": True,
+        },
         "capture_corpus_binding": None,
         "gateway_dependencies": {
             "injected_at_execution": ["gateway_url", "gateway_token", "gateway_stream"],
@@ -1122,8 +1645,7 @@ def preflight(
             "profile_source_hash_ok": False,
             "corpus_valid": False,
             "prior_document_valid": False,
-            "provider_captures_present": False,
-            "real_inputs_present": False,
+            "paired_capture_valid": False,
             "commissioning_contract_ok": False,
             "review_inputs_ready": False,
             "budget_plan_ok": False,
@@ -1160,11 +1682,11 @@ def preflight(
             report["blockers"].append(
                 _issue("invalid_config", "config", f"cannot read config JSON: {type(exc).__name__}", ("config",))
             )
-            return report
+            return report, None
         config, config_blockers = validate_config(raw_config, config_path_obj)
         if config_blockers or config is None:
             report["blockers"].extend(config_blockers)
-            return report
+            return report, None
         report["boundary"] = {
             "kind": config["boundary"].get("kind"),
             "site_history_complete": False,
@@ -1176,6 +1698,7 @@ def preflight(
         report["profile"] = {
             "id": config["profile"]["id"],
             "revision": config["profile"]["revision"],
+            "voice": config["profile"]["voice"],
             "source": config["profile"]["source"],
             "sha256": config["_profile_hash"],
         }
@@ -1185,15 +1708,21 @@ def preflight(
         report["readiness"]["disposable_scope_ok"] = True
         report["readiness"]["profile_source_hash_ok"] = True
         report["readiness"]["budget_plan_ok"] = True
+        report["proposed_commands"] = _preflight_commands(
+            {
+                "config": config_path_obj,
+                "corpus": corpus_path,
+                "prior_document": prior_path,
+                "paired": paired_path_obj,
+            }
+        )
 
         descriptor = config["_descriptor"]
         scope = config["_scope"]
-        expected_manifest = config["corpus"]["expectedManifestSha256"]
-        expected_cutoff = config["corpus"].get("cutoffUtc")
         corpus, corpus_blockers = validate_corpus(
             corpus_path,
-            expected_manifest_sha256=expected_manifest,
-            expected_cutoff_utc=expected_cutoff,
+            expected_manifest_sha256=config["corpus"]["expectedManifestSha256"],
+            expected_cutoff_utc=config["corpus"].get("cutoffUtc"),
         )
         report["corpus"] = corpus
         if corpus_blockers:
@@ -1203,196 +1732,344 @@ def preflight(
         prior, prior_blockers = validate_prior_document(
             prior_path, config, corpus_dir=corpus_path
         )
+        prior_body_text = prior.pop("body_text", "") if isinstance(prior, dict) else ""
         report["prior_document"] = prior
         if prior_blockers:
             report["blockers"].extend(prior_blockers)
         else:
             report["readiness"]["prior_document_valid"] = True
 
-        raw_inputs: dict[str, Any] = {}
-        deferred_issues: dict[str, list[dict[str, Any]]] = {}
-        for spec in INPUT_SPECS:
-            name = spec["name"]
-            filename = spec["file"]
-            path = inputs_path / filename
-            entry = {
-                "name": name,
-                "file": filename,
-                "stage": spec["stage"],
-                "contract": spec["contract"],
-                "present": False,
+        report["input_checks"].append(
+            {
+                "name": "paired_capture",
+                "file": str(paired_path_obj),
+                "stage": "commissioning",
+                "contract": "paired provider GET capture {legacy:{status,body}, companion:{status,body}}; derives all context locally from exact profile, capture clock, prior body and exercise config",
+                "present": paired_path_obj.is_file(),
                 "valid": False,
                 "required": True,
             }
-            report["input_checks"].append(entry)
-            if not path.is_file():
-                report["missing_inputs"].append(
-                    {
-                        "name": name,
-                        "file": str(path),
-                        "stage": spec["stage"],
-                        "contract": spec["contract"],
-                        "reason": "missing_file",
-                    }
-                )
-                continue
-            try:
-                parsed = dec7_replay._read_json(path)
-            except Exception as exc:
-                entry["error"] = f"unreadable JSON: {type(exc).__name__}"
-                issue = _issue(
-                    "invalid_input_json",
-                    spec["stage"],
-                    f"{filename} is not valid JSON: {type(exc).__name__}",
-                    (filename,),
-                )
-                if name in DRAFTING_INPUT_NAMES:
-                    deferred_issues[name] = [issue]
-                else:
-                    report["blockers"].append(issue)
-                continue
-            raw_inputs[name] = parsed
-            entry["present"] = True
-            if name == "brief":
-                parsed_brief, issues = dec7_replay.validate_brief_data(parsed, descriptor, scope)
-                if parsed_brief is not None:
-                    raw_inputs["brief_model"] = parsed_brief
-                report["blockers"].extend(issues)
-                entry["valid"] = not issues
-            elif name == "legacy_response":
-                issues = dec7_replay.validate_legacy_response(parsed)
-                report["blockers"].extend(issues)
-                entry["valid"] = not issues
-            elif name == "companion_response":
-                issues = dec7_replay.validate_companion_response(parsed)
-                report["blockers"].extend(issues)
-                entry["valid"] = not issues
-            elif name == "trusted_lookup":
-                issues = dec7_replay.validate_lookup_basic(parsed, scope)
-                if isinstance(parsed, Mapping):
-                    issues.extend(_validate_lookup_against_config(parsed, config, scope))
-                report["blockers"].extend(issues)
-                entry["valid"] = not issues
-            elif name == "trusted_clock":
-                _, issues = dec7_replay.validate_clock(parsed)
-                report["blockers"].extend(issues)
-                entry["valid"] = not issues
-            elif name in DRAFTING_INPUT_NAMES:
-                pass  # validated only when drafting is required/reached
-
-        missing_names = {row["name"] for row in report["missing_inputs"]}
-        present_names = {row["name"] for row in report["input_checks"] if row["present"]}
-        report["readiness"]["provider_captures_present"] = {
-            "legacy_response",
-            "companion_response",
-        } <= present_names
-        report["readiness"]["real_inputs_present"] = not (missing_names & INPUT_NAMES)
-        assessment_ready = (
-            report["readiness"]["config_valid"]
-            and report["readiness"]["corpus_valid"]
-            and report["readiness"]["prior_document_valid"]
-            and not report["blockers"]
-            and not (missing_names & (INPUT_NAMES - DRAFTING_INPUT_NAMES))
-            and raw_inputs.get("brief_model") is not None
         )
-        if assessment_ready:
-            binding, binding_blockers = validate_capture_corpus_binding(
-                raw_inputs["legacy_response"],
-                raw_inputs["companion_response"],
-                corpus,
-                config,
-            )
-            report["capture_corpus_binding"] = binding
-            report["blockers"].extend(binding_blockers)
-            if not binding_blockers:
-                probe = dec7_replay._probe_commissioning(
-                    raw_inputs, raw_inputs["brief_model"], descriptor, scope
-                )
-                report["blockers"].extend(probe["blockers"])
-                report["commissioning"] = probe["summary"]
-                report["assessment"] = probe.get("assessment")
-                if probe.get("drafting") is not None:
-                    report["drafting"] = probe["drafting"]
-                if probe["summary"] is not None and not probe["blockers"]:
-                    report["readiness"]["commissioning_contract_ok"] = True
-                    api_probe = dec7_replay._probe_api_contract(raw_inputs, descriptor, probe)
-                    report["blockers"].extend(api_probe["blockers"])
-                    report["api_contract"] = api_probe["summary"]
-
-        assessment = report["assessment"] or {}
-        no_draft = (
-            report["readiness"]["commissioning_contract_ok"]
-            and report["readiness"]["real_inputs_present"]
-            and assessment.get("terminal") is True
-            and assessment.get("disposition") in {"skip", "needs_reporting"}
-            and report["drafting"] is not None
-            and report["drafting"].get("required") is False
-            and not report["blockers"]
-        )
-        if no_draft:
-            report["missing_inputs"] = [
-                row for row in report["missing_inputs"] if row["name"] not in DRAFTING_INPUT_NAMES
-            ]
-            for entry in report["input_checks"]:
-                if entry["name"] in DRAFTING_INPUT_NAMES:
-                    entry["required"] = False
-            report["readiness"]["review_inputs_ready"] = True
-            report["status"] = (
-                "no_draft"
-                if not report["missing_inputs"] and not report["blockers"]
-                else "blocked"
-            )
-        else:
-            if "required_points" in raw_inputs:
-                issues = dec7_replay.validate_required_points_data(raw_inputs["required_points"])
-                report["blockers"].extend(issues)
-                entry = next(row for row in report["input_checks"] if row["name"] == "required_points")
-                entry["valid"] = not issues
-                report["readiness"]["review_inputs_ready"] = not issues
-                report["review_inputs"]["required_points_present"] = not issues
-            elif "required_points" in deferred_issues:
-                report["blockers"].extend(deferred_issues["required_points"])
-            elif "required_points" in missing_names:
-                report["readiness"]["review_inputs_ready"] = False
-            status_ready = (
-                not report["missing_inputs"]
-                and not report["blockers"]
-                and report["readiness"]["commissioning_contract_ok"]
-                and (report["drafting"] or {}).get("ready") is True
-                and report["readiness"]["review_inputs_ready"]
-            )
-            report["status"] = "ready" if status_ready else "blocked"
-
-        report["proposed_commands"] = {
-            "dry_preflight": _input_command(
+        if not paired_path_obj.is_file():
+            report["missing_inputs"].append(
                 {
-                    "config": config_path_obj,
-                    "corpus": corpus_path,
-                    "prior_document": prior_path,
-                    "inputs": inputs_path,
+                    "name": "paired_capture",
+                    "file": str(paired_path_obj),
+                    "stage": "commissioning",
+                    "contract": report["input_checks"][-1]["contract"],
+                    "reason": "missing_file",
                 }
-            ),
-            "live_run_template": (
-                _input_command(
-                    {
-                        "config": config_path_obj,
-                        "corpus": corpus_path,
-                        "prior_document": prior_path,
-                        "inputs": inputs_path,
-                    }
-                )
-                + " --run --work-dir <disposable-work-dir> --gateway-url <canonical-gateway-url> --gateway-token-env <TOKEN_ENV_NAME>"
-            ),
+            )
+            report["missing_data"] = [
+                {
+                    "name": "paired_capture",
+                    "file": str(paired_path_obj),
+                    "reason": "missing_file",
+                }
+            ]
+            return report, None
+        try:
+            paired = dec7_replay._read_json(paired_path_obj)
+        except Exception as exc:
+            report["blockers"].append(
+                _issue("invalid_paired_capture", "paired", f"paired.json is not valid JSON: {type(exc).__name__}", ("paired",))
+            )
+            return report, None
+        if not isinstance(paired, Mapping):
+            report["blockers"].append(_issue("invalid_paired_capture", "paired", "paired.json must be an object"))
+            return report, None
+        report["paired"] = _paired_summary(paired)
+
+        assembly, assembly_blockers = _assemble_from_paired(paired, config, prior or {})
+        if assembly_blockers or assembly is None:
+            report["blockers"].extend(assembly_blockers)
+            return report, None
+        report["assembly"] = {
+            "tenant": assembly["tenant"],
+            "site_id": assembly["site_id"],
+            "run_id": assembly["run_id"],
+            "assignment_id": assembly["assignment_id"],
+            "question": assembly["question"],
+            "topic_identity": assembly["topic_identity"],
+            "target_id": assembly["target_id"],
+            "target_revision": assembly["target_revision"],
+            "capture_clock": assembly["capture_clock"],
+            "capture_clock_source": assembly["capture_clock_source"],
+            "context_expiry": assembly["context_expiry"],
+            "profile": copy.deepcopy(assembly["profile"]),
+            "companion_digest": assembly["companion_digest"],
+            "assembled_lookup": copy.deepcopy(assembly["lookup"]),
         }
-        report["missing_data"] = [
-            {
-                "name": row["name"],
-                "file": row["file"],
-                "stage": row["stage"],
-                "contract": row["contract"],
+
+        binding, binding_blockers = validate_capture_corpus_binding(
+            assembly["legacy_response"],
+            assembly["companion_response"],
+            corpus or {},
+            config,
+        )
+        report["capture_corpus_binding"] = binding
+        if binding_blockers:
+            report["blockers"].extend(binding_blockers)
+            return report, None
+
+        if report["blockers"]:
+            return report, None
+        report["readiness"]["paired_capture_valid"] = True
+        for entry in report["input_checks"]:
+            if entry.get("name") == "paired_capture":
+                entry["valid"] = True
+
+        context = _resolve_assembly_context(assembly, report["blockers"])
+        if context is None or report["blockers"]:
+            return report, None
+
+        from editorial import commissioning
+        from editorial.models import Post, PostState
+        from editorial.providers import reporting_packet
+        from editorial.providers.research_commissioning import build_research_commissioning_input
+
+        clock_dt = dec7_replay._parse_aware(assembly["capture_clock"])
+        result = build_research_commissioning_input(
+            assembly["legacy_response"],
+            assembly["companion_response"],
+            tenant=context.scope.tenant,
+            site_id=context.scope.site,
+            run_id=assembly["run_id"],
+            profile_revision=context.profile_revision,
+            profile_hash=context.profile_hash,
+            assignment_id=context.assignment_id,
+            purpose=context.purpose,
+            topic_identity=context.topic_identity,
+            profile_id=context.profile_id,
+            context_expiry=context.context_expiry,
+            as_of=clock_dt,
+            expected_companion_digest=context.expected_companion_digest,
+            expected_question=context.expected_question,
+            change_led=context.change_led,
+            coverage=context.coverage,
+            coverage_snapshot_id=context.coverage_snapshot_id,
+            explicit_target_canonical_id=context.explicit_target_canonical_id,
+            explicit_target_revision=context.explicit_target_revision,
+            manifest_id=context.manifest_id,
+        )
+        provider_summary = {
+            "status": result.status,
+            "reason": result.reason,
+            "missing_refs": list(result.missing_refs),
+            "terminal": result.terminal,
+            "finding_ids": list(result.provenance.finding_ids) if result.provenance else [],
+            "investigation_status": result.provenance.investigation_status if result.provenance else None,
+            "legacy_status": result.provenance.legacy_status if result.provenance else None,
+        }
+        report["provider_result"] = provider_summary
+        if result.status == "hold" and result.reason in {"needs_research", "legacy_failed"}:
+            report["status"] = "held"
+            report["readiness"]["commissioning_contract_ok"] = False
+            return report, None
+        if result.status == "skip":
+            report["status"] = "no_draft"
+            report["readiness"]["commissioning_contract_ok"] = True
+            report["review_inputs"]["required_points_source"] = "not_needed_no_draft"
+            report["assessment"] = {
+                "disposition": "skip",
+                "reason": result.reason,
+                "terminal": True,
+                "target": None,
+                "source": "provider_adapter_skip",
             }
-            for row in report["missing_inputs"]
-        ]
+            report["drafting"] = {
+                "required": False,
+                "ready": False,
+                "outcome": "no_draft",
+                "target": None,
+                "blockers": [],
+            }
+            return report, None
+        if result.status != "consideration" or result.inputs is None:
+            report["blockers"].append(
+                _issue(
+                    "commissioning_hold",
+                    "commissioning",
+                    f"provider adapter returned status={result.status!r} reason={result.reason!r}",
+                    result.missing_refs,
+                )
+            )
+            return report, None
+        inputs = result.inputs
+        findings = list(result.material.findings) if result.material else []
+        if not findings:
+            report["blockers"].append(
+                _issue("commissioning_hold", "commissioning", "consideration returned no validated findings")
+            )
+            return report, None
+        manifest_hash = inputs.manifest["hash"]
+        brief_data = _build_brief_from_assembly(config, assembly, manifest_hash)
+        brief, brief_issues = dec7_replay.validate_brief_data(brief_data, descriptor, scope)
+        if brief_issues or brief is None:
+            report["blockers"].extend(brief_issues)
+            return report, None
+        post = Post(id=context.assignment_id, tenant=brief.tenant, state=PostState.QUEUED, brief=brief)
+        post_problem = commissioning.validate_commission_post(post)
+        if post_problem is not None:
+            report["blockers"].append(
+                _issue("commission_post_refused", "commissioning", f"real commissioning validation refused the post: {post_problem[0]}", post_problem[1])
+            )
+        inputs_problem = commissioning.validate_commission_inputs(post, inputs)
+        if inputs_problem is not None:
+            report["blockers"].append(
+                _issue("commission_inputs_refused", "commissioning", f"real commission input validation refused: {inputs_problem[0]}", inputs_problem[1])
+            )
+        if report["blockers"]:
+            return report, None
+
+        decision_fn, match_metadata = _bounded_document_set_decision(
+            findings, prior_body_text, assembly["target_id"], assembly["target_revision"]
+        )
+        with _patched_bounded_decision(decision_fn):
+            packet = reporting_packet.build_reporting_packet(
+                inputs.manifest,
+                expected=inputs.expected,
+                request=inputs.request,
+                provenance=inputs.provenance,
+            )
+        if packet.hold is not None:
+            report["blockers"].append(
+                _issue("reporting_packet_hold", "commissioning", f"real reporting packet held: {packet.hold.reason}", packet.hold.missing_refs)
+            )
+            return report, None
+        decision = packet.decision
+        if decision is None:
+            report["blockers"].append(
+                _issue("invalid_commission_decision", "commissioning", "packet returned no decision")
+            )
+            return report, None
+        target = None
+        if decision.disposition == "update_existing":
+            target, target_problem = commissioning.resolve_commission_target(decision, inputs.request)
+            if target_problem is not None:
+                report["blockers"].append(
+                    _issue("invalid_commission_target", "drafting", f"bounded prior document target unresolved: {target_problem}", ("decision.target",))
+                )
+                return report, None
+        if commissioning.commission_target_conflict(post, inputs.request, decision, target):
+            report["blockers"].append(
+                _issue("target_conflict", "drafting", "brief target conflicts with bounded prior document decision target", ("brief.target",))
+            )
+            return report, None
+
+        terminal = decision.disposition in {"skip", "needs_reporting"}
+        required_points: list[dict[str, str]] = []
+        if not terminal:
+            derived_points, points_blockers = _required_points_from_findings(findings)
+            if points_blockers or derived_points is None:
+                report["blockers"].extend(points_blockers)
+                return report, None
+            required_points = derived_points
+        assessment = {
+            "disposition": decision.disposition,
+            "reason": decision.reason,
+            "missing_refs": list(decision.missing_refs),
+            "target": (
+                {"canonical_id": target["canonical_id"], "revision": target["revision"]}
+                if target is not None
+                else None
+            ),
+            "terminal": terminal,
+            "decision_source": match_metadata["decision_source"],
+            "prior_body_match": {
+                "match_method": match_metadata["match_method"],
+                "prior_body_chars": match_metadata["prior_body_chars"],
+                "prior_document_body_text_sha256": (prior or {}).get("body_text_sha256"),
+                "findings_checked": match_metadata["findings_checked"],
+                "covered_finding_ids": match_metadata["covered_finding_ids"],
+                "uncovered_finding_ids": match_metadata["uncovered_finding_ids"],
+            },
+            "coverage_boundary": {
+                "kind": "supplied_prior_document_only",
+                "site_history_complete": False,
+                "coverage_snapshot_complete": False,
+                "coverage_item_facts_count": 0,
+                "coverage_keys_fabricated": 0,
+                "owner_claims_added": 0,
+            },
+        }
+        drafting = {
+            "required": not terminal,
+            "ready": (not terminal) and bool(required_points),
+            "outcome": "no_draft" if terminal else "draft",
+            "target": assessment["target"],
+            "blockers": [],
+        }
+        report["commissioning"] = {
+            "adapter_status": result.status,
+            "adapter_reason": result.reason,
+            "manifest_hash": manifest_hash,
+            "packet_digest": packet.packet_digest,
+            "source_count": len(packet.sources),
+            "passage_count": len(packet.selected_passage_ids),
+            "finding_count": len(findings),
+            "brief": {
+                "tenant": brief.tenant,
+                "destination": brief.destination.model_dump(mode="json"),
+                "locales": list(brief.locales),
+                "voice": brief.voice,
+                "deliverable": brief.deliverable,
+                "target_mode": brief.target.mode,
+                "manifest_hash": brief.evidence.manifest_hash,
+                "metadata": copy.deepcopy(brief.metadata),
+                "reference_article_metadata_in_brief": False,
+            },
+        }
+        report["assessment"] = assessment
+        report["drafting"] = drafting
+        report["readiness"]["commissioning_contract_ok"] = True
+        report["review_inputs"]["required_points"] = copy.deepcopy(required_points)
+        report["review_inputs"]["required_points_source"] = (
+            "derived_from_validated_findings" if required_points else "not_needed_no_draft"
+        )
+        report["readiness"]["review_inputs_ready"] = not terminal and bool(required_points)
+        report["status"] = "no_draft" if terminal else "ready"
+
+        probe = {
+            "blockers": [],
+            "summary": report["commissioning"],
+            "context": context,
+            "inputs": inputs,
+            "packet": packet,
+            "post": post,
+            "assessment": assessment,
+            "drafting": drafting,
+        }
+        prepared = {
+            "config": config,
+            "assembly": assembly,
+            "probe": probe,
+            "decision_fn": decision_fn,
+            "prior_body_text": prior_body_text,
+            "required_points": required_points,
+            "findings": findings,
+            "material": result.material,
+            "report": report,
+        }
+        return report, prepared
+
+
+def preflight(
+    *,
+    config_path: str | Path,
+    corpus_dir: str | Path,
+    prior_document: str | Path,
+    paired_path: str | Path,
+    work_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Offline preflight assembled only from paired.json + supplied inputs/config."""
+    report, _prepared = _prepare(
+        config_path=config_path,
+        corpus_dir=corpus_dir,
+        prior_document=prior_document,
+        paired_path=paired_path,
+        work_dir=work_dir,
+    )
     return report
 
 
@@ -1404,12 +2081,7 @@ def build_gateway_transports(
     gateway_token: str,
     gateway_stream: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Construct the three real bounded single-use transports for a live run.
-
-    All route, model, rate, metadata and ceiling values come from the supplied
-    exercise configuration. No ambient env, credential file or global httpx
-    stream is read unless the host passes the explicit streaming callable.
-    """
+    """Construct the three real bounded single-use transports for a live run."""
     import httpx
 
     plan = config["_plan"]
@@ -1474,112 +2146,159 @@ def build_gateway_transports(
     }
 
 
+def run_prepared_draft(
+    prepared: Mapping[str, Any],
+    work_dir: str | Path,
+    *,
+    model_transport: Any = None,
+    extraction_transport: Any = None,
+    review_transport: Any = None,
+    aggregate_budget: Any = None,
+) -> dict[str, Any]:
+    """Run the real Orchestrator under the bounded document-set decision."""
+    probe = prepared["probe"]
+    assessment = probe.get("assessment") or {}
+    config = prepared["config"]
+    with _patched_bounded_decision(prepared["decision_fn"]):
+        if assessment.get("terminal") is True:
+            return dec7_replay.run_isolated_commissioned_draft(
+                probe,
+                work_dir,
+                model_transport=None,
+                voice_source=config.get("_profile_path"),
+            )
+        if extraction_transport is not None and review_transport is not None:
+            return dec7_replay.run_isolated_commissioned_draft(
+                probe,
+                work_dir,
+                model_transport=model_transport,
+                extraction_transport=extraction_transport,
+                review_transport=review_transport,
+                review_pin=config["_plan"]["pin"],
+                required_points=prepared["required_points"],
+                aggregate_budget=aggregate_budget,
+                approved_model_metadata=config["_plan"]["approved_model_metadata"],
+                voice_source=config.get("_profile_path"),
+            )
+        return dec7_replay.run_isolated_commissioned_draft(
+            probe,
+            work_dir,
+            model_transport=model_transport,
+            voice_source=config.get("_profile_path"),
+        )
+
+
+def _run_prepared_comparison(
+    report: Mapping[str, Any],
+    prepared: Mapping[str, Any] | None,
+    *,
+    work_dir: str | Path,
+    gateway_url: str,
+    gateway_token: str,
+    gateway_stream: Callable[..., Any] | None = None,
+    include_review: bool = True,
+) -> dict[str, Any]:
+    if report["status"] == "blocked":
+        raise HarnessBlocked("preflight blocked; run dry preflight and supply the missing inputs")
+    if report["status"] == "held":
+        return {
+            "schema": RUN_SCHEMA,
+            "status": "held",
+            "provider_result": report["provider_result"],
+            "boundary": report["boundary"],
+            "model_plan": report["model_plan"],
+            "outputs": copy.deepcopy(report["outputs"]),
+        }
+    result: dict[str, Any] = {
+        "schema": RUN_SCHEMA,
+        "boundary": report["boundary"],
+        "model_plan": report["model_plan"],
+        "assessment": report["assessment"],
+        "drafting": report["drafting"],
+        "review_inputs": {
+            "required_points": copy.deepcopy(report["review_inputs"]["required_points"]),
+            "required_points_source": report["review_inputs"]["required_points_source"],
+            "claim_review_only": True,
+        },
+        "published": False,
+    }
+    if report["status"] == "no_draft" and prepared is None:
+        result["status"] = "no_draft"
+        result["model_calls"] = 0
+        result["result"] = None
+        return result
+    if prepared is None:
+        raise HarnessBlocked("prepared comparison state unavailable")
+    if report["status"] == "no_draft":
+        result["status"] = "no_draft"
+        result["model_calls"] = 0
+        result["result"] = run_prepared_draft(prepared, work_dir, model_transport=None)
+        return result
+    if include_review:
+        transports = build_gateway_transports(
+            config=prepared["config"],
+            work_dir=work_dir,
+            gateway_url=gateway_url,
+            gateway_token=gateway_token,
+            gateway_stream=gateway_stream,
+        )
+        draft = run_prepared_draft(
+            prepared,
+            work_dir,
+            model_transport=transports["writer"],
+            extraction_transport=transports["extraction"],
+            review_transport=transports["review"],
+            aggregate_budget=transports["budget"],
+        )
+    else:
+        raise HarnessBlocked("live writer-only run is not enabled; inject transports in an offline test")
+    result["status"] = "held_pending_review"
+    result["model_calls"] = draft.get("model_calls", 0)
+    result["result"] = draft
+    return result
+
+
 def run_document_set_comparison(
     *,
     config_path: str | Path,
     corpus_dir: str | Path,
     prior_document: str | Path,
-    inputs_dir: str | Path,
+    paired_path: str | Path,
     work_dir: str | Path,
     gateway_url: str,
     gateway_token: str,
     gateway_stream: Callable[..., Any] | None = None,
+    include_review: bool = True,
 ) -> dict[str, Any]:
-    """Run the real commissioned isolated replay after a clean preflight.
-
-    Terminal no-draft verdicts run the real Orchestrator without constructing a
-    transport or work store. Actionable verdicts use the three host-injected
-    bounded transports and leave any draft held pending review, publication
-    disabled. This function assumes the caller has obtained authorization.
-    """
-    report = preflight(
+    """Run the isolated replay after a clean preflight."""
+    report, prepared = _prepare(
         config_path=config_path,
         corpus_dir=corpus_dir,
         prior_document=prior_document,
-        inputs_dir=inputs_dir,
+        paired_path=paired_path,
         work_dir=work_dir,
     )
-    if report["status"] == "blocked":
-        raise HarnessBlocked("preflight blocked; run dry preflight and supply the missing inputs")
-    raw_config = dec7_replay._read_json(Path(config_path))
-    config, config_blockers = validate_config(raw_config, Path(config_path))
-    if config_blockers or config is None:
-        raise HarnessBlocked("config validation failed")
-    descriptor = config["_descriptor"]
-    scope = config["_scope"]
-    raw_inputs = {
-        "legacy_response": dec7_replay._read_json(Path(inputs_dir) / "legacy_response.json"),
-        "companion_response": dec7_replay._read_json(Path(inputs_dir) / "companion_response.json"),
-        "trusted_lookup": dec7_replay._read_json(Path(inputs_dir) / "lookup.json"),
-        "trusted_clock": dec7_replay._read_json(Path(inputs_dir) / "trusted_clock.json"),
-    }
-    brief_data = dec7_replay._read_json(Path(inputs_dir) / "brief.json")
-    brief, brief_issues = dec7_replay.validate_brief_data(brief_data, descriptor, scope)
-    if brief_issues or brief is None:
-        raise HarnessBlocked("brief validation failed")
-    probe = dec7_replay._probe_commissioning(raw_inputs, brief, descriptor, scope)
-    if probe["blockers"]:
-        raise HarnessBlocked("commissioning probe blocked")
-    assessment = probe.get("assessment") or {}
-    drafting = probe.get("drafting") or {}
-    if drafting.get("required") is False and assessment.get("terminal") is True:
-        result = dec7_replay.run_isolated_commissioned_draft(
-            probe, work_dir, model_transport=None
-        )
-        return {
-            "schema": RUN_SCHEMA,
-            "boundary": report["boundary"],
-            "model_plan": report["model_plan"],
-            "assessment": assessment,
-            "drafting": drafting,
-            "model_calls": 0,
-            "result": result,
-            "published": False,
-        }
-    raw_inputs["required_points"] = dec7_replay._read_json(
-        Path(inputs_dir) / "required_points.json"
-    )
-    transports = build_gateway_transports(
-        config=config,
+    return _run_prepared_comparison(
+        report,
+        prepared,
         work_dir=work_dir,
         gateway_url=gateway_url,
         gateway_token=gateway_token,
         gateway_stream=gateway_stream,
+        include_review=include_review,
     )
-    result = dec7_replay.run_isolated_commissioned_draft(
-        probe,
-        work_dir,
-        model_transport=transports["writer"],
-        extraction_transport=transports["extraction"],
-        review_transport=transports["review"],
-        review_pin=transports["pin"],
-        required_points=raw_inputs["required_points"],
-        aggregate_budget=transports["budget"],
-        approved_model_metadata=transports["approved_model_metadata"],
-    )
-    return {
-        "schema": RUN_SCHEMA,
-        "boundary": report["boundary"],
-        "model_plan": report["model_plan"],
-        "assessment": assessment,
-        "drafting": drafting,
-        "model_calls": result.get("model_calls", 0),
-        "result": result,
-        "published": False,
-    }
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Offline preflight (default) or host-injected isolated replay for a "
-            "bounded supplied-document comparison. No case data or model defaults."
+            "bounded supplied-document comparison, assembled from paired.json. "
+            "No case data or model defaults."
         )
     )
     parser.add_argument("--config", required=True, help="exercise configuration JSON")
     parser.add_argument("--corpus", required=True, help="supplied corpus directory containing manifest.json")
     parser.add_argument("--prior-document", required=True, help="supplied prior coverage HTML document")
-    parser.add_argument("--inputs", required=True, help="directory with provider GET captures and trusted inputs")
+    parser.add_argument("--paired", required=True, help="provider GET capture pair JSON")
     parser.add_argument("--work-dir", default=None, help="disposable work directory (checked against service paths)")
     parser.add_argument("--run", action="store_true", help="execute isolated replay (requires host gateway deps)")
     parser.add_argument("--gateway-url", default=None, help="canonical host-supplied gateway URL (run only)")
@@ -1594,7 +2313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config_path=args.config,
             corpus_dir=args.corpus,
             prior_document=args.prior_document,
-            inputs_dir=args.inputs,
+            paired_path=args.paired,
             work_dir=args.work_dir,
         )
         report["gateway_dependencies"]["token_env_used_by_live_command"] = args.gateway_token_env
@@ -1606,7 +2325,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 + f"--gateway-token-env {shlex.quote(args.gateway_token_env)}"
             )
         print(json.dumps(report, indent=2, ensure_ascii=False, sort_keys=False))
-        return 0 if report["status"] in {"ready", "no_draft"} else 2
+        return 0 if report["status"] in {"ready", "no_draft", "held"} else 2
+    report, prepared = _prepare(
+        config_path=args.config,
+        corpus_dir=args.corpus,
+        prior_document=args.prior_document,
+        paired_path=args.paired,
+        work_dir=args.work_dir,
+    )
+    if report["status"] in {"blocked", "held"} or prepared is None:
+        try:
+            result = _run_prepared_comparison(
+                report,
+                prepared,
+                work_dir=args.work_dir or "",
+                gateway_url="",
+                gateway_token="",
+            )
+        except HarnessBlocked as exc:
+            print(json.dumps({"schema": RUN_SCHEMA, "status": "blocked", "reason": str(exc)}))
+            return 2
+        print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=False))
+        return 0 if result["status"] in {"held", "no_draft"} else 2
     if not args.work_dir:
         print(json.dumps({"schema": RUN_SCHEMA, "status": "blocked", "reason": "work_dir_required"}))
         return 2
@@ -1636,11 +2376,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
     try:
-        result = run_document_set_comparison(
-            config_path=args.config,
-            corpus_dir=args.corpus,
-            prior_document=args.prior_document,
-            inputs_dir=args.inputs,
+        result = _run_prepared_comparison(
+            report,
+            prepared,
             work_dir=args.work_dir,
             gateway_url=args.gateway_url,
             gateway_token=token,
