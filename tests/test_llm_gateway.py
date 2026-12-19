@@ -154,6 +154,62 @@ def test_gateway_prefixes_each_provider(monkeypatch):
     assert "x-opencode-session" not in calls[1]["headers"]
 
 
+CANONICAL_GW = "https://gateway.ai.cloudflare.com/v1/account123/weareheadless"
+
+
+def test_open_design_route_is_gateway_only_and_uses_the_compat_endpoint(monkeypatch):
+    _gateway_env(monkeypatch)
+    calls = _patch_stream(monkeypatch, [_FakeStreamResponse(chunks=[_sse(["ok"])])])
+    provider = llm.select_gateway_provider(
+        available=["open-design"],
+        gateway_url=CANONICAL_GW,
+        gateway_token=GW_TOKEN,
+    )
+    assert provider.name == "open-design"
+    assert provider.model == "deepseek-v4.1-flash"
+    assert provider.gateway is True
+    assert (
+        llm.gateway_model(provider.name, provider.model)
+        == "custom-open-design/deepseek-v4.1-flash"
+    )
+
+    llm.chat(system="s", user="u", providers=[provider])
+
+    call = calls[0]
+    assert call["url"] == f"{CANONICAL_GW}/compat/chat/completions"
+    assert call["json"]["model"] == "custom-open-design/deepseek-v4.1-flash"
+    assert call["headers"]["cf-aig-authorization"] == f"Bearer {GW_TOKEN}"
+    assert "Authorization" not in call["headers"]
+    # The session id is an opencode-go trace requirement, not a gateway one.
+    assert "x-opencode-session" not in call["headers"]
+
+
+def test_the_default_gateway_routes_keep_priority_over_open_design():
+    provider = llm.select_gateway_provider(
+        available=["open-design", "opencode"],
+        gateway_url=CANONICAL_GW,
+        gateway_token=GW_TOKEN,
+    )
+    assert provider.name == "opencode"
+
+
+def test_open_design_joins_the_chain_only_through_the_gateway(tmp_path, monkeypatch):
+    path = tmp_path / "llm.env"
+    path.write_text("OPEN_DESIGN=od-key\n", encoding="utf-8")
+    monkeypatch.delenv("AI_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("AI_GATEWAY_TOKEN", raising=False)
+
+    assert llm.chain(keys_file=str(path), order=["open-design"]) == []
+
+    _gateway_env(monkeypatch)
+    providers = llm.chain(keys_file=str(path), order=["open-design"])
+    assert [p.name for p in providers] == ["open-design"]
+    assert providers[0].model == "deepseek-v4.1-flash"
+    assert providers[0].base_url == GW_URL
+    assert providers[0].api_key == GW_TOKEN
+    assert providers[0].gateway is True
+
+
 def test_sse_assembly_handles_split_chunks_and_done(monkeypatch):
     _gateway_env(monkeypatch)
     raw = _sse(["one ", "two ", "three"])

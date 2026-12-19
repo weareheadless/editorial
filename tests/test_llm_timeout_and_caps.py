@@ -283,7 +283,7 @@ def test_judge_uses_its_1800_second_default(monkeypatch):
 
 def test_policy_deadline_exceeds_one_model_call_across_the_chain():
     timeout = 1800.0
-    expected = len(llm.PROVIDERS) * (
+    expected = len(llm.DEFAULT_ORDER) * (
         llm.UNUSABLE_RETRIES_PER_PROVIDER * timeout
         + sum(llm._RETRY_BACKOFF_SECONDS)
     )

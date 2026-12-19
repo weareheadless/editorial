@@ -62,9 +62,12 @@ class Provider:
 
 
 # AI Gateway model names carry the provider prefix. BYOK keys live in the gateway,
-# so the caller holds only the one gateway token.
+# so the caller holds only the one gateway token. `open-design` is a custom
+# provider configured in the gateway: it answers only through the gateway's
+# OpenAI-compatible endpoint, never at a direct provider URL.
 GATEWAY_MODEL_PREFIX = {
     "opencode": "custom-opencode-go",
+    "open-design": "custom-open-design",
     "commandcode": "custom-commandcode",
     "openrouter": "openrouter",
     "deepseek": "deepseek",
@@ -317,6 +320,10 @@ PROVIDERS: dict[str, tuple[str, str]] = {
     "opencode": ("https://opencode.ai/inference/go/openai/v1", "deepseek-v4.1-flash"),
     "commandcode": ("https://api.commandcode.ai/provider/v1", "deepseek/deepseek-v4.1-flash"),
     "openrouter": ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash"),
+    # open-design is a custom provider that exists only in the AI Gateway: the
+    # gateway holds its URL and key, so there is no direct base to fall back to.
+    # Without the gateway it is skipped like a provider with no host key.
+    "open-design": ("", "deepseek-v4.1-flash"),
 }
 DEFAULT_ORDER = ("opencode", "commandcode", "openrouter")
 # A provider that answers 402/429 is out of credits or quota for this process
@@ -400,17 +407,20 @@ def _retry_wait(attempt: int) -> float:
 
 
 def call_wall_seconds(timeout: float) -> float:
-    """Worst-case wall time of one chat() call across every known provider.
+    """Worst-case wall time of one chat() call across the default provider chain.
 
     Each provider may be asked up to ``UNUSABLE_RETRIES_PER_PROVIDER`` times
     (timeouts are retried on the same account) with the backoff between those
-    attempts, before the chain moves to the next provider.
+    attempts, before the chain moves to the next provider. The count follows
+    ``DEFAULT_ORDER``: a gateway-only route selected explicitly by a host (for
+    example ``open-design``) is not part of the default chain and does not
+    lengthen the default bound.
     """
     per_provider = (
         UNUSABLE_RETRIES_PER_PROVIDER * max(0.1, float(timeout))
         + sum(_RETRY_BACKOFF_SECONDS)
     )
-    return max(1, len(PROVIDERS)) * per_provider
+    return max(1, len(DEFAULT_ORDER)) * per_provider
 
 # The failures that mean *this account cannot answer*, rather than *this request
 # is wrong*. Only these move to the next provider: a malformed prompt or an
@@ -463,10 +473,13 @@ def select_gateway_provider(
 ) -> Provider:
     """First explicitly available route in the fixed gateway chain.
 
-    The route order is always OpenCode -> CommandCode -> OpenRouter and model
-    names come from the static provider table. This reads no ambient gateway,
-    chain, key-file or model-override environment, so a replay host supplies
-    every credential and availability decision explicitly.
+    The default route order is always OpenCode -> CommandCode -> OpenRouter and
+    model names come from the static provider table. A route the caller names
+    and the table knows (a gateway-only custom provider such as ``open-design``)
+    is tried after that fixed order when none of the defaults is available. This
+    reads no ambient gateway, chain, key-file or model-override environment, so
+    a replay host supplies every credential and availability decision
+    explicitly.
     """
     if not isinstance(gateway_url, str) or not isinstance(gateway_token, str):
         raise ValueError("gateway_url_invalid")
@@ -497,6 +510,7 @@ def select_gateway_provider(
     ):
         raise ValueError("gateway_url_invalid")
     base = canonical
+    extra_routes: list[str] = []
     if callable(available):
 
         def is_available(name: str) -> bool:
@@ -507,15 +521,17 @@ def select_gateway_provider(
         def is_available(name: str) -> bool:
             return available.get(name) is True
 
+        extra_routes = [name for name in available if isinstance(name, str)]
     elif isinstance(available, str):
         route = available.strip()
 
         def is_available(name: str) -> bool:
             return name == route
 
+        extra_routes = [route] if route else []
     else:
         try:
-            names = set(available)
+            names = list(available)
         except TypeError as exc:
             raise ValueError(
                 "available must be route names, a mapping of booleans or a predicate"
@@ -523,8 +539,16 @@ def select_gateway_provider(
 
         def is_available(name: str) -> bool:
             return name in names
-    for name in DEFAULT_ORDER:
-        if not is_available(name):
+
+        extra_routes = [name for name in names if isinstance(name, str)]
+    # The default chain keeps its fixed priority; a route the caller names and
+    # the table knows (gateway-only providers such as open-design) follows it.
+    ordered = list(DEFAULT_ORDER)
+    for name in extra_routes:
+        if name not in ordered:
+            ordered.append(name)
+    for name in ordered:
+        if name not in PROVIDERS or not is_available(name):
             continue
         _, model = PROVIDERS[name]
         return Provider(

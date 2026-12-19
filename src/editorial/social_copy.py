@@ -458,7 +458,14 @@ class FakeWriter:
 
 
 def _gateway_model_for(base_url: str, model: str) -> str:
-    if model.startswith(("custom-opencode-go/", "custom-commandcode/", "openrouter/")):
+    if model.startswith(
+        (
+            "custom-opencode-go/",
+            "custom-open-design/",
+            "custom-commandcode/",
+            "openrouter/",
+        )
+    ):
         return model
     host = ""
     try:
