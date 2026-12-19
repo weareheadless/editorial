@@ -3022,6 +3022,18 @@ def build_gateway_transports(
     if type(fact_check_rounds) is not int or fact_check_rounds < 0:
         raise HarnessBlocked("invalid fact_check_rounds in publication policy")
     review_stage_calls = fact_check_rounds + 1
+    stage_calls = {
+        "writer": review_stage_calls,
+        "extraction": review_stage_calls,
+        "review": review_stage_calls,
+        "document_set_coverage": 1,
+    }
+    stage_ceilings = {
+        stage: plan["stages"][stage]["ceiling_units"] * calls
+        for stage, calls in stage_calls.items()
+    }
+    if sum(stage_ceilings.values()) > plan["aggregate_ceiling_units"]:
+        raise HarnessBlocked("stage ceiling for allowed calls exceeds aggregate ceiling")
 
     def trusted_counter(canonical: str) -> int:
         parsed = json.loads(canonical)
@@ -3045,7 +3057,7 @@ def build_gateway_transports(
         requested_model=plan["writer"]["model"],
         input_rate_units_per_token=plan["stages"]["writer"]["input_rate_units_per_token"],
         output_rate_units_per_token=plan["stages"]["writer"]["output_rate_units_per_token"],
-        approved_ceiling_units=plan["stages"]["writer"]["ceiling_units"],
+        approved_ceiling_units=stage_ceilings["writer"],
         budget_stage="writer",
         max_calls=review_stage_calls,
         **common,
@@ -3055,7 +3067,7 @@ def build_gateway_transports(
         requested_model=plan["checker"]["model"],
         input_rate_units_per_token=plan["stages"]["extraction"]["input_rate_units_per_token"],
         output_rate_units_per_token=plan["stages"]["extraction"]["output_rate_units_per_token"],
-        approved_ceiling_units=plan["stages"]["extraction"]["ceiling_units"],
+        approved_ceiling_units=stage_ceilings["extraction"],
         budget_stage="extraction",
         max_calls=review_stage_calls,
         **common,
@@ -3065,7 +3077,7 @@ def build_gateway_transports(
         requested_model=plan["checker"]["model"],
         input_rate_units_per_token=plan["stages"]["review"]["input_rate_units_per_token"],
         output_rate_units_per_token=plan["stages"]["review"]["output_rate_units_per_token"],
-        approved_ceiling_units=plan["stages"]["review"]["ceiling_units"],
+        approved_ceiling_units=stage_ceilings["review"],
         budget_stage="review",
         max_calls=review_stage_calls,
         **common,
@@ -3075,7 +3087,7 @@ def build_gateway_transports(
         requested_model=plan["checker"]["model"],
         input_rate_units_per_token=plan["stages"]["document_set_coverage"]["input_rate_units_per_token"],
         output_rate_units_per_token=plan["stages"]["document_set_coverage"]["output_rate_units_per_token"],
-        approved_ceiling_units=plan["stages"]["document_set_coverage"]["ceiling_units"],
+        approved_ceiling_units=stage_ceilings["document_set_coverage"],
         budget_stage="document_set_coverage",
         **common,
     )

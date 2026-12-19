@@ -602,7 +602,7 @@ class ReviewStage:
                 }
             try:
                 corrected = write_correction(current, issues)
-            except Exception:
+            except Exception as exc:
                 round_record["outcome"] = _OUTCOME_FAILED
                 round_record["correction"] = {
                     "stage": "correction",
@@ -612,6 +612,8 @@ class ReviewStage:
                     "finish_reason": None,
                     "issue_count": len(issues),
                     "error": "correction_failed",
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
                 }
                 rounds.append(round_record)
                 return {

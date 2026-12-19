@@ -1236,3 +1236,132 @@ def test_configured_max_output_tokens_reaches_stage_transports_and_requests(
     extraction_adapter(extraction_module.build_extraction_request(artifact))
     assert stream.calls[-1]["json"]["max_tokens"] == 96000
     assert stream.calls[-1]["json"]["temperature"] == 0.0
+
+
+def test_build_gateway_transports_covers_every_allowed_correction_call(tmp_path):
+    class _StreamResponse:
+        def __init__(self, model, usage):
+            self.status_code = 200
+            events = [
+                {
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "{}"},
+                            "finish_reason": None,
+                        }
+                    ],
+                },
+                {
+                    "model": model,
+                    "choices": [
+                        {"index": 0, "delta": {}, "finish_reason": "stop"}
+                    ],
+                },
+                {
+                    "model": model,
+                    "choices": [],
+                    "usage": usage,
+                },
+            ]
+            raw = "".join(
+                f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                for event in events
+            ) + "data: [DONE]\n\n"
+            self._chunks = [raw.encode("utf-8")]
+
+        def iter_bytes(self):
+            yield from self._chunks
+
+        def read(self):
+            return b"".join(self._chunks)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _Stream:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, method, url, **kwargs):
+            self.calls.append({"method": method, "url": url, **kwargs})
+            return _StreamResponse(
+                "deepseek-v4.1-flash",
+                {"prompt_tokens": 100, "completion_tokens": 100, "total_tokens": 200},
+            )
+
+    config_path, corpus, prior_path, paired_path, config, _fixture = _setup_success(
+        tmp_path
+    )
+    config = copy.deepcopy(config)
+    config["models"].update(
+        {"route": "opencode", "availableRoutes": ["opencode"]}
+    )
+    config["models"]["writer"].update(
+        {
+            "model": "deepseek-v4.1-flash",
+            "wireModel": "custom-opencode-go/deepseek-v4.1-flash",
+            "family": "deepseek",
+        }
+    )
+    config["models"]["checker"].update(
+        {
+            "model": "glm-5.3-flash",
+            "wireModel": "custom-opencode-go/glm-5.3-flash",
+            "family": "google",
+        }
+    )
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    report, prepared = dsc._prepare(
+        config_path=config_path,
+        corpus_dir=corpus,
+        prior_document=prior_path,
+        paired_path=paired_path,
+    )
+    assert report["blockers"] == []
+    assert prepared is not None
+
+    stream = _Stream()
+    transports = dsc.build_gateway_transports(
+        config=prepared["config"],
+        work_dir=tmp_path / "correction-budget",
+        gateway_url="https://gateway.ai.cloudflare.com/v1/account123/weareheadless",
+        gateway_token="injected-token",
+        gateway_stream=stream,
+    )
+    plan = prepared["config"]["_plan"]
+    allowed_calls = 3  # default fact_check_rounds=2 plus the initial draft
+    writer = transports["writer"]
+    assert writer.max_calls == allowed_calls
+    assert writer.approved_ceiling_units == (
+        plan["stages"]["writer"]["ceiling_units"] * allowed_calls
+    )
+    request = {
+        "system": "system instructions",
+        "user": "user instructions",
+        "payload": {
+            "temperature": 0.4,
+            "max_tokens": 200,
+            "response_format": {"type": "json_object"},
+        },
+        "model": "custom-opencode-go/deepseek-v4.1-flash",
+    }
+    for _ in range(allowed_calls):
+        response = writer(request)
+        assert response["model"] == "deepseek-v4.1-flash"
+    events = read_record_events(writer.record_path)
+    assert [event["state"] for event in events] == ["reserved", "settled"] * 3
+    assert writer.call_count == allowed_calls
+    assert len(stream.calls) == allowed_calls
+    assert transports["budget"].allocations["writer"] == writer.approved_ceiling_units
+    expected_allocations = {
+        "writer": plan["stages"]["writer"]["ceiling_units"] * 3,
+        "extraction": plan["stages"]["extraction"]["ceiling_units"] * 3,
+        "review": plan["stages"]["review"]["ceiling_units"] * 3,
+        "document_set_coverage": plan["stages"]["document_set_coverage"]["ceiling_units"],
+    }
+    assert transports["budget"].allocations == expected_allocations

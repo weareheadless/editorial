@@ -271,12 +271,13 @@ def test_genuine_q0_examples_complete_with_offline_transport(
     assert "routing" not in calls[0]
     assert "model" not in calls[0]
 
-    assert len(result["surfaces"]) == len(request["surfaces"])
+    inventory = surfaces.inventory_artifact(artifact)
+    assert len(result["surfaces"]) == len(inventory["surfaces"])
     assert [s["path"] for s in result["surfaces"]] == [
-        s["path"] for s in request["surfaces"]
+        s["path"] for s in inventory["surfaces"]
     ]
     for surface in result["surfaces"]:
-        original = next(s for s in request["surfaces"] if s["path"] == surface["path"])
+        original = next(s for s in inventory["surfaces"] if s["path"] == surface["path"])
         assert surface["type"] == original["type"]
         assert surface["value"] == original["value"]
         assert surface.get("slot") == original.get("slot")
@@ -978,10 +979,10 @@ def test_saved_run3b_response_validates_after_renaming_type_and_reaches_review_i
     assert result["blockers"] == []
     assert result["digest"] == request["digest"]
     # Exact-text duplicate surfaces are requested once (15 unique of 30) and
-    # the saved 30-surface response aliases back onto the canonical request.
+    # the unique response maps back onto all 30 original surface paths.
     assert len(request["surfaces"]) == 15
-    assert len(result["surfaces"]) == 15
-    assert len(result["assertions"]) == 42
+    assert len(result["surfaces"]) == 30
+    assert len(result["assertions"]) == 84
     assert all("start" in assertion and "end" in assertion for assertion in result["assertions"])
     assert all("kind" not in assertion for assertion in result["assertions"])
     for stored_surface in result["surfaces"]:

@@ -932,7 +932,11 @@ def test_writer_prompt_and_review_inputs_carry_attribution_and_all_supported_fin
         in prompt_text
     )
     assert "never present it as your own assertion" in prompt_text
-    assert "Consecutive facts from the same source may share one attribution" in prompt_text
+    assert (
+        "Consecutive facts from the same source within a paragraph may share one attribution"
+        in prompt_text
+    )
+    assert "name the source at least once in every paragraph" in prompt_text
     assert WRITER_GUIDANCE in prompt_text
     for fid in supported_ids:
         assert " ".join(pairs[fid]["statement"].split()) in points_text

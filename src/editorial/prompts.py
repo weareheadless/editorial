@@ -44,7 +44,7 @@ class Part:
 WRITER_GUIDANCE = """How to write it:
 - Open with the most useful change for the reader's decision, not with what the evidence does not show.
 - State the central practical conclusion early in one sentence, then organise the piece around it.
-- Group attribution: when consecutive facts come from the same source, attribute that passage once at its start and refer back to it later (for example, "the same report") instead of repeating the attribution each time; every attribution-required fact must still sit clearly inside an attributed passage.
+- Group attribution within each paragraph: name the source at least once in every paragraph that carries attributed facts, attribute consecutive facts from the same source once at that point and refer back to it later (for example, "the same report") instead of repeating the attribution each time; refer back only within that paragraph and keep every attribution-required fact clearly inside its attributed paragraph.
 - When figures differ in date, scope or counting basis, state how they relate or that they cannot be compared; never make a trend claim ("more", "rising") without stating the basis.
 - For a disclosed conflict, state precisely who said what; do not treat compatible details as a contradiction, and keep separate actions on different dates separate.
 - Every section must change a decision or a check: tie context to a concrete check, or cut it; compress long lists of names into a compact reference that keeps what matters.

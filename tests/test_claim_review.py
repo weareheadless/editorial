@@ -8,9 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from editorial import deliverables
 from editorial.models import Artifact, Claim, Source
 from editorial.providers import claim_review
 from editorial.providers.claim_review import review_artifact
+from editorial.quality_surfaces import inventory_artifact
 
 PIN = {
     "writer": {"model": "deepseek-v4.1-flash", "family": "deepseek"},
@@ -2195,3 +2197,153 @@ def test_source_passage_bounds_fail_closed_before_any_transport():
     )
     assert ext_calls == [] and rev_calls == []
     _assert_incomplete(result, "passages_total_overflow")
+
+
+def test_saved_run5_review_repairs_a10_a24_and_maps_deduplicated_surfaces():
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parent
+            / "fixtures"
+            / "run5_editorial_review.json"
+        ).read_text(encoding="utf-8")
+    )
+    artifact = Artifact.model_validate(fixture["artifact"])
+    artifact.document = deliverables.document_for(artifact)
+    sources = [source.model_copy(deep=True) for source in artifact.sources]
+    for source in sources:
+        source.text = "\n\n".join(source.passages)
+    pin = fixture["pin"]
+    routing = {"checker": dict(pin["checker"]), "finish": "complete"}
+    extraction_calls: list[dict] = []
+    review_calls: list[dict] = []
+
+    def extraction_transport(request: dict) -> dict:
+        extraction_calls.append(copy.deepcopy(request))
+        return {
+            "raw": fixture["extraction_response_content"],
+            "routing": copy.deepcopy(routing),
+        }
+
+    def review_transport(request: dict) -> dict:
+        review_calls.append(copy.deepcopy(request))
+        return {
+            "raw": fixture["review_response_content"],
+            "routing": copy.deepcopy(routing),
+        }
+
+    result = review_artifact(
+        artifact,
+        sources,
+        pin=pin,
+        extraction_transport=extraction_transport,
+        review_transport=review_transport,
+        required_points=fixture["required_points"],
+    )
+
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    inventory = inventory_artifact(artifact)
+    assert len(inventory["surfaces"]) == 34
+    assert len(extraction_calls) == 1
+    assert len(extraction_calls[0]["surfaces"]) == 17
+    assert len(review_calls) == 1
+    assert len(review_calls[0]["surfaces"]) == 17
+    assert len(review_calls[0]["assertions"]) == 73
+
+    reviews = result["assertion_reviews"]
+    assert len(reviews) == 146
+    assert len({item["id"] for item in reviews}) == 146
+    assert {item["verdict"] for item in reviews} == {"supported"}
+    path_counts = {}
+    for item in reviews:
+        path_counts[item["path"]] = path_counts.get(item["path"], 0) + 1
+    assert path_counts["/body_markdown"] == 66
+    assert path_counts["/document/body_markdown"] == 66
+    assert sum(
+        count
+        for path, count in path_counts.items()
+        if path in {"/body_markdown", "/document/body_markdown"}
+    ) == 132
+    repaired_ids = {
+        item["id"] for item in reviews if item.get("literal_repaired") is True
+    }
+    assert repaired_ids == {"a10", "a24", "a83", "a97"}
+
+    wire_passages = {
+        source["id"]: {
+            passage["passage_id"]: passage["text"]
+            for passage in source["passages"]
+        }
+        for source in review_calls[0]["sources"]
+    }
+    by_id = {item["id"]: item for item in reviews}
+    for item_id in ("a10", "a24"):
+        review = by_id[item_id]
+        assert review["verdict"] == "supported"
+        assert review["literal_repaired"] is True
+        repaired = [
+            citation
+            for citation in review["citations"]
+            if citation.get("literal_repaired") is True
+        ]
+        assert len(repaired) == 1
+        for citation in review["citations"]:
+            passage = wire_passages[citation["source_id"]][citation["passage_id"]]
+            assert passage[citation["start"]:citation["end"]] == citation["literal"]
+    a10_literal = next(
+        citation["literal"]
+        for citation in by_id["a10"]["citations"]
+        if citation.get("literal_repaired") is True
+    )
+    assert a10_literal.startswith("El gobierno de la entidad solicitó")
+    assert "el gobierno" not in a10_literal
+    a24_literal = next(
+        citation["literal"]
+        for citation in by_id["a24"]["citations"]
+        if citation.get("literal_repaired") is True
+    )
+    assert a24_literal.startswith("omitiendo la existencia de dicha negativa")
+    assert "omitindo" not in a24_literal
+
+
+def test_citation_case_whitespace_repair_is_recorded_and_long_mismatch_stays_local():
+    sources = _council_sources()
+
+    def mutate_case_whitespace(response):
+        response["assertions"][1]["citations"][0]["literal"] = (
+            "the pool may reopen in june,\n  pending inspection."
+        )
+        response["required_points"][0]["citations"][0]["literal"] = (
+            "Pending   Inspection"
+        )
+
+    repaired = _result_from_mutation(sources, mutate_case_whitespace)
+    assert repaired["complete"] is True
+    assert repaired["blockers"] == []
+    assertion = repaired["assertion_reviews"][1]
+    assert assertion["verdict"] == "supported"
+    assert assertion["literal_repaired"] is True
+    citation = assertion["citations"][0]
+    assert citation["literal"] == "The pool may reopen in June, pending inspection."
+    assert citation["literal_repaired"] is True
+    assert citation["start"] == COUNCIL_PASSAGE.index(citation["literal"])
+    assert citation["end"] == citation["start"] + len(citation["literal"])
+    point = repaired["required_point_reviews"][0]
+    assert point["literal_repaired"] is True
+    assert point["citations"][0]["literal"] == "pending inspection"
+    assert point["citations"][0]["literal_repaired"] is True
+    assert point["citations"][0]["start"] == COUNCIL_PASSAGE.index(
+        "pending inspection"
+    )
+
+    def mutate_long_mismatch(response):
+        response["assertions"][1]["citations"][0]["literal"] = (
+            "An unrelated reviewer transcript with almost no overlap."
+        )
+
+    mismatched = _result_from_mutation(sources, mutate_long_mismatch)
+    review = _assert_localized_unresolved(
+        mismatched, "literal_mismatch", index=1, part="citation"
+    )
+    assert "literal_repaired" not in review
+    assert review["citations"] == []

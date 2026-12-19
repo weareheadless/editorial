@@ -103,6 +103,7 @@ semantic judgement beyond those explicit bindings.
 from __future__ import annotations
 
 import copy
+from difflib import SequenceMatcher
 import hashlib
 import json
 import re
@@ -562,6 +563,110 @@ def _parse_dimension(
     return {"status": status, "reason": reason}
 
 
+_REPAIR_MIN_LITERAL_CHARS = 24
+_REPAIR_SIMILARITY = 0.95
+
+
+def _normalised_with_map(text: str) -> tuple[str, list[int]]:
+    chars: list[str] = []
+    index_map: list[int] = []
+    previous_space = False
+    for index, char in enumerate(text):
+        if char.isspace():
+            if chars and not previous_space:
+                chars.append(" ")
+                index_map.append(index)
+                previous_space = True
+            continue
+        for piece in char.casefold():
+            chars.append(piece)
+            index_map.append(index)
+        previous_space = False
+    return "".join(chars), index_map
+
+
+def _normalised_literal(text: str) -> str:
+    normalised, _index_map = _normalised_with_map(text)
+    return normalised.strip()
+
+
+def _mapped_literal(
+    text: str, index_map: list[int], start: int, end: int
+) -> str | None:
+    if start < 0 or end <= start or end > len(index_map):
+        return None
+    original_start = index_map[start]
+    original_end = index_map[end - 1] + 1
+    while original_start < original_end and text[original_start].isspace():
+        original_start += 1
+    while original_end > original_start and text[original_end - 1].isspace():
+        original_end -= 1
+    if original_end <= original_start:
+        return None
+    return text[original_start:original_end]
+
+
+def _repair_citation_literal(literal: str, passage: str) -> str | None:
+    """Return the exact passage span for a close reviewer transcription.
+
+    First accepts case and whitespace differences only; otherwise finds the
+    best-matching passage window with normalised similarity at least 0.95 for
+    a literal of at least 24 characters. Below that threshold the caller keeps
+    the failure local to the assertion.
+    """
+    needle = _normalised_literal(literal)
+    normalised_passage, index_map = _normalised_with_map(passage)
+    position = normalised_passage.find(needle)
+    if position >= 0:
+        return _mapped_literal(
+            passage, index_map, position, position + len(needle)
+        )
+    if len(needle) < _REPAIR_MIN_LITERAL_CHARS:
+        return None
+    width = len(needle)
+    if width > len(normalised_passage):
+        return None
+    matcher = SequenceMatcher(
+        None, needle, normalised_passage, autojunk=False
+    )
+    blocks = sorted(
+        (block for block in matcher.get_matching_blocks() if block.size),
+        key=lambda block: (-block.size, block.b),
+    )
+    candidates: set[int] = set()
+    for block in blocks[:24]:
+        base = block.b - block.a
+        for delta in range(-3, 4):
+            start = base + delta
+            if 0 <= start <= len(normalised_passage) - 1:
+                if normalised_passage[start] != " ":
+                    candidates.add(start)
+    best: tuple[float, int, int] | None = None
+    for start in sorted(candidates):
+        for candidate_width in range(
+            max(_REPAIR_MIN_LITERAL_CHARS, width - 8), width + 9
+        ):
+            if start + candidate_width > len(normalised_passage):
+                continue
+            window = normalised_passage[start : start + candidate_width]
+            if not window or window[-1] == " ":
+                continue
+            ratio = SequenceMatcher(
+                None, needle, window, autojunk=False
+            ).ratio()
+            if ratio < _REPAIR_SIMILARITY:
+                continue
+            rank = (ratio, -abs(candidate_width - width), -start)
+            if best is None or rank > best[0]:
+                best = (rank, start, candidate_width)
+    if best is None:
+        return None
+    _, start, candidate_width = best
+    return _mapped_literal(
+        passage, index_map, start, start + candidate_width
+    )
+
+
 def _parse_citations(
     raw: Any, passage_index: dict[str, dict[str, str]], path: str
 ) -> list[dict[str, Any]]:
@@ -595,22 +700,29 @@ def _parse_citations(
         if not literal or not literal.strip():
             raise ClaimReviewError("empty_literal", "citation literal must be non-empty", path)
         start = text.find(literal)
+        repaired = False
         if start < 0:
-            raise ClaimReviewError(
-                "literal_mismatch",
-                "citation literal does not occur in the passage",
-                path,
-            )
+            exact = _repair_citation_literal(literal, text)
+            if exact is None:
+                raise ClaimReviewError(
+                    "literal_mismatch",
+                    "citation literal does not occur in the passage",
+                    path,
+                )
+            start = text.find(exact)
+            literal = exact
+            repaired = True
         end = start + len(literal)
-        result.append(
-            {
-                "source_id": source_id,
-                "passage_id": passage_id,
-                "start": start,
-                "end": end,
-                "literal": literal,
-            }
-        )
+        entry: dict[str, Any] = {
+            "source_id": source_id,
+            "passage_id": passage_id,
+            "start": start,
+            "end": end,
+            "literal": literal,
+        }
+        if repaired:
+            entry["literal_repaired"] = True
+        result.append(entry)
     return result
 
 
@@ -1295,6 +1407,8 @@ def _parse_assertion_review(
         "inference": inference,
         "citations": citations,
     }
+    if any(citation.get("literal_repaired") is True for citation in citations):
+        entry["literal_repaired"] = True
     if has_calculation:
         try:
             calculation = raw["calculation"]
@@ -1555,6 +1669,8 @@ def _parse_required_point_review(
         "citations": citations,
         "copy_spans": copy_spans,
     }
+    if any(citation.get("literal_repaired") is True for citation in citations):
+        parsed[point_id]["literal_repaired"] = True
     if attribution_missing:
         parsed[point_id]["attribution_missing"] = True
 

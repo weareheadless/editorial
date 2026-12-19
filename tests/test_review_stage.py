@@ -9,9 +9,11 @@ from pathlib import Path
 import pytest
 
 from editorial import deliverables
-from editorial.models import Artifact, Source
+from editorial.models import Artifact, Brief, Source
 from editorial.providers import quality_report, review_stage
 from editorial.providers.review_stage import ReviewStage
+from editorial.providers.voice import Voice
+from editorial.providers.writer import OpenAIWriter
 from editorial.quality_surfaces import inventory_artifact
 
 PIN = {
@@ -540,3 +542,202 @@ def test_saved_run4c_editorial_b_review_round_has_exactly_two_deduped_sentences(
     assert result["rounds"][0]["outcome"] == "corrected"
     assert result["rounds"][1]["outcome"] == "needs_reporting"
     assert result["rounds"][0]["verdict_counts"]["assertions"]["unresolved"] == 4
+
+
+def test_review_stage_records_correction_exception_type_and_message():
+    artifact = _artifact()
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request,
+            verdict="unresolved",
+            reason="The reviewed passage does not state the date.",
+        )
+    )
+
+    def write_correction(previous: Artifact, issues: list[dict]) -> Artifact:
+        raise RuntimeError("writer transport rejected the correction")
+
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=POINTS,
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=2,
+        write_correction=write_correction,
+    )
+
+    assert result["status"] == "failed"
+    assert result["artifact"].revision == 1
+    assert len(result["rounds"]) == 1
+    round_record = result["rounds"][0]
+    assert round_record["outcome"] == "failed"
+    assert round_record["correction"] == {
+        "stage": "correction",
+        "request_digest": None,
+        "response_digest": None,
+        "usage": None,
+        "finish_reason": None,
+        "issue_count": 1,
+        "error": "correction_failed",
+        "error_type": "RuntimeError",
+        "error_message": "writer transport rejected the correction",
+    }
+
+
+def test_saved_run5_review_reaches_writer_correction_and_ends_needs_reporting():
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parent
+            / "fixtures"
+            / "run5_editorial_review.json"
+        ).read_text(encoding="utf-8")
+    )
+    artifact = Artifact.model_validate(fixture["artifact"])
+    artifact.document = deliverables.document_for(artifact)
+    sources = [source.model_copy(deep=True) for source in artifact.sources]
+    for source in sources:
+        source.text = "\n\n".join(source.passages)
+    pin = fixture["pin"]
+    routing = {"checker": dict(pin["checker"]), "finish": "complete"}
+    extraction_calls: list[dict] = []
+    review_calls: list[dict] = []
+
+    def extraction_transport(request: dict) -> dict:
+        extraction_calls.append(copy.deepcopy(request))
+        return {
+            "raw": fixture["extraction_response_content"],
+            "routing": copy.deepcopy(routing),
+        }
+
+    def review_transport(request: dict) -> dict:
+        review_calls.append(copy.deepcopy(request))
+        return {
+            "raw": fixture["review_response_content"],
+            "routing": copy.deepcopy(routing),
+        }
+
+    class WriterTransport:
+        authorized = True
+        metered = True
+        max_output_tokens = 96000
+
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def __call__(self, request: dict) -> dict:
+            self.calls.append(copy.deepcopy(request))
+            return copy.deepcopy(fixture["writer_response"])
+
+    writer_transport = WriterTransport()
+    writer = OpenAIWriter(
+        model="custom-opencode-go/deepseek-v4.1-flash",
+        providers=[],
+        model_transport=writer_transport,
+    )
+    brief = Brief.model_validate(
+        {
+            "tenant": fixture["bindings"]["tenant"],
+            "mode": "brief",
+            "locales": ["en"],
+            "topic": {"question": "What changed in the enforcement record?"},
+            "policy": {"fact_check_rounds": 1},
+        }
+    )
+    voice = Voice(
+        id="susi",
+        name="Susi MacDonald",
+        guidance="Write clearly.",
+        banned=[],
+        locale_guidance={},
+        identity="You are Susi MacDonald.",
+    )
+    seen_issues: list[list[dict]] = []
+
+    def write_correction(previous: Artifact, issues: list[dict]):
+        seen_issues.append(copy.deepcopy(issues))
+        formatted = [ReviewStage.format_issue(issue) for issue in issues]
+        revised = writer.write(
+            brief=brief,
+            voice=voice,
+            locale="en",
+            sources=[source.model_copy(deep=True) for source in sources],
+            previous=previous,
+            issues=formatted,
+        )
+        revised.revision = previous.revision + 1
+        revised.id = f"art_{previous.post_id}_en_r{revised.revision}"
+        revised.post_id = previous.post_id
+        revised.deliverable = "article"
+        revised.role = "original"
+        revised.parent_hash = ""
+        revised.coverage = previous.coverage.model_copy(deep=True)
+        editorial = copy.deepcopy(previous.editorial)
+        editorial.update(copy.deepcopy(revised.editorial))
+        revised.editorial = editorial
+        revised.status = "held"
+        revised.document = deliverables.document_for(revised)
+        return revised, review_stage.writer_call_record(writer, issues=issues)
+
+    def bindings_for(current: Artifact) -> quality_report.QualityBindings:
+        saved = fixture["bindings"]
+        return quality_report.QualityBindings(
+            commission_digest=saved["commission_digest"],
+            packet_digest=saved["packet_digest"],
+            manifest_id=saved["manifest_id"],
+            manifest_hash=saved["manifest_hash"],
+            tenant=saved["tenant"],
+            post_id=current.post_id or saved["post"],
+            locale=current.locale,
+            artifact_id=current.id,
+            artifact_revision=current.revision,
+        )
+
+    stage = ReviewStage(
+        pin=pin,
+        required_points=fixture["required_points"],
+        extraction_transport=extraction_transport,
+        review_transport=review_transport,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=sources,
+        bindings_factory=bindings_for,
+        max_rounds=1,
+        write_correction=write_correction,
+    )
+
+    assert result["status"] == "needs_reporting"
+    assert [row["outcome"] for row in result["rounds"]] == [
+        "corrected",
+        "needs_reporting",
+    ]
+    assert result["rounds"][0]["verdict_counts"]["assertions"] == {
+        "supported": 146,
+        "contradicted": 0,
+        "unresolved": 0,
+    }
+    assert result["rounds"][0]["issue_count"] == 1
+    correction = result["rounds"][0]["correction"]
+    assert correction["stage"] == "correction"
+    assert correction["issue_count"] == 1
+    assert correction["request_digest"].startswith("sha256:")
+    assert correction["response_digest"].startswith("sha256:")
+    assert "error_type" not in correction
+    assert "error_message" not in correction
+    assert len(seen_issues) == 1
+    assert seen_issues[0][0]["kind"] in {
+        "required_point_missing",
+        "missing_attribution",
+    }
+    assert len(writer_transport.calls) == 1
+    writer_request = writer_transport.calls[0]
+    assert "Flagged sentence:" in writer_request["user"]
+    assert "Your previous document:" in writer_request["user"]
+    assert len(extraction_calls) == 2
+    assert len(review_calls) == 2

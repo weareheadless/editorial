@@ -512,6 +512,72 @@ def canonical_surfaces(
     return canonical, aliases
 
 
+def _expand_result_to_inventory(
+    result: dict[str, Any], inventory: dict[str, Any]
+) -> dict[str, Any]:
+    """Map one canonical extraction result back onto every alias surface.
+
+    The model sees each exact surface text once. The returned result still
+    answers every reader-visible path, so every duplicate surface carries the
+    same parsed segments, assertions and nonassertive spans at its own offsets.
+    """
+    if not result.get("surfaces"):
+        return result
+    canonical, aliases = canonical_surfaces(inventory["surfaces"])
+    canonical_by_path = {
+        path: alias_path
+        for alias_path, paths in aliases.items()
+        for path in paths
+    }
+    parsed_by_path = {
+        surface["path"]: surface for surface in result.get("surfaces", [])
+    }
+    surfaces: list[dict[str, Any]] = []
+    assertions: list[dict[str, Any]] = []
+    nonassertive: list[dict[str, Any]] = []
+    for surface in inventory["surfaces"]:
+        canonical_path = canonical_by_path.get(surface["path"])
+        parsed = parsed_by_path.get(canonical_path or "")
+        if parsed is None:
+            continue
+        entry: dict[str, Any] = {
+            "path": surface["path"],
+            "type": surface["type"],
+            "value": copy.deepcopy(surface["value"]),
+            "segments": copy.deepcopy(parsed["segments"]),
+        }
+        if "slot" in surface:
+            entry["slot"] = surface["slot"]
+        surfaces.append(entry)
+        for segment in parsed["segments"]:
+            if segment["classification"] == "assertive":
+                for assertion in segment["assertions"]:
+                    assertions.append(
+                        {
+                            "path": surface["path"],
+                            "start": segment["start"],
+                            "end": segment["end"],
+                            "text": assertion["text"],
+                        }
+                    )
+            else:
+                nonassertive.append(
+                    {
+                        "path": surface["path"],
+                        "start": segment["start"],
+                        "end": segment["end"],
+                        "literal": segment["literal"],
+                        "reason": segment["reason"],
+                    }
+                )
+    return {
+        **result,
+        "surfaces": surfaces,
+        "assertions": assertions,
+        "nonassertive_spans": nonassertive,
+    }
+
+
 def _request_from_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
     surfaces, _aliases = canonical_surfaces(inventory["surfaces"])
     requests = []
@@ -702,4 +768,4 @@ def extract_artifact(
             pinned,
             [{"code": "transport_error", "path": None, "detail": "transport failed"}],
         )
-    return result
+    return _expand_result_to_inventory(result, inventory)
