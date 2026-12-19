@@ -2835,6 +2835,14 @@ def run_isolated_commissioned_draft(
         artifact = result.artifacts.get(brief.locales[0])
         if artifact is None:
             if refusal.get("reason") in {"plan_declined", "invalid_plan"}:
+                evidence = (
+                    result.evidence_source
+                    if isinstance(result.evidence_source, Mapping)
+                    else {}
+                )
+                held_plan = copy.deepcopy(
+                    refusal.get("plan") or evidence.get("plan")
+                )
                 return {
                     "post_id": result.id,
                     "state": result.state.value,
@@ -2843,7 +2851,14 @@ def run_isolated_commissioned_draft(
                     "refusal_decision": refusal.get("decision", ""),
                     "artifact_revision": None,
                     "artifact_status": None,
-                    "plan": copy.deepcopy(refusal.get("plan")),
+                    "plan": held_plan,
+                    "plan_raw_responses": copy.deepcopy(
+                        evidence.get("plan_raw_responses") or []
+                    ),
+                    "plan_parsed": copy.deepcopy(evidence.get("plan_parsed")),
+                    "plan_attempts": copy.deepcopy(
+                        evidence.get("plan_attempts") or []
+                    ),
                     "published": False,
                     "receipts": len(result.receipts),
                     "assessment": assessment,
@@ -2897,6 +2912,32 @@ def run_isolated_commissioned_draft(
                 "existing_post_id": artifact.coverage.existing_post_id,
             },
             "plan": copy.deepcopy(artifact.editorial.get("plan")),
+            "plan_raw_responses": copy.deepcopy(
+                artifact.editorial.get("plan_raw_responses")
+                or (
+                    result.evidence_source.get("plan_raw_responses")
+                    if isinstance(result.evidence_source, Mapping)
+                    else None
+                )
+                or []
+            ),
+            "plan_parsed": copy.deepcopy(
+                artifact.editorial.get("plan_parsed")
+                or (
+                    result.evidence_source.get("plan_parsed")
+                    if isinstance(result.evidence_source, Mapping)
+                    else None
+                )
+            ),
+            "plan_attempts": copy.deepcopy(
+                artifact.editorial.get("plan_attempts")
+                or (
+                    result.evidence_source.get("plan_attempts")
+                    if isinstance(result.evidence_source, Mapping)
+                    else None
+                )
+                or []
+            ),
             "published": False,
             "receipts": len(result.receipts),
             "assessment": assessment,

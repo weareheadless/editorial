@@ -401,3 +401,319 @@ def test_plan_prompt_and_preview_are_generic_and_use_reader_and_demand():
         ),
         locale="en",
     )
+
+
+def test_finding_can_serve_more_than_one_section_and_keep_merges_for_point():
+    data = _plan()
+    data["sections"].append(
+        {
+            "purpose": "Show what the fee change means for the annual budget",
+            "reader_decision": "Decide the full-year budget line",
+            "finding_ids": ["f_fee"],
+            "keep": "Budget the GBP 56 daily fee across the 2027 season",
+            "illustrative_finding_id": None,
+        }
+    )
+    plan = validate_plan(
+        data,
+        findings=FINDINGS,
+        min_words=350,
+        max_words=1600,
+        conflicts=[CONFLICT],
+    )
+    assert [row["finding_ids"] for row in plan["sections"]] == [
+        ["f_fee"],
+        ["f_waste"],
+        ["f_fee"],
+    ]
+    assert plan["included_finding_ids"] == ["f_fee", "f_waste"]
+    assert plan["conflict_finding_ids"] == ["f_fee"]
+    assert all(
+        CONFLICT in row["conflicts"]
+        for row in plan["sections"]
+        if "f_fee" in row["finding_ids"]
+    )
+    assert len(plan["conflicts"]) == 1
+    assert plan["conflicts"][0]["finding_ids"] == ["f_fee"]
+
+    points = required_points_from_plan(plan, FINDINGS)
+    assert [point["id"] for point in points] == ["f_fee", "f_waste"]
+    fee_point = points[0]
+    assert fee_point["description"] == (
+        "GBP 56 per day from 1 May 2027; "
+        "Budget the GBP 56 daily fee across the 2027 season"
+    )
+    assert fee_point["attribution_required"] is True
+    assert fee_point["attribution"] == FINDINGS[0]["attribution"]
+    assert points[1]["description"] == (
+        "The weekly waste-handling charge ends on 1 May 2027"
+    )
+
+
+def test_run6_duplicate_section_finding_regression_is_accepted():
+    run6_finding = {
+        "finding_id": "mkt_find:6814a5a3b1e815f87829fab4",
+        "statement": "The prior coverage document states a different permit rule.",
+        "what_changed": "The rule changed in 2027.",
+        "affected_segments": ["buyers"],
+    }
+    raw = {
+        "thesis": "Buyers must verify the changed permit rule before paying a deposit.",
+        "patterns": [
+            {
+                "rule": "The changed rule appears both in the summary and the check.",
+                "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
+            }
+        ],
+        "sections": [
+            {
+                "purpose": "State the change",
+                "reader_decision": "Decide whether to verify the permit",
+                "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
+                "keep": "The permit rule changed in 2027.",
+                "illustrative_finding_id": "mkt_find:6814a5a3b1e815f87829fab4",
+            },
+            {
+                "purpose": "Turn the change into a buyer check",
+                "reader_decision": "Check the permit before paying",
+                "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
+                "keep": "Check the permit rule before paying a deposit.",
+                "illustrative_finding_id": None,
+            },
+        ],
+        "excluded": [],
+        "target_words": 800,
+    }
+    plan = validate_plan(
+        raw,
+        findings=[run6_finding],
+        min_words=350,
+        max_words=1600,
+    )
+    assert plan["status"] == "accepted"
+    assert plan["included_finding_ids"] == ["mkt_find:6814a5a3b1e815f87829fab4"]
+    assert len(plan["sections"]) == 2
+    assert required_points_from_plan(plan, [run6_finding]) == [
+        {
+            "id": "mkt_find:6814a5a3b1e815f87829fab4",
+            "description": (
+                "The permit rule changed in 2027.; "
+                "Check the permit rule before paying a deposit."
+            ),
+        }
+    ]
+
+
+def test_repair_prompt_carries_validation_errors_and_previous_raw():
+    previous = '{"thesis":"old","patterns":[],"sections":[],"excluded":[],"target_words":800}'
+    errors = [
+        {
+            "code": "unknown_finding_id",
+            "detail": "sections[0].finding_ids names unknown finding 'f_missing'",
+            "refs": ["f_missing"],
+        }
+    ]
+    repair = plan_provider.build_plan_repair_prompt(
+        previous_raw=previous,
+        errors=errors,
+    )
+    assert "did not validate" in repair
+    assert "unknown_finding_id" in repair
+    assert "sections[0].finding_ids names unknown finding 'f_missing'" in repair
+    assert previous in repair
+    assert "Return only a corrected strict JSON plan object" in repair
+
+
+def test_invalid_plan_diagnostics_are_readable_with_raw_and_parsed_attempts():
+    parsed = {
+        "thesis": "Readable thesis",
+        "patterns": [],
+        "sections": [
+            {
+                "purpose": "State it",
+                "reader_decision": "Decide",
+                "finding_ids": ["f_missing"],
+                "keep": "Keep this",
+                "illustrative_finding_id": None,
+            }
+        ],
+        "excluded": [],
+        "target_words": 800,
+    }
+    attempts = [
+        {
+            "attempt": 1,
+            "status": "invalid",
+            "raw_response": "{raw-1}",
+            "parsed_plan": {"thesis": "first"},
+            "errors": [{"code": "invalid_plan_keys", "detail": "", "refs": []}],
+        },
+        {
+            "attempt": 2,
+            "status": "invalid",
+            "raw_response": "{raw-2}",
+            "parsed_plan": parsed,
+            "errors": [
+                {
+                    "code": "unknown_finding_id",
+                    "detail": "unknown f_missing",
+                    "refs": ["f_missing"],
+                }
+            ],
+        },
+    ]
+    diagnostic = plan_provider.invalid_plan_diagnostics(
+        attempts,
+        errors=attempts[-1]["errors"],
+        search_context={"summary": {"status": "absent"}, "matched_opportunity_ids": []},
+    )
+    assert diagnostic["status"] == "invalid"
+    assert diagnostic["thesis"] == "Readable thesis"
+    assert diagnostic["sections"] == parsed["sections"]
+    assert diagnostic["errors"] == attempts[-1]["errors"]
+    assert diagnostic["raw_responses"] == ["{raw-1}", "{raw-2}"]
+    assert diagnostic["parsed_plan"] == parsed
+    assert diagnostic["attempts"] == attempts
+    assert diagnostic["search_demand"] == {"status": "absent"}
+
+
+def test_run6_duplicate_section_plan_replays_through_fake_transport():
+    import json
+
+    from editorial.providers.voice import BUILTIN
+    from editorial.providers.writer import OpenAIWriter
+
+    run6_finding = {
+        "finding_id": "mkt_find:6814a5a3b1e815f87829fab4",
+        "statement": "The prior coverage document states a different permit rule.",
+        "what_changed": "The rule changed in 2027.",
+        "affected_segments": ["buyers"],
+    }
+    raw_payload = {
+        "thesis": "Buyers must verify the changed permit rule before paying a deposit.",
+        "patterns": [
+            {
+                "rule": "The changed rule appears both in the summary and the check.",
+                "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
+            }
+        ],
+        "sections": [
+            {
+                "purpose": "State the change",
+                "reader_decision": "Decide whether to verify the permit",
+                "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
+                "keep": "The permit rule changed in 2027.",
+                "illustrative_finding_id": "mkt_find:6814a5a3b1e815f87829fab4",
+            },
+            {
+                "purpose": "Turn the change into a buyer check",
+                "reader_decision": "Check the permit before paying",
+                "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
+                "keep": "Check the permit rule before paying a deposit.",
+                "illustrative_finding_id": None,
+            },
+        ],
+        "excluded": [],
+        "target_words": 800,
+    }
+    raw_content = json.dumps(raw_payload, ensure_ascii=False)
+
+    class _FakeTransport:
+        authorized = True
+        metered = True
+
+        def __init__(self):
+            self.calls: list[dict] = []
+
+        def __call__(self, request: dict) -> dict:
+            self.calls.append(copy.deepcopy(request))
+            return {
+                "model": "fake-plan-writer",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": raw_content},
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 100,
+                    "total_tokens": 200,
+                },
+            }
+
+    transport = _FakeTransport()
+    writer = OpenAIWriter(
+        model="fake-plan-writer",
+        providers=[],
+        model_transport=transport,
+    )
+    plan = writer.plan(
+        brief=_brief(reader={}),
+        voice=BUILTIN,
+        locale="en",
+        findings=[run6_finding],
+    )
+    assert len(transport.calls) == 1
+    assert plan["status"] == "accepted"
+    assert plan["included_finding_ids"] == ["mkt_find:6814a5a3b1e815f87829fab4"]
+    assert len(plan["sections"]) == 2
+    assert required_points_from_plan(plan, [run6_finding]) == [
+        {
+            "id": "mkt_find:6814a5a3b1e815f87829fab4",
+            "description": (
+                "The permit rule changed in 2027.; "
+                "Check the permit rule before paying a deposit."
+            ),
+        }
+    ]
+    assert writer.last_plan_raw_response == raw_content
+    assert writer.last_plan_parsed == raw_payload
+
+
+def test_malformed_plan_response_is_a_validation_error_with_raw_text():
+    from editorial.providers.voice import BUILTIN
+    from editorial.providers.writer import OpenAIWriter
+
+    class _MalformedTransport:
+        authorized = True
+        metered = True
+
+        def __call__(self, request: dict) -> dict:
+            return {
+                "model": "fake-plan-writer",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "{broken plan"},
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 10,
+                    "total_tokens": 110,
+                },
+            }
+
+    writer = OpenAIWriter(
+        model="fake-plan-writer",
+        providers=[],
+        model_transport=_MalformedTransport(),
+    )
+    with pytest.raises(PlanValidationError) as caught:
+        writer.plan(
+            brief=_brief(reader={}),
+            voice=BUILTIN,
+            locale="en",
+            findings=[
+                {
+                    "finding_id": "f_fee",
+                    "statement": "The fee rises to GBP 56.",
+                    "what_changed": "Fee changed.",
+                }
+            ],
+        )
+    assert caught.value.code == "malformed_json"
+    assert caught.value.raw_response == "{broken plan"
+    assert caught.value.parsed_plan is None
+    assert writer.last_plan_raw_response == "{broken plan"

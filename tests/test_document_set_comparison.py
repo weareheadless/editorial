@@ -1334,7 +1334,7 @@ def test_build_gateway_transports_covers_every_allowed_correction_call(tmp_path)
         gateway_stream=stream,
     )
     plan = prepared["config"]["_plan"]
-    allowed_calls = 4  # default fact_check_rounds + initial draft + plan stage
+    allowed_calls = 5  # default fact_check_rounds + initial draft + plan + plan repair
     writer = transports["writer"]
     assert writer.max_calls == allowed_calls
     assert writer.approved_ceiling_units == (
@@ -1359,7 +1359,7 @@ def test_build_gateway_transports_covers_every_allowed_correction_call(tmp_path)
     assert len(stream.calls) == allowed_calls
     assert transports["budget"].allocations["writer"] == writer.approved_ceiling_units
     expected_allocations = {
-        "writer": plan["stages"]["writer"]["ceiling_units"] * 4,
+        "writer": plan["stages"]["writer"]["ceiling_units"] * 5,
         "extraction": plan["stages"]["extraction"]["ceiling_units"] * 3,
         "review": plan["stages"]["review"]["ceiling_units"] * 3,
         "document_set_coverage": plan["stages"]["document_set_coverage"]["ceiling_units"],

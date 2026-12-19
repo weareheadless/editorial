@@ -16,6 +16,7 @@ finished is retried; that is not duplication, it is the unit of work.
 from __future__ import annotations
 
 import copy
+import json
 import math
 import time
 import uuid
@@ -661,6 +662,32 @@ class Orchestrator:
                 terms.extend(str(item) for item in topics if str(item).strip())
         return list(dict.fromkeys(urls)), terms
 
+    def _writer_plan_raw(self) -> tuple[str | None, Any]:
+        """Raw content and parsed object from the writer's last plan attempt."""
+        raw = getattr(self.writer, "last_plan_raw_response", None)
+        parsed = getattr(self.writer, "last_plan_parsed", None)
+        if isinstance(raw, str) and raw.strip():
+            return raw, copy.deepcopy(parsed)
+        response = getattr(self.writer, "last_plan_response", None)
+        if isinstance(response, Mapping):
+            choices = response.get("choices")
+            if isinstance(choices, list) and choices:
+                first = choices[0]
+                message = (
+                    first.get("message") if isinstance(first, Mapping) else None
+                )
+                content = (
+                    message.get("content") if isinstance(message, Mapping) else None
+                )
+                if isinstance(content, str):
+                    return content, copy.deepcopy(parsed)
+        if isinstance(parsed, (Mapping, list)):
+            try:
+                return json.dumps(parsed, ensure_ascii=False, sort_keys=True), copy.deepcopy(parsed)
+            except (TypeError, ValueError):
+                pass
+        return None, copy.deepcopy(parsed)
+
     def _plan_stage(
         self,
         post: Post,
@@ -671,8 +698,8 @@ class Orchestrator:
         locale: str,
         target: dict[str, str] | None,
         findings: list[Any],
-    ) -> dict[str, Any]:
-        """One writer-family plan call, or deterministic fallback when appropriate."""
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Plan call with one bounded repair, or deterministic fallback."""
         conflicts = (
             tuple(getattr(raw.analysis, "unresolved_conflicts", ()) or ())
             if raw.analysis is not None
@@ -689,17 +716,89 @@ class Orchestrator:
         )
         plan_method = getattr(self.writer, "plan", None)
         has_attached_findings = bool(getattr(raw, "findings", ()))
+        plan: Any
+        attempts: list[dict[str, Any]] = []
         if has_attached_findings and findings and callable(plan_method):
-            plan = plan_method(
-                brief=writer_brief,
-                voice=voice,
-                locale=locale,
-                findings=findings,
-                analysis=raw.analysis,
-                search_demand=getattr(raw, "search_demand", None),
-                target_urls=target_urls,
-                assignment_terms=extra_terms,
-            )
+            repair: dict[str, Any] | None = None
+            for attempt_no in (1, 2):
+                exc: plan_provider.PlanValidationError | None = None
+                try:
+                    plan_kwargs = {
+                        "brief": writer_brief,
+                        "voice": voice,
+                        "locale": locale,
+                        "findings": findings,
+                        "analysis": raw.analysis,
+                        "search_demand": getattr(raw, "search_demand", None),
+                        "target_urls": target_urls,
+                        "assignment_terms": extra_terms,
+                    }
+                    if repair is not None:
+                        plan_kwargs["repair"] = copy.deepcopy(repair)
+                    plan = plan_method(**plan_kwargs)
+                except plan_provider.PlanValidationError as caught:
+                    exc = caught
+                    plan = None
+                if exc is None and not isinstance(plan, Mapping):
+                    exc = plan_provider.PlanValidationError(
+                        "invalid_plan",
+                        "writer plan did not return an object",
+                    )
+                if exc is not None:
+                    raw_response = getattr(exc, "raw_response", None)
+                    parsed_plan = getattr(exc, "parsed_plan", None)
+                    if raw_response is None and parsed_plan is None:
+                        raw_response, parsed_plan = self._writer_plan_raw()
+                    errors = [exc.to_dict()]
+                    attempts.append(
+                        {
+                            "attempt": attempt_no,
+                            "status": "invalid",
+                            "raw_response": copy.deepcopy(raw_response),
+                            "parsed_plan": copy.deepcopy(parsed_plan),
+                            "errors": copy.deepcopy(errors),
+                        }
+                    )
+                    if attempt_no == 1:
+                        previous_raw = (
+                            raw_response
+                            if isinstance(raw_response, str)
+                            and raw_response.strip()
+                            else (
+                                json.dumps(
+                                    parsed_plan,
+                                    ensure_ascii=False,
+                                    sort_keys=True,
+                                )
+                                if parsed_plan is not None
+                                else ""
+                            )
+                        )
+                        repair = {
+                            "attempt": 2,
+                            "previous_raw": previous_raw,
+                            "errors": copy.deepcopy(errors),
+                        }
+                        continue
+                    invalid = plan_provider.invalid_plan_diagnostics(
+                        attempts,
+                        errors=errors,
+                        search_context=search_context,
+                    )
+                    return invalid, attempts
+                raw_response, parsed_plan = self._writer_plan_raw()
+                if parsed_plan is None:
+                    parsed_plan = copy.deepcopy(dict(plan))
+                attempts.append(
+                    {
+                        "attempt": attempt_no,
+                        "status": str(plan.get("status") or "accepted"),
+                        "raw_response": copy.deepcopy(raw_response),
+                        "parsed_plan": copy.deepcopy(parsed_plan),
+                        "errors": [],
+                    }
+                )
+                break
         else:
             plan = plan_provider.fallback_plan(
                 brief=writer_brief,
@@ -714,7 +813,7 @@ class Orchestrator:
         plan = copy.deepcopy(dict(plan))
         # Always record the demand context and matched ids, even when a custom
         # writer plan omitted the metadata.
-        if plan.get("status") != "declined":
+        if plan.get("status") not in {"declined", "invalid"}:
             plan.setdefault("search_demand", search_context["summary"])
             plan.setdefault(
                 "matched_opportunity_ids", search_context["matched_opportunity_ids"]
@@ -727,7 +826,7 @@ class Orchestrator:
             plan.setdefault(
                 "matched_opportunities", search_context["matched_opportunities"]
             )
-        return plan
+        return plan, attempts
 
     def _run_commissioned(
         self, post: Post, voice: Voice, guard: Callable[[], None]
@@ -1019,10 +1118,18 @@ class Orchestrator:
         findings = self._plan_findings(raw)
         existing_artifact = post.artifacts.get(locale)
         plan: dict[str, Any]
+        plan_attempts: list[dict[str, Any]] = []
         if existing_artifact is not None:
             stored_plan = existing_artifact.editorial.get("plan")
             if isinstance(stored_plan, Mapping):
                 plan = copy.deepcopy(dict(stored_plan))
+                plan_attempts = copy.deepcopy(
+                    list(
+                        existing_artifact.editorial.get("plan_attempts")
+                        or post.evidence_source.get("plan_attempts")
+                        or []
+                    )
+                )
             else:
                 target_urls, extra_terms = self._plan_target_urls_and_terms(
                     post, raw, target
@@ -1048,7 +1155,7 @@ class Orchestrator:
                 )
         else:
             try:
-                plan = self._plan_stage(
+                plan, plan_attempts = self._plan_stage(
                     post,
                     raw=raw,
                     writer_brief=writer_brief,
@@ -1074,7 +1181,56 @@ class Orchestrator:
                     decision=decision,
                     expected=raw.expected,
                 )
+        plan_raw_responses = [
+            copy.deepcopy(item.get("raw_response")) for item in plan_attempts
+        ]
+        if plan.get("status") == "invalid":
+            parsed_plan = copy.deepcopy(plan.get("parsed_plan"))
+        elif plan_attempts:
+            parsed_plan = copy.deepcopy(plan_attempts[-1].get("parsed_plan"))
+        else:
+            parsed_plan = copy.deepcopy(plan)
+        if not isinstance(parsed_plan, Mapping):
+            parsed_plan = copy.deepcopy(plan)
+        post.evidence_source["plan_raw_responses"] = copy.deepcopy(
+            plan_raw_responses
+        )
+        post.evidence_source["plan_parsed"] = copy.deepcopy(parsed_plan)
+        post.evidence_source["plan_attempts"] = copy.deepcopy(plan_attempts)
+
+        def record_plan_outcome() -> None:
+            post.evidence_source["plan"] = copy.deepcopy(plan)
+            self.store.update_post(post)
+
+        if plan.get("status") == "invalid":
+            record_plan_outcome()
+            last_error = (
+                dict(plan.get("errors")[-1])
+                if isinstance(plan.get("errors"), list) and plan.get("errors")
+                else {"code": "invalid_plan", "detail": "", "refs": []}
+            )
+            self._event(
+                post,
+                "plan.invalid",
+                locale=locale,
+                code=last_error.get("code", "invalid_plan"),
+                detail=last_error.get("detail", ""),
+                refs=list(last_error.get("refs") or []),
+                attempts=len(plan_attempts),
+            )
+            return self._commission_hold(
+                post,
+                "invalid_plan",
+                refs=tuple(
+                    dict.fromkeys(("plan", *list(last_error.get("refs") or [])))
+                ),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+                plan=plan,
+            )
         if plan.get("status") == "declined":
+            record_plan_outcome()
             self._event(
                 post,
                 "plan.declined",
@@ -1147,6 +1303,9 @@ class Orchestrator:
                     "angle": post.brief.topic.angle,
                     "started_at": utcnow().isoformat(),
                     "plan": copy.deepcopy(plan),
+                    "plan_raw_responses": copy.deepcopy(plan_raw_responses),
+                    "plan_parsed": copy.deepcopy(parsed_plan),
+                    "plan_attempts": copy.deepcopy(plan_attempts),
                 }
             )
             artifact.editorial["commission"] = dict(binding)
@@ -1180,8 +1339,18 @@ class Orchestrator:
                 decision=decision,
                 expected=raw.expected,
             )
-        if artifact.editorial.get("plan") != plan:
+        if (
+            artifact.editorial.get("plan") != plan
+            or artifact.editorial.get("plan_raw_responses") != plan_raw_responses
+            or artifact.editorial.get("plan_parsed") != parsed_plan
+            or artifact.editorial.get("plan_attempts") != plan_attempts
+        ):
             artifact.editorial["plan"] = copy.deepcopy(plan)
+            artifact.editorial["plan_raw_responses"] = copy.deepcopy(
+                plan_raw_responses
+            )
+            artifact.editorial["plan_parsed"] = copy.deepcopy(parsed_plan)
+            artifact.editorial["plan_attempts"] = copy.deepcopy(plan_attempts)
             self.store.put_artifact(artifact)
         stored_review = artifact.editorial.get("review")
         if (

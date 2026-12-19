@@ -3146,7 +3146,7 @@ def build_gateway_transports(
     if type(fact_check_rounds) is not int or fact_check_rounds < 0:
         raise HarnessBlocked("invalid fact_check_rounds in publication policy")
     review_stage_calls = fact_check_rounds + 1
-    writer_calls = review_stage_calls + 1
+    writer_calls = review_stage_calls + 2
     stage_calls = {
         "writer": writer_calls,
         "extraction": review_stage_calls,
@@ -3397,6 +3397,11 @@ def _run_prepared_comparison(
     result["refusal_decision"] = draft.get("refusal_decision", "")
     result["model_calls"] = draft.get("model_calls", 0)
     result["plan"] = copy.deepcopy(draft.get("plan"))
+    result["plan_raw_responses"] = copy.deepcopy(
+        draft.get("plan_raw_responses") or []
+    )
+    result["plan_parsed"] = copy.deepcopy(draft.get("plan_parsed"))
+    result["plan_attempts"] = copy.deepcopy(draft.get("plan_attempts") or [])
     if isinstance(draft.get("plan"), Mapping):
         excluded = copy.deepcopy(report.get("excluded_findings") or [])
         seen_excluded = {

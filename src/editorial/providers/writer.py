@@ -6,7 +6,7 @@ import copy
 import json
 import re
 import time
-from typing import Any, Protocol, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 
 import httpx
 
@@ -83,6 +83,7 @@ class Writer(Protocol):
         search_demand: Any = None,
         target_urls: Sequence[str] = (),
         assignment_terms: Sequence[str] = (),
+        repair: Any = None,
     ) -> dict[str, Any]: ...
 
     def write(
@@ -535,6 +536,26 @@ def _guide_prompt(
         else Prompts().render("writer.guide", locale=locale)
     )
     return "\n\n".join(parts)
+
+
+def _raw_response_content(response: Any, parsed: Any = None) -> str:
+    """Exact model message content when available, else the parsed object."""
+    if isinstance(response, Mapping):
+        choices = response.get("choices")
+        if isinstance(choices, list) and choices:
+            first = choices[0]
+            if isinstance(first, Mapping):
+                message = first.get("message")
+                if isinstance(message, Mapping):
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        return content
+    if parsed is not None:
+        try:
+            return json.dumps(parsed, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError):
+            return str(parsed)
+    return ""
 
 
 def _json_object(raw: str) -> dict[str, Any]:
@@ -1323,6 +1344,9 @@ class OpenAIWriter:
         self.last_plan_response: dict[str, Any] | None = None
         self.last_plan_model: str | None = None
         self.last_plan_search: dict[str, Any] | None = None
+        self.last_plan_raw_response: str | None = None
+        self.last_plan_parsed: Any = None
+        self.last_plan_repair: dict[str, Any] | None = None
 
     @property
     def providers(self) -> list[llm.Provider]:
@@ -1354,6 +1378,8 @@ class OpenAIWriter:
         and the orchestrator's per-locale deadline is floored above this call
         ceiling.
         """
+        self.last_response = None
+        self.last_request = None
         max_tokens = WRITER_MAX_TOKENS
         if self.model_transport is not None:
             configured_max = getattr(
@@ -1423,6 +1449,7 @@ class OpenAIWriter:
                     validator=_json_object,
                 )
                 self.last_model = f"{provider.name}:{provider.model}"
+                self.last_response = data
                 self.last_call = llm.last_call()
                 content = data["choices"][0]["message"]["content"]
                 return _json_object(str(content))
@@ -1458,12 +1485,14 @@ class OpenAIWriter:
         search_demand: Any = None,
         target_urls: Sequence[str] = (),
         assignment_terms: Sequence[str] = (),
+        repair: Any = None,
     ) -> dict[str, Any]:
-        """One writer-family call: plan the piece from validated findings.
+        """One writer-family plan call, or its bounded repair call.
 
         The plan is strict JSON validated against the finding ids, exclusion
         coverage, policy word range and disclosed conflicts. Search demand is
-        audience context passed to the plan, never evidence for a claim.
+        audience context passed to the plan, never evidence for a claim. A
+        repair request carries the prior raw response and validation errors.
         """
         from . import plan as plan_module
 
@@ -1480,25 +1509,60 @@ class OpenAIWriter:
             search_context=search_context,
             locale=locale,
         )
+        if isinstance(repair, Mapping):
+            repair_prompt = plan_module.build_plan_repair_prompt(
+                previous_raw=str(repair.get("previous_raw") or ""),
+                errors=list(repair.get("errors") or []),
+            )
+            prompt = prompt + "\n\n" + repair_prompt
+            self.last_plan_repair = copy.deepcopy(dict(repair))
+        else:
+            self.last_plan_repair = None
         system = _system_prompt(voice, locale)
-        data = self._call(system, prompt)
+        try:
+            data = self._call(system, prompt)
+        except WriterError as exc:
+            raw_response = _raw_response_content(self.last_response, None)
+            if raw_response:
+                self.last_plan_request = copy.deepcopy(self.last_request)
+                self.last_plan_response = copy.deepcopy(self.last_response)
+                self.last_plan_model = self.last_model
+                self.last_plan_search = copy.deepcopy(search_context["summary"])
+                self.last_plan_raw_response = raw_response
+                self.last_plan_parsed = None
+                raise plan_module.PlanValidationError(
+                    "malformed_json",
+                    str(exc),
+                    raw_response=raw_response,
+                    parsed_plan=None,
+                ) from exc
+            raise
+        raw_response = _raw_response_content(self.last_response, data)
+        parsed_plan = copy.deepcopy(data) if isinstance(data, Mapping) else data
         self.last_plan_request = copy.deepcopy(self.last_request)
         self.last_plan_response = copy.deepcopy(self.last_response)
         self.last_plan_model = self.last_model
         self.last_plan_search = copy.deepcopy(search_context["summary"])
+        self.last_plan_raw_response = raw_response
+        self.last_plan_parsed = copy.deepcopy(parsed_plan)
         conflicts = (
             tuple(getattr(analysis, "unresolved_conflicts", ()) or ())
             if analysis is not None
             else ()
         )
-        return plan_module.validate_plan(
-            data,
-            findings=findings,
-            min_words=int(brief.policy.min_words),
-            max_words=int(brief.policy.max_words),
-            conflicts=conflicts,
-            search_context=search_context,
-        )
+        try:
+            return plan_module.validate_plan(
+                data,
+                findings=findings,
+                min_words=int(brief.policy.min_words),
+                max_words=int(brief.policy.max_words),
+                conflicts=conflicts,
+                search_context=search_context,
+            )
+        except plan_module.PlanValidationError as exc:
+            exc.raw_response = raw_response
+            exc.parsed_plan = copy.deepcopy(parsed_plan)
+            raise
 
     def write(
         self,
@@ -1617,6 +1681,7 @@ class FakeWriter:
         search_demand: Any = None,
         target_urls: Sequence[str] = (),
         assignment_terms: Sequence[str] = (),
+        repair: Any = None,
     ) -> dict[str, Any]:
         from . import plan as plan_module
 

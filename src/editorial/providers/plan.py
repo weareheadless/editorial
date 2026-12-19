@@ -118,11 +118,28 @@ from .search_demand import (
 class PlanValidationError(ValueError):
     """A plan response violated the strict plan contract."""
 
-    def __init__(self, code: str, detail: str = "", refs: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        code: str,
+        detail: str = "",
+        refs: Sequence[str] = (),
+        *,
+        raw_response: Any = None,
+        parsed_plan: Any = None,
+    ) -> None:
         self.code = code
         self.detail = detail
         self.refs = tuple(refs)
+        self.raw_response = raw_response
+        self.parsed_plan = parsed_plan
         super().__init__(f"{code}: {detail}" if detail else code)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "detail": self.detail,
+            "refs": list(self.refs),
+        }
 
 
 _PLAN_KEYS = frozenset(
@@ -440,6 +457,85 @@ def build_plan_prompt(
     return "\n\n".join(parts)
 
 
+def build_plan_repair_prompt(
+    *,
+    previous_raw: str,
+    errors: Sequence[Mapping[str, Any]],
+) -> str:
+    """Send the validation errors and previous response back for one repair."""
+    normalized_errors = [
+        {
+            "code": str(error.get("code") or ""),
+            "detail": str(error.get("detail") or ""),
+            "refs": list(error.get("refs") or []),
+        }
+        for error in errors
+        if isinstance(error, Mapping)
+    ]
+    return (
+        "Your previous plan response did not validate against the plan rules "
+        "above. Return only a corrected strict JSON plan object with the exact "
+        "required keys and rules; do not explain.\n"
+        "Validation errors:\n"
+        + json.dumps(normalized_errors, ensure_ascii=False, sort_keys=True)
+        + "\nPrevious raw plan response:\n"
+        + str(previous_raw or "")
+    )
+
+
+def invalid_plan_diagnostics(
+    attempts: Sequence[Mapping[str, Any]],
+    *,
+    errors: Sequence[Mapping[str, Any]] = (),
+    search_context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Readable diagnostic for a plan that still failed after repair."""
+    attempts_list = [copy.deepcopy(dict(item)) for item in attempts]
+    final = attempts_list[-1] if attempts_list else {}
+    parsed = final.get("parsed_plan")
+    diagnostic: dict[str, Any] = (
+        copy.deepcopy(dict(parsed)) if isinstance(parsed, Mapping) else {}
+    )
+    final_errors = [
+        copy.deepcopy(dict(item))
+        for item in (errors or final.get("errors") or [])
+        if isinstance(item, Mapping)
+    ]
+    diagnostic.update(
+        {
+            "status": "invalid",
+            "declined": False,
+            "errors": final_errors,
+            "raw_responses": [
+                copy.deepcopy(item.get("raw_response")) for item in attempts_list
+            ],
+            "parsed_plan": copy.deepcopy(parsed),
+            "attempts": attempts_list,
+            "included_finding_ids": [],
+            "excluded_finding_ids": [],
+            "conflict_finding_ids": [],
+            "excluded_findings": [],
+        }
+    )
+    if isinstance(search_context, Mapping):
+        diagnostic.update(
+            {
+                "search_demand": copy.deepcopy(search_context.get("summary")),
+                "matched_opportunity_ids": list(
+                    search_context.get("matched_opportunity_ids") or []
+                ),
+                "informing_opportunity_ids": list(
+                    search_context.get("informing_opportunity_ids") or []
+                ),
+                "search_queries": list(search_context.get("queries") or []),
+                "matched_opportunities": copy.deepcopy(
+                    list(search_context.get("matched_opportunities") or [])
+                ),
+            }
+        )
+    return diagnostic
+
+
 def plan_request_preview(
     *,
     brief: Brief,
@@ -637,14 +733,9 @@ def validate_plan(
             allow_empty=True,
         )
         for finding_id in finding_ids:
-            if finding_id in included_set:
-                raise PlanValidationError(
-                    "duplicate_section_finding",
-                    f"finding {finding_id!r} appears in more than one section",
-                    (finding_id,),
-                )
-            included_set.add(finding_id)
-            included_order.append(finding_id)
+            if finding_id not in included_set:
+                included_set.add(finding_id)
+                included_order.append(finding_id)
         illustrative = item.get("illustrative_finding_id")
         if illustrative is not None:
             if type(illustrative) is not str or not illustrative.strip():
@@ -823,20 +914,32 @@ def required_points_from_plan(
     if plan.get("status") == "declined":
         return []
     by_id = {row["finding_id"]: row for row in _finding_rows(findings)}
-    points: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    order: list[str] = []
+    keeps: dict[str, list[str]] = {}
     for section in plan.get("sections") or []:
         keep = str(section.get("keep") or "").strip()
         for finding_id in section.get("finding_ids") or []:
-            if finding_id in seen or finding_id not in by_id:
+            if finding_id not in by_id:
                 continue
-            seen.add(finding_id)
-            point: dict[str, Any] = {"id": finding_id, "description": keep}
-            row = by_id[finding_id]
-            if row["attribution_required"] is True:
-                point["attribution_required"] = True
-                point["attribution"] = row["attribution"]
-            points.append(point)
+            if finding_id not in keeps:
+                order.append(finding_id)
+                keeps[finding_id] = []
+            if keep and keep not in keeps[finding_id]:
+                keeps[finding_id].append(keep)
+    points: list[dict[str, Any]] = []
+    for finding_id in order:
+        merged = keeps[finding_id]
+        if not merged:
+            continue
+        point: dict[str, Any] = {
+            "id": finding_id,
+            "description": "; ".join(merged),
+        }
+        row = by_id[finding_id]
+        if row["attribution_required"] is True:
+            point["attribution_required"] = True
+            point["attribution"] = row["attribution"]
+        points.append(point)
     return claim_review._validate_required_points(points)
 
 

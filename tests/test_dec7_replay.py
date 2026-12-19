@@ -3986,3 +3986,188 @@ def test_checker_prompts_cover_recommendation_advice_review():
     assert "Review only the listed request assertions" in review_prompt
     assert "Recommendation or advice text is not itself a factual assertion" in review_prompt
     assert "any factual assertion embedded in it and listed in the request" in review_prompt
+
+
+def test_plan_repair_round_sends_errors_back_and_records_raw_and_parsed(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    passage = probe["inputs"].manifest["passages"][0]
+    finding_id = probe["inputs"].findings[0].finding_id
+    draft_payload = _held_draft_payload(
+        passage["quote"], passage["sourceId"], suffix="plan-repair"
+    )
+
+    class _RepairInner:
+        def __init__(self):
+            self.calls: list[dict] = []
+            self.plan_calls = 0
+            self.raw_responses: list[str] = []
+            self.payloads: list[dict] = []
+
+        def __call__(self, request: dict) -> dict:
+            self.calls.append(copy.deepcopy(request))
+            if not dec7_replay.is_plan_request(request):
+                return _valid_response(draft_payload)
+            self.plan_calls += 1
+            payload = dec7_replay.plan_payload_from_request(request)
+            if self.plan_calls == 1:
+                payload["sections"][0]["finding_ids"] = ["mkt_find:not_a_known_id"]
+            else:
+                second = copy.deepcopy(payload["sections"][0])
+                second["purpose"] = "Use the same finding for the budget check"
+                second["reader_decision"] = "Decide the budget line"
+                second["keep"] = "Check the fee against the budget."
+                second["illustrative_finding_id"] = None
+                payload["sections"].append(second)
+            self.payloads.append(copy.deepcopy(payload))
+            response = _valid_response(payload)
+            self.raw_responses.append(
+                response["choices"][0]["message"]["content"]
+            )
+            return response
+
+    inner = _RepairInner()
+    transport = _bounded_transport(
+        tmp_path,
+        inner,
+        name="plan-repair-run.jsonl",
+        max_calls=3,
+    )
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-plan-repair",
+        model_transport=transport,
+    )
+    assert inner.plan_calls == 2
+    assert len(inner.calls) == 3
+    assert transport.call_count == 3
+    assert result["state"] == "held"
+    assert result["plan"]["status"] == "accepted"
+    assert result["plan"]["included_finding_ids"] == [finding_id]
+    assert len(result["plan"]["sections"]) == 2
+    assert [row["finding_ids"] for row in result["plan"]["sections"]] == [
+        [finding_id],
+        [finding_id],
+    ]
+    assert result["plan_raw_responses"] == inner.raw_responses
+    assert result["plan_parsed"] == inner.payloads[1]
+    assert [attempt["status"] for attempt in result["plan_attempts"]] == [
+        "invalid",
+        "accepted",
+    ]
+    assert result["plan_attempts"][0]["raw_response"] == inner.raw_responses[0]
+    assert result["plan_attempts"][0]["parsed_plan"] == inner.payloads[0]
+    assert result["plan_attempts"][0]["errors"][0]["code"] == "unknown_finding_id"
+    assert result["plan_attempts"][1]["raw_response"] == inner.raw_responses[1]
+    assert result["plan_attempts"][1]["parsed_plan"] == inner.payloads[1]
+    repair_request = inner.calls[1]["user"]
+    assert "unknown_finding_id" in repair_request
+    assert "mkt_find:not_a_known_id" in repair_request
+    assert inner.raw_responses[0] in repair_request
+    assert "Return only a corrected strict JSON plan object" in repair_request
+    assert result["model_calls"] == 3
+    assert result["artifact_revision"] == 1
+
+
+def test_plan_repair_invalid_again_holds_with_readable_raw_and_parsed_plan(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+
+    class _InvalidTwiceInner:
+        def __init__(self):
+            self.calls: list[dict] = []
+            self.raw_responses: list[str] = []
+            self.payloads: list[dict] = []
+
+        def __call__(self, request: dict) -> dict:
+            assert dec7_replay.is_plan_request(request)
+            self.calls.append(copy.deepcopy(request))
+            payload = dec7_replay.plan_payload_from_request(request)
+            payload["target_words"] = 10
+            self.payloads.append(copy.deepcopy(payload))
+            response = _valid_response(payload)
+            self.raw_responses.append(
+                response["choices"][0]["message"]["content"]
+            )
+            return response
+
+    inner = _InvalidTwiceInner()
+    transport = _bounded_transport(
+        tmp_path,
+        inner,
+        name="plan-repair-invalid-run.jsonl",
+        max_calls=2,
+    )
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-plan-repair-invalid",
+        model_transport=transport,
+    )
+    assert len(inner.calls) == 2
+    assert transport.call_count == 2
+    assert result["state"] == "held"
+    assert result["refusal_reason"] == "invalid_plan"
+    assert result["refusal_decision"] == "hold"
+    assert result["artifact_revision"] is None
+    assert result["artifact_status"] is None
+    assert result["model_calls"] == 2
+    assert result["plan"]["status"] == "invalid"
+    assert result["plan"]["thesis"]
+    assert result["plan"]["target_words"] == 10
+    assert result["plan"]["errors"][0]["code"] == "target_words_out_of_range"
+    assert result["plan"]["raw_responses"] == inner.raw_responses
+    assert result["plan"]["parsed_plan"] == inner.payloads[1]
+    assert result["plan_raw_responses"] == inner.raw_responses
+    assert result["plan_parsed"] == inner.payloads[1]
+    assert [attempt["status"] for attempt in result["plan_attempts"]] == [
+        "invalid",
+        "invalid",
+    ]
+    assert result["plan_attempts"][1]["errors"][0]["code"] == "target_words_out_of_range"
+    second_request = inner.calls[1]["user"]
+    assert "target_words_out_of_range" in second_request
+    assert inner.raw_responses[0] in second_request
+
+
+def test_plan_decline_records_raw_and_parsed_plan_in_result(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    reason = "No validated finding changes what this reader must decide."
+    raw = json.dumps({"decline": reason})
+
+    class _DeclineInner:
+        def __call__(self, request: dict) -> dict:
+            assert dec7_replay.is_plan_request(request)
+            return {
+                "model": PINNED_MODEL,
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": raw},
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 900,
+                    "completion_tokens": 100,
+                    "total_tokens": 1000,
+                },
+            }
+
+    transport = _bounded_transport(
+        tmp_path, _DeclineInner(), name="plan-decline-record.jsonl"
+    )
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-plan-decline-record",
+        model_transport=transport,
+    )
+    assert result["refusal_reason"] == "plan_declined"
+    assert result["plan"]["status"] == "declined"
+    assert result["plan_raw_responses"] == [raw]
+    assert result["plan_parsed"] == {"decline": reason}
+    assert result["plan_attempts"] == [
+        {
+            "attempt": 1,
+            "status": "declined",
+            "raw_response": raw,
+            "parsed_plan": {"decline": reason},
+            "errors": [],
+        }
+    ]
