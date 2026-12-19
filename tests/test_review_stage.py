@@ -10,7 +10,7 @@ import pytest
 
 from editorial import deliverables
 from editorial.models import Artifact, Brief, Source
-from editorial.providers import quality_report, review_stage
+from editorial.providers import extraction, quality_report, review_stage
 from editorial.providers.review_stage import ReviewStage
 from editorial.providers.voice import Voice
 from editorial.providers.writer import OpenAIWriter
@@ -873,9 +873,10 @@ def test_length_under_is_a_review_issue_without_a_correction_round():
         thesis="Pool reopening depends on inspection.",
     )
 
-    assert result["status"] == "needs_reporting"
-    assert len(result["issues"]) == 1
-    issue = result["issues"][0]
+    assert result["status"] == "reviewed"
+    assert result["issues"] == []
+    assert len(result["style_warnings"]) == 1
+    issue = result["style_warnings"][0]
     assert issue["kind"] == "length_under"
     assert issue["word_count"] == 6
     assert issue["target_words"] == 100
@@ -1065,3 +1066,197 @@ def test_prose_lint_leaves_a_quiet_draft_alone():
         "The agency added that inspections continue through July."
     )
     assert review_stage.prose_lint_issues(_artifact(body=body)) == []
+
+
+def test_saved_run7_regressions_fall_back_to_the_fact_complete_revision():
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parent
+            / "fixtures"
+            / "run7_editorial_review.json"
+        ).read_text(encoding="utf-8")
+    )
+    bodies = fixture["bodies"]
+    pin = fixture["pin"]
+    points = [copy.deepcopy(point) for point in fixture["required_points"]]
+    sources = [Source.model_validate(item) for item in fixture["sources"]]
+    artifact = Artifact.model_validate(fixture["artifact"])
+    artifact.sources = sources
+    artifact.document = deliverables.document_for(artifact)
+    style_line = (
+        "do not remove, add or alter any factual content or attribution; "
+        "only rephrase, merge, split or cut repetition"
+    )
+
+    def body_of(request: dict) -> str:
+        return next(
+            surface["value"]
+            for surface in request["surfaces"]
+            if surface["type"] == "string"
+            and surface["path"].endswith("body_markdown")
+        )
+
+    # The corrected draft dropped every publisher opening, so each point that
+    # requires attribution is now omitted.
+    omitted = {
+        point["id"]
+        for point in points
+        if point.get("attribution_required") is True
+        and (point.get("attribution") or "").split("(")[0].strip().casefold()
+        not in bodies["r2"].casefold()
+    }
+    assert len(omitted) == 9
+
+    extraction_bodies: list[str] = []
+
+    def extraction_transport(request: dict) -> dict:
+        body = body_of(request)
+        extraction_bodies.append(body)
+        if body == bodies["r3"]:
+            raise extraction.ExtractionError(
+                "unchecked_span",
+                "extractor could not place a trailing span",
+                "/body_markdown",
+            )
+        return _extraction_envelope(request)
+
+    review_bodies: list[str] = []
+
+    def review_transport(request: dict) -> dict:
+        body = body_of(request)
+        review_bodies.append(body)
+        assertions = [
+            _assertion_review(
+                request,
+                assertion["id"],
+                "supported",
+                "The cited passage states this.",
+            )
+            for assertion in request["assertions"]
+        ]
+        reviewed = []
+        for point in request["required_points"]:
+            if body == bodies["r2"] and point["id"] in omitted:
+                reviewed.append(
+                    {
+                        "id": point["id"],
+                        "verdict": "omitted",
+                        "reason": "The corrected draft no longer names the source.",
+                        "citations": [],
+                        "copy_spans": [],
+                    }
+                )
+                continue
+            reviewed.append(
+                {"id": point["id"], **_point_present(request, body=body)}
+            )
+        response = {
+            "version": request["version"],
+            "digest": request["digest"],
+            "assertions": assertions,
+            "required_points": reviewed,
+        }
+        return {
+            "raw": json.dumps(response, ensure_ascii=False),
+            "routing": _routing(),
+        }
+
+    correction_bodies = [bodies["r2"], bodies["r3"]]
+    corrections: list[dict] = []
+
+    def write_correction(previous: Artifact, issues: list[dict]):
+        corrections.append(
+            {"artifact": previous, "issues": copy.deepcopy(issues)}
+        )
+        revised = _revise(previous)
+        revised.body_markdown = correction_bodies[len(corrections) - 1]
+        revised.document = deliverables.document_for(revised)
+        return revised, {
+            "stage": "correction",
+            "request_digest": "sha256:" + "4" * 64,
+            "response_digest": "sha256:" + "5" * 64,
+            "usage": {"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30},
+            "finish_reason": "stop",
+            "issue_count": len(issues),
+        }
+
+    def bindings_for(current: Artifact) -> quality_report.QualityBindings:
+        return _bindings(current)
+
+    stage = ReviewStage(
+        pin=pin,
+        required_points=points,
+        extraction_transport=extraction_transport,
+        review_transport=review_transport,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=sources,
+        bindings_factory=bindings_for,
+        max_rounds=2,
+        write_correction=write_correction,
+        target_words=fixture["target_words"],
+        thesis=fixture["thesis"],
+    )
+
+    # The fact-complete first revision is the artifact that ships.
+    assert result["status"] == "reviewed"
+    assert result["artifact"].id == artifact.id
+    assert result["artifact"].revision == 1
+    assert result["artifact"].body_markdown == bodies["r1"]
+    assert result["issues"] == []
+    assert result["report"]["status"] == "facts_complete"
+    warning_kinds = [warning["kind"] for warning in result["style_warnings"]]
+    assert "length_under" in warning_kinds
+    assert "prose_publisher_opening" in warning_kinds
+    assert "prose_name_list" in warning_kinds
+
+    rounds = result["rounds"]
+    assert [row["outcome"] for row in rounds] == [
+        "corrected",
+        "discarded",
+        "discarded",
+    ]
+    assert rounds[0]["status"] == "facts_complete"
+    assert rounds[0]["issue_count"] == 1
+    assert rounds[0]["style_warning_count"] == 6
+    assert rounds[1]["status"] == "needs_edit"
+    assert rounds[1]["discarded_reason"] == "review_regression"
+    assert rounds[1]["retry"] is True
+    assert (
+        rounds[1]["verdict_counts"]["required_points"]["omitted"] == len(omitted)
+    )
+    assert rounds[1]["review"]["response_digest"].startswith("sha256:")
+    assert rounds[2]["status"] == "failed"
+    assert rounds[2]["blockers"] == ["unchecked_span"]
+    assert rounds[2]["discarded_reason"] == "review_failed"
+    assert rounds[2]["review"] is None
+    assert len(rounds[2]["extraction"]) == 2
+    assert all(
+        call["response_digest"] is None for call in rounds[2]["extraction"]
+    )
+
+    # r1, r2, then both r3 attempts: the extraction failure was retried once.
+    assert extraction_bodies == [
+        bodies["r1"],
+        bodies["r2"],
+        bodies["r3"],
+        bodies["r3"],
+    ]
+    assert review_bodies == [bodies["r1"], bodies["r2"]]
+
+    # The style round and its retry were both issued from the fact-complete
+    # revision, and both carried the no-factual-change instruction.
+    assert len(corrections) == 2
+    assert [item["artifact"].id for item in corrections] == [
+        artifact.id,
+        artifact.id,
+    ]
+    assert len(corrections[0]["issues"]) == 6
+    for correction in corrections:
+        for issue in correction["issues"]:
+            assert issue["style_only"] is True
+            assert issue["kind"].startswith("prose_")
+            formatted = ReviewStage.format_issue(issue)
+            assert formatted.startswith("Style correction: ")
+            assert style_line in formatted

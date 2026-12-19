@@ -14,6 +14,20 @@ correction rounds a still-failing draft is held as ``needs_reporting`` with the
 remaining issues. An envelope/protocol/transport failure is ``failed`` and is
 never sent to the writer as a correction.
 
+Facts come first. Only a draft the review finds complete on facts is corrected
+for style, and it gets at most one style-only round; that round is told to
+change no factual content or attribution. Being under the length target is a
+warning, never a correction request.
+
+Every facts-complete revision is ranked (fewest style warnings, then supported
+assertions, then present points, then the earlier round) and remembered. A
+correction whose fresh review regresses against the revision it was issued
+from, or fails structurally, is discarded together with its result and the
+stage resumes from the best facts-complete revision while rounds remain. The
+run therefore never ends worse than its best verified revision: a facts-complete
+revision makes the outcome ``reviewed`` with its residual style warnings, and
+every discarded attempt is recorded with its reason.
+
 Every round records the exact provider request/response digests, usage,
 finish reason and verdict counts; no raw model output or passage text is put
 into those records.
@@ -42,6 +56,8 @@ ALLOWED_FIXES = (
 _OUTCOME_REVIEWED = "reviewed"
 _OUTCOME_NEEDS_REPORTING = "needs_reporting"
 _OUTCOME_FAILED = "failed"
+_OUTCOME_DISCARDED = "discarded"
+_OUTCOME_CORRECTED = "corrected"
 
 
 def _canonical_json(value: Any) -> str:
@@ -586,6 +602,51 @@ def _length_issues(
     ]
 
 
+_STYLE_ONLY_INSTRUCTION = (
+    "do not remove, add or alter any factual content or attribution; "
+    "only rephrase, merge, split or cut repetition"
+)
+
+
+def _blocker_codes(value: Any) -> set[str]:
+    """Blocker codes from a report, a blocker list or a single blocker."""
+    if isinstance(value, str):
+        return {value}
+    blockers = value.get("blockers") if isinstance(value, Mapping) else value
+    codes: set[str] = set()
+    if isinstance(blockers, list):
+        for item in blockers:
+            if isinstance(item, str):
+                codes.add(item)
+            elif isinstance(item, Mapping) and isinstance(item.get("code"), str):
+                codes.add(item["code"])
+    return codes
+
+
+def _best_key(
+    style_warnings: Sequence[Mapping[str, Any]],
+    counts: Mapping[str, Any],
+    round_index: int,
+) -> tuple[int, int, int, int]:
+    assertions = counts.get("assertions") or {}
+    points = counts.get("required_points") or {}
+    return (
+        len(style_warnings),
+        -int(assertions.get("supported", 0)),
+        -int(points.get("present", 0)),
+        round_index,
+    )
+
+
+def _style_only_copy(issues: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    marked: list[dict[str, Any]] = []
+    for issue in issues:
+        copy_issue = copy.deepcopy(dict(issue))
+        copy_issue["style_only"] = True
+        marked.append(copy_issue)
+    return marked
+
+
 class ReviewStage:
     """One configured independent review-and-revise stage."""
 
@@ -656,15 +717,29 @@ class ReviewStage:
 
             return transport
 
-        evaluated = quality_report.evaluate_quality_report(
-            artifact,
-            list(sources),
-            bindings=bindings,
-            required_points=effective_points,
-            pin=self.pin,
-            extraction_transport=wrap("extraction", self.extraction_transport),
-            review_transport=wrap("review", self.review_transport),
-        )
+        def evaluate() -> dict[str, Any]:
+            return quality_report.evaluate_quality_report(
+                artifact,
+                list(sources),
+                bindings=bindings,
+                required_points=effective_points,
+                pin=self.pin,
+                extraction_transport=wrap("extraction", self.extraction_transport),
+                review_transport=wrap("review", self.review_transport),
+            )
+
+        evaluated = evaluate()
+        extraction_attempts = calls["extraction"]
+        if (
+            evaluated["report"].get("status") == quality_report.STATUS_FAILED
+            and "unchecked_span"
+            in _blocker_codes(evaluated["report"].get("blockers"))
+            and len(extraction_attempts) == 1
+            and extraction_attempts[0].get("response_digest") is None
+        ):
+            # A single span the extractor could not place is not a verdict on
+            # the draft: retry this round's extraction once before failing it.
+            evaluated = evaluate()
         report = evaluated["report"]
         review_result = evaluated["review_result"]
         review_request = evaluated["review_request"]
@@ -706,6 +781,7 @@ class ReviewStage:
         required_points: Sequence[Mapping[str, Any]] | None = None,
         target_words: int | None = None,
         thesis: str = "",
+        include_length: bool = True,
     ) -> list[dict[str, Any]]:
         if not isinstance(review_result, Mapping) or not isinstance(
             review_request, Mapping
@@ -888,14 +964,15 @@ class ReviewStage:
                     "allowed_fixes": list(ALLOWED_FIXES),
                 }
             )
-        issues.extend(
-            _length_issues(
-                artifact,
-                target_words=target_words,
-                required_points=effective_points,
-                thesis=thesis,
+        if include_length:
+            issues.extend(
+                _length_issues(
+                    artifact,
+                    target_words=target_words,
+                    required_points=effective_points,
+                    thesis=thesis,
+                )
             )
-        )
         return issues
 
     @staticmethod
@@ -937,6 +1014,8 @@ class ReviewStage:
             lines.append(
                 f"Reviewer reason: {issue.get('reason') or ''}"
             )
+            if issue.get("style_only") is True:
+                lines.append(_STYLE_ONLY_INSTRUCTION)
             return "\n".join(lines)
         if kind in {
             "prose_repeated_phrase",
@@ -951,6 +1030,8 @@ class ReviewStage:
                 "Allowed fixes: "
                 + ", ".join(str(item) for item in (issue.get("allowed_fixes") or []))
             )
+            if issue.get("style_only") is True:
+                lines.append(_STYLE_ONLY_INSTRUCTION)
             return "\n".join(lines)
         if kind in {"required_point_missing", "missing_attribution"}:
             lines.append(
@@ -970,6 +1051,8 @@ class ReviewStage:
         lines.append(
             "Allowed fixes: " + ", ".join(str(item) for item in ALLOWED_FIXES)
         )
+        if issue.get("style_only") is True:
+            lines.append(_STYLE_ONLY_INSTRUCTION)
         return "\n".join(lines)
 
     def run(
@@ -1005,12 +1088,78 @@ class ReviewStage:
             )
         current = artifact
         rounds: list[dict[str, Any]] = []
+        best: dict[str, Any] | None = None
+        pending: dict[str, Any] | None = None
+        retry_used = False
+        style_round_used = False
         final_report: dict[str, Any] | None = None
         final_validation: dict[str, Any] | None = None
         final_review: Any = None
         final_request: Any = None
         final_issues: list[dict[str, Any]] = []
         final_style: list[dict[str, Any]] = []
+
+        def correction_record_default(count: int) -> dict[str, Any]:
+            return {
+                "stage": "correction",
+                "request_digest": None,
+                "response_digest": None,
+                "usage": None,
+                "finish_reason": None,
+                "issue_count": count,
+            }
+
+        def correction_failure(exc: Exception, count: int) -> dict[str, Any]:
+            record = correction_record_default(count)
+            record["error"] = "correction_failed"
+            record["error_type"] = type(exc).__name__
+            record["error_message"] = str(exc)
+            return record
+
+        def apply_correction(
+            previous: Artifact, correction_issues: list[dict[str, Any]]
+        ) -> tuple[Artifact, dict[str, Any]]:
+            corrected = write_correction(previous, correction_issues)
+            if isinstance(corrected, tuple):
+                return corrected
+            return corrected, correction_record_default(len(correction_issues))
+
+        def reviewed_from_best() -> dict[str, Any]:
+            selected = best or {}
+            return {
+                "status": _OUTCOME_REVIEWED,
+                "artifact": selected.get("artifact", current),
+                "report": selected.get("report"),
+                "report_validation": selected.get("report_validation"),
+                "rounds": rounds,
+                "issues": [],
+                "style_warnings": list(selected.get("warnings") or []),
+                "review_result": selected.get("review_result"),
+                "review_request": selected.get("review_request"),
+            }
+
+        def retry_discarded_correction(round_record: dict[str, Any]) -> bool:
+            nonlocal current, retry_used
+            if best is None or pending is None or retry_used:
+                return False
+            if round_record["round"] >= rounds_limit:
+                return False
+            retry_issues = [copy.deepcopy(issue) for issue in pending["issues"]]
+            try:
+                next_artifact, record = apply_correction(
+                    best["artifact"], retry_issues
+                )
+            except Exception as exc:
+                retry_used = True
+                round_record["correction"] = correction_failure(
+                    exc, len(retry_issues)
+                )
+                return False
+            retry_used = True
+            round_record["retry"] = True
+            round_record["correction"] = record
+            current = next_artifact
+            return True
 
         for round_index in range(rounds_limit + 1):
             evaluated = self.evaluate_round(
@@ -1026,12 +1175,8 @@ class ReviewStage:
             counts = _verdict_counts(report)
             calls = evaluated["extraction_calls"]
             rev_calls = evaluated["review_calls"]
-            extraction_call = (
-                calls[0] if len(calls) == 1 else (calls or None)
-            )
-            review_call = (
-                rev_calls[0] if len(rev_calls) == 1 else (rev_calls or None)
-            )
+            extraction_call = calls[0] if len(calls) == 1 else (calls or None)
+            review_call = rev_calls[0] if len(rev_calls) == 1 else (rev_calls or None)
             round_record: dict[str, Any] = {
                 "round": round_index,
                 "status": report.get("status"),
@@ -1042,24 +1187,33 @@ class ReviewStage:
             }
             final_report, final_validation = report, validation
             final_review, final_request = review_result, review_request
+
             if (
                 report.get("status") == quality_report.STATUS_FAILED
                 or validation.get("valid") is not True
             ):
-                round_record["outcome"] = _OUTCOME_FAILED
+                if best is None:
+                    round_record["outcome"] = _OUTCOME_FAILED
+                    rounds.append(round_record)
+                    return {
+                        "status": _OUTCOME_FAILED,
+                        "artifact": current,
+                        "report": report,
+                        "report_validation": validation,
+                        "rounds": rounds,
+                        "issues": [],
+                        "style_warnings": [],
+                        "review_result": review_result,
+                        "review_request": review_request,
+                    }
+                round_record["outcome"] = _OUTCOME_DISCARDED
+                round_record["discarded_reason"] = "review_failed"
                 rounds.append(round_record)
-                return {
-                    "status": _OUTCOME_FAILED,
-                    "artifact": current,
-                    "report": report,
-                    "report_validation": validation,
-                    "rounds": rounds,
-                    "issues": [],
-                    "style_warnings": [],
-                    "review_result": review_result,
-                    "review_request": review_request,
-                }
-            issues = self.issues_from_round(
+                if retry_discarded_correction(round_record):
+                    continue
+                return reviewed_from_best()
+
+            fact_issues = self.issues_from_round(
                 artifact=current,
                 report=report,
                 review_result=review_result,
@@ -1067,56 +1221,82 @@ class ReviewStage:
                 required_points=effective_points,
                 target_words=effective_target,
                 thesis=thesis,
+                include_length=False,
+            )
+            length_issues = _length_issues(
+                current,
+                target_words=effective_target,
+                required_points=effective_points,
+                thesis=thesis,
             )
             style_issues = prose_lint_issues(
                 current,
                 sources=sources,
                 findings=findings,
             )
+            issues = list(fact_issues) + list(length_issues)
+            facts_complete = (
+                report.get("status") == quality_report.STATUS_FACTS_COMPLETE
+            )
             final_issues = issues
             final_style = style_issues
             round_record["issue_count"] = len(issues)
             round_record["style_warning_count"] = len(style_issues)
-            facts_complete = (
-                report.get("status") == quality_report.STATUS_FACTS_COMPLETE
-            )
-            if facts_complete and not issues and not style_issues:
-                round_record["outcome"] = _OUTCOME_REVIEWED
-                rounds.append(round_record)
-                return {
-                    "status": _OUTCOME_REVIEWED,
-                    "artifact": current,
-                    "report": report,
-                    "report_validation": validation,
-                    "rounds": rounds,
-                    "issues": [],
-                    "style_warnings": [],
-                    "review_result": review_result,
-                    "review_request": review_request,
-                }
-            if facts_complete and not issues:
-                if round_index >= rounds_limit:
-                    round_record["outcome"] = _OUTCOME_REVIEWED
-                    round_record["style_warnings"] = len(style_issues)
-                    rounds.append(round_record)
-                    return {
-                        "status": _OUTCOME_REVIEWED,
+
+            if facts_complete:
+                warnings = list(style_issues) + [
+                    issue
+                    for issue in length_issues
+                    if issue.get("kind") == "length_under"
+                ]
+                triggering = list(style_issues) + [
+                    issue
+                    for issue in length_issues
+                    if issue.get("kind") == "length_over"
+                ]
+                candidate_key = _best_key(warnings, counts, round_index)
+                is_better = best is None or candidate_key < best["key"]
+                if is_better:
+                    best = {
                         "artifact": current,
                         "report": report,
                         "report_validation": validation,
-                        "rounds": rounds,
-                        "issues": [],
-                        "style_warnings": style_issues,
                         "review_result": review_result,
                         "review_request": review_request,
+                        "warnings": warnings,
+                        "counts": counts,
+                        "key": candidate_key,
+                        "round": round_index,
                     }
-                correction_issues = style_issues
-            else:
-                if not issues or round_index >= rounds_limit:
-                    round_record["outcome"] = _OUTCOME_NEEDS_REPORTING
+                if not triggering or not is_better:
+                    if not is_better:
+                        round_record["outcome"] = _OUTCOME_DISCARDED
+                        round_record["discarded_reason"] = "review_regression"
+                        rounds.append(round_record)
+                        return reviewed_from_best()
+                    round_record["outcome"] = _OUTCOME_REVIEWED
+                    round_record["style_warnings"] = len(warnings)
+                    rounds.append(round_record)
+                    return reviewed_from_best()
+                if style_round_used or round_index >= rounds_limit:
+                    round_record["outcome"] = _OUTCOME_REVIEWED
+                    round_record["style_warnings"] = len(warnings)
+                    rounds.append(round_record)
+                    return reviewed_from_best()
+                correction_issues = _style_only_copy(triggering)
+                style_round_used = True
+                try:
+                    next_artifact, correction_record = apply_correction(
+                        current, correction_issues
+                    )
+                except Exception as exc:
+                    round_record["outcome"] = _OUTCOME_FAILED
+                    round_record["correction"] = correction_failure(
+                        exc, len(correction_issues)
+                    )
                     rounds.append(round_record)
                     return {
-                        "status": _OUTCOME_NEEDS_REPORTING,
+                        "status": _OUTCOME_FAILED,
                         "artifact": current,
                         "report": report,
                         "report_validation": validation,
@@ -1126,22 +1306,46 @@ class ReviewStage:
                         "review_result": review_result,
                         "review_request": review_request,
                     }
-                correction_issues = issues + style_issues
+                round_record["outcome"] = _OUTCOME_CORRECTED
+                round_record["correction"] = correction_record
+                round_record["style_warnings"] = len(warnings)
+                rounds.append(round_record)
+                pending = {"issues": correction_issues, "from_round": round_index}
+                current = next_artifact
+                continue
+
+            if best is not None:
+                round_record["outcome"] = _OUTCOME_DISCARDED
+                round_record["discarded_reason"] = "review_regression"
+                rounds.append(round_record)
+                if retry_discarded_correction(round_record):
+                    continue
+                return reviewed_from_best()
+
+            if not issues or round_index >= rounds_limit:
+                round_record["outcome"] = _OUTCOME_NEEDS_REPORTING
+                rounds.append(round_record)
+                return {
+                    "status": _OUTCOME_NEEDS_REPORTING,
+                    "artifact": current,
+                    "report": report,
+                    "report_validation": validation,
+                    "rounds": rounds,
+                    "issues": issues,
+                    "style_warnings": style_issues,
+                    "review_result": review_result,
+                    "review_request": review_request,
+                }
+            correction_issues = list(issues) + list(style_issues)
             try:
-                corrected = write_correction(current, correction_issues)
+                next_artifact, correction_record = apply_correction(
+                    current, correction_issues
+                )
             except Exception as exc:
                 round_record["outcome"] = _OUTCOME_FAILED
-                round_record["correction"] = {
-                    "stage": "correction",
-                    "request_digest": None,
-                    "response_digest": None,
-                    "usage": None,
-                    "finish_reason": None,
-                    "issue_count": len(correction_issues),
-                    "error": "correction_failed",
-                    "error_type": type(exc).__name__,
-                    "error_message": str(exc),
-                }
+                round_record["correction"] = correction_failure(
+                    exc, len(correction_issues)
+                )
                 rounds.append(round_record)
                 return {
                     "status": _OUTCOME_FAILED,
@@ -1154,22 +1358,13 @@ class ReviewStage:
                     "review_result": review_result,
                     "review_request": review_request,
                 }
-            if isinstance(corrected, tuple):
-                next_artifact, correction_record = corrected
-            else:
-                next_artifact, correction_record = corrected, {
-                    "stage": "correction",
-                    "request_digest": None,
-                    "response_digest": None,
-                    "usage": None,
-                    "finish_reason": None,
-                    "issue_count": len(correction_issues),
-                }
-            round_record["outcome"] = "corrected"
+            round_record["outcome"] = _OUTCOME_CORRECTED
             round_record["correction"] = correction_record
             rounds.append(round_record)
             current = next_artifact
 
+        if best is not None:
+            return reviewed_from_best()
         return {
             "status": _OUTCOME_NEEDS_REPORTING,
             "artifact": current,

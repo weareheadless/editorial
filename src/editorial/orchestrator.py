@@ -1492,6 +1492,12 @@ class Orchestrator:
                 for row in rounds
                 if isinstance(row, Mapping) and "correction" in row
             ),
+            "discarded": sum(
+                1
+                for row in rounds
+                if isinstance(row, Mapping)
+                and row.get("outcome") == "discarded"
+            ),
         }
         final_artifact.editorial["hold"] = {
             "reason": {
@@ -1519,6 +1525,9 @@ class Orchestrator:
                 extraction=copy.deepcopy(round_record.get("extraction")),
                 review=copy.deepcopy(round_record.get("review")),
                 correction=copy.deepcopy(round_record.get("correction")),
+                discarded=round_record.get("outcome") == "discarded",
+                discarded_reason=round_record.get("discarded_reason"),
+                retry=round_record.get("retry"),
             )
         self._event(
             post,

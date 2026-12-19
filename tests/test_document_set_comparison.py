@@ -1360,7 +1360,7 @@ def test_build_gateway_transports_covers_every_allowed_correction_call(tmp_path)
     assert transports["budget"].allocations["writer"] == writer.approved_ceiling_units
     expected_allocations = {
         "writer": plan["stages"]["writer"]["ceiling_units"] * 5,
-        "extraction": plan["stages"]["extraction"]["ceiling_units"] * 3,
+        "extraction": plan["stages"]["extraction"]["ceiling_units"] * 6,
         "review": plan["stages"]["review"]["ceiling_units"] * 3,
         "document_set_coverage": plan["stages"]["document_set_coverage"]["ceiling_units"],
     }

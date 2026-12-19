@@ -3149,7 +3149,8 @@ def build_gateway_transports(
     writer_calls = review_stage_calls + 2
     stage_calls = {
         "writer": writer_calls,
-        "extraction": review_stage_calls,
+        # One extraction retry is allowed per round for an unchecked span.
+        "extraction": review_stage_calls * 2,
         "review": review_stage_calls,
         "document_set_coverage": 1,
     }
