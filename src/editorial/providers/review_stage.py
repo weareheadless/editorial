@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from typing import Any, Callable, Mapping, Sequence
 
 from ..models import Artifact, Source
@@ -202,6 +203,344 @@ def _unique(values: Sequence[Any]) -> list[Any]:
     return result
 
 
+# -- deterministic prose lint ------------------------------------------------
+#
+# These checks are style, not fact. They run on every draft, they go back to the
+# writer with the fact issues in the same correction, and they never decide
+# whether a facts-complete draft is reviewed: residual lint is recorded as
+# ``style_warnings`` and the review passes.
+
+_WORD_RE = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)?", re.UNICODE)
+_NAME_RE = re.compile(r"[^\W_]+(?:['\u2019.-][^\W_]+)*", re.UNICODE)
+_SENTENCE_RE = re.compile(
+    r"(?<=[.!?])\s+(?=[A-Z\u00c1\u00c9\u00cd\u00d3\u00da\u00d1\u00dc0-9\"\u201c'(\[\u00bf\u00a1])"
+)
+_PHRASE_MIN_WORDS = 4
+_PHRASE_MAX_WORDS = 8
+_PHRASE_MIN_REPEATS = 3
+_PHRASE_MAX_ISSUES = 5
+_PUBLISHER_OPENINGS_MAX = 2
+_PARAGRAPH_MAX_WORDS = 170
+_NAME_LIST_MAX = 8
+_NAME_LIST_MAX_ISSUES = 5
+
+_NAME_STOPWORDS = frozenset(
+    """
+    the a an and or but if when while as at by for from in into of on onto
+    over under to with within without after before between during since
+    until about above across against along among around behind below beneath
+    beside beyond despite except inside near off out outside past per through
+    toward towards upon via
+    it its they them their theirs he him his she her hers we us our ours
+    i me my mine you your yours this that these those there here who whom
+    whose which what where why how
+    is are was were be been being am do does did done has have had having
+    can could may might must shall should will would
+    not no nor so yet still also however meanwhile according report reports
+    reported reports says said say stating noted noting added adding
+    one two three four five six seven eight nine ten
+    january february march april may june july august september october
+    november december monday tuesday wednesday thursday friday saturday sunday
+    mr mrs ms miss dr prof president governor mayor
+    """.split()
+)
+
+
+def _word_tokens(text: str) -> list[str]:
+    return [token.casefold() for token in _WORD_RE.findall(text or "")]
+
+
+def _paragraphs(body: str) -> list[str]:
+    blocks = re.split(r"\n[ \t]*\n", body or "")
+    result: list[str] = []
+    for block in blocks:
+        text = block.strip()
+        if not text or text.startswith("#"):
+            continue
+        result.append(text)
+    return result
+
+
+def _sentences_of(text: str) -> list[str]:
+    return [part.strip() for part in _SENTENCE_RE.split(text or "") if part.strip()]
+
+
+def _body_sentences(body: str) -> list[str]:
+    sentences: list[str] = []
+    for paragraph in _paragraphs(body):
+        sentences.extend(_sentences_of(paragraph))
+    return sentences
+
+
+def _normalized_name(value: Any) -> str:
+    text = re.sub(r"[^\w\s'\u2019.-]", " ", str(value or "").casefold())
+    return " ".join(text.split())
+
+
+def _finding_origins(findings: Sequence[Any]) -> set[str]:
+    origins: set[str] = set()
+    for item in findings or ():
+        if isinstance(item, Mapping):
+            attribution = item.get("attribution") or ""
+            support = item.get("support") or ()
+        else:
+            attribution = getattr(item, "attribution", "") or ""
+            support = getattr(item, "support", ()) or ()
+        key = _normalized_name(attribution)
+        if key:
+            origins.add(key)
+        for row in support:
+            origin = (
+                row.get("origin")
+                if isinstance(row, Mapping)
+                else getattr(row, "origin", "")
+            )
+            key = _normalized_name(origin)
+            if key:
+                origins.add(key)
+    return origins
+
+
+def _prose_issue(
+    kind: str,
+    *,
+    sentence: str,
+    reason: str,
+    allowed_fixes: Sequence[str],
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "id": kind,
+        "ids": [kind],
+        "sentence": sentence,
+        "path": "/body_markdown",
+        "paths": ["/body_markdown"],
+        "reason": reason,
+        "reasons": [reason],
+        "cited_passage_literal": "",
+        "cited_passage_literals": [],
+        "citations": [],
+        "allowed_fixes": list(allowed_fixes),
+        "style": True,
+    }
+
+
+def _repeated_phrase_issues(body: str) -> list[dict[str, Any]]:
+    tokens = _word_tokens(body)
+    if len(tokens) < _PHRASE_MIN_WORDS:
+        return []
+    counts: dict[tuple[str, ...], int] = {}
+    for length in range(_PHRASE_MIN_WORDS, _PHRASE_MAX_WORDS + 1):
+        for start in range(len(tokens) - length + 1):
+            gram = tuple(tokens[start : start + length])
+            counts[gram] = counts.get(gram, 0) + 1
+    repeated = {
+        gram: count for gram, count in counts.items() if count >= _PHRASE_MIN_REPEATS
+    }
+    if not repeated:
+        return []
+
+    def contained(shorter: tuple[str, ...], longer: tuple[str, ...]) -> bool:
+        span = len(shorter)
+        return any(
+            longer[start : start + span] == shorter
+            for start in range(len(longer) - span + 1)
+        )
+
+    maximal = [
+        gram
+        for gram in repeated
+        if not any(
+            len(other) > len(gram) and contained(gram, other) for other in repeated
+        )
+    ]
+    sentences = _body_sentences(body)
+    sentence_tokens = [(sentence, _word_tokens(sentence)) for sentence in sentences]
+    issues: list[dict[str, Any]] = []
+    for gram in sorted(maximal, key=lambda item: (-repeated[item], -len(item), item))[
+        :_PHRASE_MAX_ISSUES
+    ]:
+        sentence = ""
+        for text, toks in sentence_tokens:
+            width = len(gram)
+            if any(
+                tuple(toks[start : start + width]) == gram
+                for start in range(max(0, len(toks) - width + 1))
+            ):
+                sentence = text
+                break
+        phrase = " ".join(gram)
+        issues.append(
+            _prose_issue(
+                "prose_repeated_phrase",
+                sentence=sentence,
+                reason=(
+                    f'the phrase "{phrase}" appears {repeated[gram]} times; '
+                    "say it once and vary the wording elsewhere"
+                ),
+                allowed_fixes=("vary the wording", "delete the repetition"),
+            )
+        )
+    return issues
+
+
+def _publisher_opening_issues(
+    body: str,
+    *,
+    sources: Sequence[Source],
+    findings: Sequence[Any],
+) -> list[dict[str, Any]]:
+    origins = _finding_origins(findings)
+    publishers: list[tuple[str, list[str]]] = []
+    seen: set[str] = set()
+    for source in sources or ():
+        publisher = " ".join(str(getattr(source, "publisher", "") or "").split())
+        key = _normalized_name(publisher)
+        if not publisher or not key or key in seen or key in origins:
+            continue
+        tokens = _word_tokens(publisher)
+        if not tokens:
+            continue
+        seen.add(key)
+        publishers.append((publisher, tokens))
+    if not publishers:
+        return []
+    flagged: list[tuple[str, str]] = []
+    for sentence in _body_sentences(body):
+        tokens = _word_tokens(sentence)
+        for publisher, publisher_tokens in publishers:
+            width = len(publisher_tokens)
+            if tokens[:width] == publisher_tokens:
+                flagged.append((publisher, sentence))
+                break
+    if len(flagged) <= _PUBLISHER_OPENINGS_MAX:
+        return []
+    names: list[str] = []
+    for publisher, _sentence in flagged:
+        if publisher not in names:
+            names.append(publisher)
+    return [
+        _prose_issue(
+            "prose_publisher_opening",
+            sentence=flagged[0][1],
+            reason=(
+                f"{len(flagged)} sentences open with a publisher name "
+                f"({', '.join(names)}); name the party the fact comes from "
+                "instead of the publisher reporting it"
+            ),
+            allowed_fixes=("name the origin of the fact", "attribute to the party that said it"),
+        )
+    ]
+
+
+def _long_paragraph_issues(body: str) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    for paragraph in _paragraphs(body):
+        words = len(_word_tokens(paragraph))
+        if words <= _PARAGRAPH_MAX_WORDS:
+            continue
+        sentences = _sentences_of(paragraph)
+        lead = sentences[0] if sentences else paragraph
+        if len(lead) > 240:
+            lead = lead[:240].rstrip() + "\u2026"
+        issues.append(
+            _prose_issue(
+                "prose_long_paragraph",
+                sentence=lead,
+                reason=(
+                    f"paragraph is {words} words; split it and cut the least "
+                    f"decision-relevant detail (limit {_PARAGRAPH_MAX_WORDS})"
+                ),
+                allowed_fixes=("split the paragraph", "cut the least decision-relevant detail"),
+            )
+        )
+    return issues
+
+
+_NAME_GAP_SPLIT = re.compile(r"[-,;:.!?()\[\]\"\u201c\u201d\u2014\u2013]")
+
+
+def _is_name_token(sentence: str, match: "re.Match[str]") -> bool:
+    token = match.group(0)
+    return (
+        match.start() > 0
+        and token[:1].isupper()
+        and token.casefold() not in _NAME_STOPWORDS
+        and any(char.isalpha() for char in token)
+    )
+
+
+def _name_snippet(sentence: str, segment: list["re.Match[str]"]) -> str:
+    """The readable part of one name-bearing run, from its first name token."""
+    first = next(
+        (index for index, match in enumerate(segment) if _is_name_token(sentence, match)),
+        None,
+    )
+    if first is None:
+        return ""
+    shown = segment[first : first + 4]
+    return " ".join(match.group(0) for match in shown)
+
+
+def _name_list_issues(body: str) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    for sentence in _body_sentences(body):
+        matches = list(_NAME_RE.finditer(sentence))
+        names = [match.group(0) for match in matches if _is_name_token(sentence, match)]
+        if len(names) <= _NAME_LIST_MAX:
+            continue
+        segments: list[list["re.Match[str]"]] = []
+        previous_end = 0
+        for match in matches:
+            gap = sentence[previous_end : match.start()]
+            if segments and _NAME_GAP_SPLIT.search(gap):
+                segments.append([])
+            elif not segments:
+                segments.append([])
+            segments[-1].append(match)
+            previous_end = match.end()
+        shown_names: list[str] = []
+        for segment in segments:
+            snippet = _name_snippet(sentence, segment)
+            if snippet:
+                shown_names.append(snippet)
+            if len(shown_names) >= 3:
+                break
+        shown = ", ".join(shown_names)
+        issues.append(
+            _prose_issue(
+                "prose_name_list",
+                sentence=sentence,
+                reason=(
+                    f"sentence lists {len(names)} proper names ({shown}, and more); "
+                    "compress the list to a count plus the two or three names that matter"
+                ),
+                allowed_fixes=("compress to a count plus the names that matter",),
+            )
+        )
+        if len(issues) >= _NAME_LIST_MAX_ISSUES:
+            break
+    return issues
+
+
+def prose_lint_issues(
+    artifact: Artifact,
+    *,
+    sources: Sequence[Source] = (),
+    findings: Sequence[Any] = (),
+) -> list[dict[str, Any]]:
+    """Deterministic style issues for one draft; nothing here inspects a source."""
+    body = artifact.body_markdown or ""
+    issues: list[dict[str, Any]] = []
+    issues.extend(_repeated_phrase_issues(body))
+    issues.extend(
+        _publisher_opening_issues(body, sources=sources, findings=findings)
+    )
+    issues.extend(_long_paragraph_issues(body))
+    issues.extend(_name_list_issues(body))
+    return issues
+
+
 def _length_issues(
     artifact: Artifact,
     *,
@@ -212,14 +551,14 @@ def _length_issues(
     if target_words is None or type(target_words) is not int or target_words <= 0:
         return []
     words = int(artifact.word_count())
-    low = target_words * 0.9
-    high = target_words * 1.1
+    low = target_words * 0.85
+    high = target_words * 1.15
     if low <= words <= high:
         return []
     kind = "length_over" if words > high else "length_under"
     reason = (
         f"draft is {words} words against a target of {target_words} words "
-        f"(10% tolerance)"
+        f"(15% tolerance)"
     )
     return [
         {
@@ -233,7 +572,7 @@ def _length_issues(
             "reasons": [reason],
             "word_count": words,
             "target_words": target_words,
-            "tolerance": 0.1,
+            "tolerance": 0.15,
             "thesis": thesis,
             "required_points": [
                 str(point.get("description") or point.get("id") or "")
@@ -575,7 +914,7 @@ class ReviewStage:
             if kind == "length_over":
                 instruction = (
                     f"Length correction: the draft is {words} words against a "
-                    f"target of {target} words (10% tolerance). "
+                    f"target of {target} words (15% tolerance). "
                     f"Write cut to {target} words: keep the thesis and every "
                     "required point, compress lists into compact references, "
                     "and drop the least decision-relevant detail. Do not add "
@@ -584,7 +923,7 @@ class ReviewStage:
             else:
                 instruction = (
                     f"Length correction: the draft is {words} words against a "
-                    f"target of {target} words (10% tolerance). "
+                    f"target of {target} words (15% tolerance). "
                     f"Write to about {target} words: keep the thesis and every "
                     "required point, develop decision-relevant specifics "
                     "already in the reporting, and do not add unsupported "
@@ -597,6 +936,20 @@ class ReviewStage:
                 lines.append("Required points to keep: " + " | ".join(required))
             lines.append(
                 f"Reviewer reason: {issue.get('reason') or ''}"
+            )
+            return "\n".join(lines)
+        if kind in {
+            "prose_repeated_phrase",
+            "prose_publisher_opening",
+            "prose_long_paragraph",
+            "prose_name_list",
+        }:
+            lines.append("Style correction: " + str(issue.get("reason") or ""))
+            if issue.get("sentence"):
+                lines.append("Flagged sentence: " + str(issue["sentence"]))
+            lines.append(
+                "Allowed fixes: "
+                + ", ".join(str(item) for item in (issue.get("allowed_fixes") or []))
             )
             return "\n".join(lines)
         if kind in {"required_point_missing", "missing_attribution"}:
@@ -633,6 +986,7 @@ class ReviewStage:
         required_points: Sequence[Mapping[str, Any]] | None = None,
         target_words: int | None = None,
         thesis: str = "",
+        findings: Sequence[Any] = (),
     ) -> dict[str, Any]:
         rounds_limit = max(0, int(max_rounds))
         effective_points = (
@@ -656,6 +1010,7 @@ class ReviewStage:
         final_review: Any = None
         final_request: Any = None
         final_issues: list[dict[str, Any]] = []
+        final_style: list[dict[str, Any]] = []
 
         for round_index in range(rounds_limit + 1):
             evaluated = self.evaluate_round(
@@ -700,6 +1055,7 @@ class ReviewStage:
                     "report_validation": validation,
                     "rounds": rounds,
                     "issues": [],
+                    "style_warnings": [],
                     "review_result": review_result,
                     "review_request": review_request,
                 }
@@ -712,9 +1068,19 @@ class ReviewStage:
                 target_words=effective_target,
                 thesis=thesis,
             )
+            style_issues = prose_lint_issues(
+                current,
+                sources=sources,
+                findings=findings,
+            )
             final_issues = issues
+            final_style = style_issues
             round_record["issue_count"] = len(issues)
-            if report.get("status") == quality_report.STATUS_FACTS_COMPLETE and not issues:
+            round_record["style_warning_count"] = len(style_issues)
+            facts_complete = (
+                report.get("status") == quality_report.STATUS_FACTS_COMPLETE
+            )
+            if facts_complete and not issues and not style_issues:
                 round_record["outcome"] = _OUTCOME_REVIEWED
                 rounds.append(round_record)
                 return {
@@ -724,24 +1090,45 @@ class ReviewStage:
                     "report_validation": validation,
                     "rounds": rounds,
                     "issues": [],
+                    "style_warnings": [],
                     "review_result": review_result,
                     "review_request": review_request,
                 }
-            if not issues or round_index >= rounds_limit:
-                round_record["outcome"] = _OUTCOME_NEEDS_REPORTING
-                rounds.append(round_record)
-                return {
-                    "status": _OUTCOME_NEEDS_REPORTING,
-                    "artifact": current,
-                    "report": report,
-                    "report_validation": validation,
-                    "rounds": rounds,
-                    "issues": issues,
-                    "review_result": review_result,
-                    "review_request": review_request,
-                }
+            if facts_complete and not issues:
+                if round_index >= rounds_limit:
+                    round_record["outcome"] = _OUTCOME_REVIEWED
+                    round_record["style_warnings"] = len(style_issues)
+                    rounds.append(round_record)
+                    return {
+                        "status": _OUTCOME_REVIEWED,
+                        "artifact": current,
+                        "report": report,
+                        "report_validation": validation,
+                        "rounds": rounds,
+                        "issues": [],
+                        "style_warnings": style_issues,
+                        "review_result": review_result,
+                        "review_request": review_request,
+                    }
+                correction_issues = style_issues
+            else:
+                if not issues or round_index >= rounds_limit:
+                    round_record["outcome"] = _OUTCOME_NEEDS_REPORTING
+                    rounds.append(round_record)
+                    return {
+                        "status": _OUTCOME_NEEDS_REPORTING,
+                        "artifact": current,
+                        "report": report,
+                        "report_validation": validation,
+                        "rounds": rounds,
+                        "issues": issues,
+                        "style_warnings": style_issues,
+                        "review_result": review_result,
+                        "review_request": review_request,
+                    }
+                correction_issues = issues + style_issues
             try:
-                corrected = write_correction(current, issues)
+                corrected = write_correction(current, correction_issues)
             except Exception as exc:
                 round_record["outcome"] = _OUTCOME_FAILED
                 round_record["correction"] = {
@@ -750,7 +1137,7 @@ class ReviewStage:
                     "response_digest": None,
                     "usage": None,
                     "finish_reason": None,
-                    "issue_count": len(issues),
+                    "issue_count": len(correction_issues),
                     "error": "correction_failed",
                     "error_type": type(exc).__name__,
                     "error_message": str(exc),
@@ -763,6 +1150,7 @@ class ReviewStage:
                     "report_validation": validation,
                     "rounds": rounds,
                     "issues": issues,
+                    "style_warnings": style_issues,
                     "review_result": review_result,
                     "review_request": review_request,
                 }
@@ -775,7 +1163,7 @@ class ReviewStage:
                     "response_digest": None,
                     "usage": None,
                     "finish_reason": None,
-                    "issue_count": len(issues),
+                    "issue_count": len(correction_issues),
                 }
             round_record["outcome"] = "corrected"
             round_record["correction"] = correction_record
@@ -789,6 +1177,7 @@ class ReviewStage:
             "report_validation": final_validation,
             "rounds": rounds,
             "issues": final_issues,
+            "style_warnings": final_style,
             "review_result": final_review,
             "review_request": final_request,
         }
@@ -797,5 +1186,6 @@ class ReviewStage:
 __all__ = [
     "ALLOWED_FIXES",
     "ReviewStage",
+    "prose_lint_issues",
     "writer_call_record",
 ]

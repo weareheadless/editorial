@@ -511,8 +511,15 @@ def test_saved_run4c_editorial_b_review_round_has_exactly_two_deduped_sentences(
 
     assert result["status"] == "needs_reporting"
     assert len(corrections) == 1
-    issues = corrections[0]
+    # The correction carries the round's fact issues and, in the same pass, any
+    # deterministic style issues the lint finds in this saved draft.
+    style_issues = [
+        issue for issue in corrections[0] if issue.get("style") is True
+    ]
+    issues = [issue for issue in corrections[0] if not issue.get("style")]
     assert len(issues) == 2
+    assert style_issues
+    assert all(issue["kind"].startswith("prose_") for issue in style_issues)
     sentences = [issue["sentence"] for issue in issues]
     assert sentences == [
         "La Jornada reported that the state environmental prosecutor, the PPA of Quintana Roo, closed Aldea Mayab on December 3, 2026.",
@@ -725,16 +732,26 @@ def test_saved_run5_review_reaches_writer_correction_and_ends_needs_reporting():
     assert result["rounds"][0]["issue_count"] == 1
     correction = result["rounds"][0]["correction"]
     assert correction["stage"] == "correction"
-    assert correction["issue_count"] == 1
+    assert result["rounds"][0]["style_warning_count"] > 0
+    assert correction["issue_count"] == 1 + result["rounds"][0]["style_warning_count"]
     assert correction["request_digest"].startswith("sha256:")
     assert correction["response_digest"].startswith("sha256:")
     assert "error_type" not in correction
     assert "error_message" not in correction
     assert len(seen_issues) == 1
-    assert seen_issues[0][0]["kind"] in {
+    fact_issues = [issue for issue in seen_issues[0] if not issue.get("style")]
+    style_issues = [issue for issue in seen_issues[0] if issue.get("style")]
+    assert len(fact_issues) == 1
+    assert fact_issues[0]["kind"] in {
         "required_point_missing",
         "missing_attribution",
     }
+    assert style_issues
+    assert all(issue["kind"].startswith("prose_") for issue in style_issues)
+    assert all(
+        ReviewStage.format_issue(issue).startswith("Style correction: ")
+        for issue in style_issues
+    )
     assert len(writer_transport.calls) == 1
     writer_request = writer_transport.calls[0]
     assert "Flagged sentence:" in writer_request["user"]
@@ -808,16 +825,16 @@ def test_length_over_is_a_review_issue_and_correction_requests_a_cut():
 
     assert result["status"] == "reviewed"
     assert len(corrections) == 1
-    issues = corrections[0]["issues"]
+    issues = [issue for issue in corrections[0]["issues"] if not issue.get("style")]
     assert len(issues) == 1
     issue = issues[0]
     assert issue["kind"] == "length_over"
     assert issue["word_count"] == 120
     assert issue["target_words"] == 20
-    assert issue["tolerance"] == 0.1
+    assert issue["tolerance"] == 0.15
     assert issue["thesis"] == "Pool reopening depends on inspection."
     assert issue["required_points"] == ["State when the pool may reopen."]
-    assert "120 words against a target of 20 words (10% tolerance)" in issue["reason"]
+    assert "120 words against a target of 20 words (15% tolerance)" in issue["reason"]
     formatted = ReviewStage.format_issue(issue)
     assert "Write cut to 20 words" in formatted
     assert "keep the thesis and every required point" in formatted
@@ -950,3 +967,101 @@ def test_per_run_required_points_from_plan_override_stage_defaults():
     assert len(review.calls) == 1
     assert review.calls[0]["required_points"] == plan_points
     assert review.calls[0]["required_points"] != POINTS
+
+
+def test_saved_run6_draft_reports_repeated_phrase_publisher_openings_and_name_list():
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parent / "fixtures" / "run6_draft_en.json"
+        ).read_text(encoding="utf-8")
+    )
+    draft = fixture["drafts"][0]
+    assert draft["status"] == "held"
+    sources = [
+        Source(id=f"src_run6_{index}", publisher=publisher)
+        for index, publisher in enumerate(fixture["publishers"])
+    ]
+    artifact = _artifact(body=draft["body_markdown"]).model_copy(
+        update={"id": draft["id"], "sources": sources}
+    )
+
+    issues = review_stage.prose_lint_issues(artifact, sources=sources, findings=[])
+
+    kinds = [issue["kind"] for issue in issues]
+    assert "prose_repeated_phrase" in kinds
+    assert "prose_publisher_opening" in kinds
+    assert "prose_name_list" in kinds
+    repeated = [
+        issue["reason"] for issue in issues if issue["kind"] == "prose_repeated_phrase"
+    ]
+    assert any("in the material i reviewed" in reason for reason in repeated)
+    openings = next(
+        issue for issue in issues if issue["kind"] == "prose_publisher_opening"
+    )
+    assert "sentences open with a publisher name" in openings["reason"]
+    assert "La Jornada" in openings["reason"]
+    assert "PorEsto!" in openings["reason"]
+    name_lists = [
+        issue["reason"] for issue in issues if issue["kind"] == "prose_name_list"
+    ]
+    assert any("21 proper names" in reason for reason in name_lists)
+    for issue in issues:
+        assert issue["style"] is True
+        assert issue["paths"] == ["/body_markdown"]
+        assert issue["cited_passage_literals"] == []
+        assert issue["citations"] == []
+
+
+def test_facts_complete_draft_with_only_style_issues_is_reviewed_with_warnings():
+    body = " ".join(["The pool may reopen in June."] * 4)
+    artifact = _artifact(body=body)
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request,
+            verdict="supported",
+            reason="The cited passage states the point.",
+            point=_point_present(request, body=body),
+        )
+    )
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=POINTS,
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=0,
+        write_correction=lambda previous, issues: _revise(previous),
+    )
+
+    assert result["status"] == "reviewed"
+    assert result["issues"] == []
+    warnings = result["style_warnings"]
+    assert warnings
+    assert {warning["kind"] for warning in warnings} == {"prose_repeated_phrase"}
+    assert any("the pool may reopen in june" in warning["reason"] for warning in warnings)
+    assert result["rounds"][-1]["outcome"] == "reviewed"
+    assert result["rounds"][-1]["style_warnings"] == len(warnings)
+
+
+def test_prose_lint_flags_a_paragraph_over_the_word_limit():
+    words = [f"term{index}x" for index in range(180)]
+    body = " ".join(words[:90]) + ". " + " ".join(words[90:]) + "."
+    issues = review_stage.prose_lint_issues(_artifact(body=body))
+    kinds = [issue["kind"] for issue in issues]
+    assert kinds == ["prose_long_paragraph"]
+    assert "180 words" in issues[0]["reason"]
+    assert issues[0]["sentence"].startswith("term0x")
+
+
+def test_prose_lint_leaves_a_quiet_draft_alone():
+    body = (
+        "The pool may reopen in June, the state water agency said.\n\n"
+        "Residents should confirm the notice before paying a fee.\n\n"
+        "The agency added that inspections continue through July."
+    )
+    assert review_stage.prose_lint_issues(_artifact(body=body)) == []

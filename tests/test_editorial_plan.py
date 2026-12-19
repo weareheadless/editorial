@@ -71,6 +71,7 @@ def _plan(**overrides):
                 "finding_ids": ["f_fee"],
                 "keep": "GBP 56 per day from 1 May 2027",
                 "illustrative_finding_id": "f_fee",
+                "word_budget": 480,
             },
             {
                 "purpose": "State the ended charge",
@@ -78,6 +79,7 @@ def _plan(**overrides):
                 "finding_ids": ["f_waste"],
                 "keep": "The weekly waste-handling charge ends on 1 May 2027",
                 "illustrative_finding_id": None,
+                "word_budget": 320,
             },
         ],
         "excluded": [
@@ -233,6 +235,153 @@ def test_finding_cannot_be_both_included_and_excluded():
     with pytest.raises(PlanValidationError) as caught:
         validate_plan(data, findings=FINDINGS, min_words=350, max_words=1600)
     assert caught.value.code == "finding_both_included_and_excluded"
+
+
+def test_section_word_budgets_must_sum_to_target_within_ten_percent():
+    plan = validate_plan(
+        _plan(),
+        findings=FINDINGS,
+        min_words=350,
+        max_words=1600,
+    )
+    assert [row["word_budget"] for row in plan["sections"]] == [480, 320]
+    assert sum(row["word_budget"] for row in plan["sections"]) == plan["target_words"]
+
+    for low, high, accepted in (
+        (400, 320, True),  # 720, exactly -10%
+        (399, 320, False),  # 719, just outside
+        (560, 320, True),  # 880, exactly +10%
+        (561, 320, False),  # 881, just outside
+    ):
+        data = _plan()
+        data["sections"][0]["word_budget"] = low
+        data["sections"][1]["word_budget"] = high
+        if accepted:
+            assert validate_plan(
+                data, findings=FINDINGS, min_words=350, max_words=1600
+            )["status"] == "accepted"
+        else:
+            with pytest.raises(PlanValidationError) as caught:
+                validate_plan(data, findings=FINDINGS, min_words=350, max_words=1600)
+            assert caught.value.code == "section_budget_mismatch"
+            assert caught.value.refs == ("sections", "target_words")
+
+    for bad in (0, -100, "480", 480.5, True, None):
+        data = _plan()
+        if bad is None:
+            data["sections"][0].pop("word_budget")
+        else:
+            data["sections"][0]["word_budget"] = bad
+        with pytest.raises(PlanValidationError) as caught:
+            validate_plan(data, findings=FINDINGS, min_words=350, max_words=1600)
+        assert caught.value.code in {
+            "invalid_section_word_budget",
+            "invalid_section",
+        }
+
+
+PLACE_FINDINGS = [
+    {
+        "finding_id": "f_place",
+        "statement": "The inner district berth fee rises to GBP 56 per day.",
+        "what_changed": "The daily fee rises.",
+        "affected_segments": ["licensed operators"],
+        "attribution_required": False,
+        "attribution": "",
+    },
+    {
+        "finding_id": "f_far",
+        "statement": "A distant harbour published a new timetable.",
+        "what_changed": "The timetable changed.",
+        "affected_segments": ["shipping lines"],
+        "attribution_required": False,
+        "attribution": "",
+    },
+]
+
+
+def _place_plan(*, lead: str, second: str) -> dict:
+    return {
+        "thesis": "The district fee change is what this reader must plan around.",
+        "patterns": [
+            {"rule": "Only the district fee changes the budget.", "finding_ids": ["f_place"]}
+        ],
+        "sections": [
+            {
+                "purpose": "Lead with the district change",
+                "reader_decision": "Decide the daily budget line",
+                "finding_ids": [lead],
+                "keep": "Keep the district fee figure.",
+                "illustrative_finding_id": lead,
+                "word_budget": 400,
+            },
+            {
+                "purpose": "Second section",
+                "reader_decision": "Decide whether to check the timetable",
+                "finding_ids": [second],
+                "keep": "Keep the timetable change.",
+                "illustrative_finding_id": None,
+                "word_budget": 400,
+            },
+        ],
+        "excluded": [],
+        "target_words": 800,
+    }
+
+
+def test_lead_section_must_use_the_finding_about_the_readers_place():
+    reader = {
+        "who": "small licensed operators",
+        "place": "the inner district",
+        "decision": "whether to re-budget daily charges",
+    }
+    plan = validate_plan(
+        _place_plan(lead="f_place", second="f_far"),
+        findings=PLACE_FINDINGS,
+        min_words=350,
+        max_words=1600,
+        reader=reader,
+    )
+    assert plan["sections"][0]["finding_ids"] == ["f_place"]
+
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(
+            _place_plan(lead="f_far", second="f_place"),
+            findings=PLACE_FINDINGS,
+            min_words=350,
+            max_words=1600,
+            reader=reader,
+        )
+    assert caught.value.code == "lead_section_not_place_relevant"
+    assert caught.value.refs == ("f_place",)
+    assert "the inner district" in caught.value.detail
+
+    # No finding concerns the reader's place: nothing to lead with.
+    assert validate_plan(
+        _place_plan(lead="f_far", second="f_place"),
+        findings=PLACE_FINDINGS,
+        min_words=350,
+        max_words=1600,
+        reader={"who": "", "place": "a coastal city", "decision": ""},
+    )["status"] == "accepted"
+
+
+def test_plan_context_and_prompt_carry_section_budgets_and_ranking_rules():
+    plan = validate_plan(
+        _plan(),
+        findings=FINDINGS,
+        min_words=350,
+        max_words=1600,
+    )
+    action = commissioning.apply_plan_to_brief(_brief(), plan).requirements.action
+    assert '"word_budget": 480' in action
+    assert '"word_budget": 320' in action
+
+    prompt = build_plan_prompt(brief=_brief(), findings=FINDINGS, analysis=None)
+    assert '"word_budget"' in prompt
+    assert "sum to target_words within 10%" in prompt
+    assert "reader's place" in prompt
+    assert "for a reader in the inner district" in prompt
 
 
 def test_target_words_outside_policy_range_is_rejected():
@@ -405,6 +554,8 @@ def test_plan_prompt_and_preview_are_generic_and_use_reader_and_demand():
 
 def test_finding_can_serve_more_than_one_section_and_keep_merges_for_point():
     data = _plan()
+    data["sections"][0]["word_budget"] = 400
+    data["sections"][1]["word_budget"] = 300
     data["sections"].append(
         {
             "purpose": "Show what the fee change means for the annual budget",
@@ -412,6 +563,7 @@ def test_finding_can_serve_more_than_one_section_and_keep_merges_for_point():
             "finding_ids": ["f_fee"],
             "keep": "Budget the GBP 56 daily fee across the 2027 season",
             "illustrative_finding_id": None,
+            "word_budget": 100,
         }
     )
     plan = validate_plan(
@@ -472,6 +624,7 @@ def test_run6_duplicate_section_finding_regression_is_accepted():
                 "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
                 "keep": "The permit rule changed in 2027.",
                 "illustrative_finding_id": "mkt_find:6814a5a3b1e815f87829fab4",
+                "word_budget": 400,
             },
             {
                 "purpose": "Turn the change into a buyer check",
@@ -479,6 +632,7 @@ def test_run6_duplicate_section_finding_regression_is_accepted():
                 "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
                 "keep": "Check the permit rule before paying a deposit.",
                 "illustrative_finding_id": None,
+                "word_budget": 400,
             },
         ],
         "excluded": [],
@@ -604,6 +758,7 @@ def test_run6_duplicate_section_plan_replays_through_fake_transport():
                 "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
                 "keep": "The permit rule changed in 2027.",
                 "illustrative_finding_id": "mkt_find:6814a5a3b1e815f87829fab4",
+                "word_budget": 400,
             },
             {
                 "purpose": "Turn the change into a buyer check",
@@ -611,6 +766,7 @@ def test_run6_duplicate_section_plan_replays_through_fake_transport():
                 "finding_ids": ["mkt_find:6814a5a3b1e815f87829fab4"],
                 "keep": "Check the permit rule before paying a deposit.",
                 "illustrative_finding_id": None,
+                "word_budget": 400,
             },
         ],
         "excluded": [],

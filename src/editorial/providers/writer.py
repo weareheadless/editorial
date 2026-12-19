@@ -1558,6 +1558,7 @@ class OpenAIWriter:
                 max_words=int(brief.policy.max_words),
                 conflicts=conflicts,
                 search_context=search_context,
+                reader=brief.reader.model_dump(),
             )
         except plan_module.PlanValidationError as exc:
             exc.raw_response = raw_response

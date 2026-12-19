@@ -350,6 +350,7 @@ def render_plan_context(plan: Mapping[str, Any]) -> str:
                 "finding_ids": list(section.get("finding_ids") or []),
                 "keep": section.get("keep"),
                 "illustrative_finding_id": section.get("illustrative_finding_id"),
+                "word_budget": section.get("word_budget"),
                 **(
                     {"conflicts": list(section.get("conflicts") or [])}
                     if section.get("conflicts")

@@ -284,6 +284,7 @@ def test_plan_prompt_uses_matched_demand_as_context_never_as_finding():
                     "finding_ids": ["f_fee"],
                     "keep": "GBP 56 from 1 May 2027",
                     "illustrative_finding_id": "f_fee",
+                    "word_budget": 800,
                 }
             ],
             "excluded": [],

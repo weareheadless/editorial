@@ -45,8 +45,8 @@ WRITER_GUIDANCE = """How to write it:
 - Open with the most useful change for the reader's decision, not with what the evidence does not show.
 - State the central practical conclusion early in one sentence, then organise the piece around it.
 - Group attribution within each paragraph: name the source at least once in every paragraph that carries attributed facts, attribute consecutive facts from the same source once at that point and refer back to it later (for example, "the same report") instead of repeating the attribution each time; refer back only within that paragraph and keep every attribution-required fact clearly inside its attributed paragraph.
-- When figures differ in date, scope or counting basis, state how they relate or that they cannot be compared; never make a trend claim ("more", "rising") without stating the basis.
-- For a disclosed conflict, state precisely who said what; do not treat compatible details as a contradiction, and keep separate actions on different dates separate.
+- When figures differ in date, scope or counting basis, state how they relate or that they cannot be compared; never make a trend claim ("more", "rising") without stating the basis. When one source gives two figures that look inconsistent, say how that source relates them, or flag that it does not; do not silently pick one or average them.
+- For a disclosed conflict, state precisely who said what; do not treat compatible details as a contradiction. When two bodies acted separately, say who did what and when, and do not imply a joint action.
 - Every section must change a decision or a check: tie context to a concrete check, or cut it; compress long lists of names into a compact reference that keeps what matters.
 - Write to the editorial plan you are given: lead with its thesis for this reader, and use one illustrative case per pattern instead of listing every case.
 - In-text attribution names the origin of a fact (for example, the agency or the person who said it); name the publisher only when the publisher is reporting its own account or when distinguishing accounts in a disclosed conflict, and keep the publisher in the source list.

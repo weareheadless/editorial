@@ -241,6 +241,10 @@ def _simple_plan_payload(probe: dict, *, target_words: int = 800, keep: str = "S
             rows.append((str(finding.get("finding_id")), str(finding.get("statement"))))
         else:
             rows.append((str(finding.finding_id), str(finding.statement)))
+    share, extra = divmod(int(target_words), len(rows) or 1)
+    budgets = [
+        max(1, share + (1 if index < extra else 0)) for index in range(len(rows))
+    ]
     return {
         "thesis": str(probe["post"].brief.topic.question),
         "patterns": [
@@ -254,8 +258,9 @@ def _simple_plan_payload(probe: dict, *, target_words: int = 800, keep: str = "S
                 "finding_ids": [finding_id],
                 "keep": keep,
                 "illustrative_finding_id": finding_id,
+                "word_budget": budgets[index],
             }
-            for finding_id, _statement in rows
+            for index, (finding_id, _statement) in enumerate(rows)
         ],
         "excluded": [],
         "target_words": int(target_words),
@@ -3360,7 +3365,11 @@ def test_review_replay_runs_writer_correction_round_in_the_pipeline(tmp_path):
     first, second = info["rounds"]
     assert first["outcome"] == "corrected"
     assert first["verdict_counts"]["assertions"]["unresolved"] == 2
-    assert first["correction"]["issue_count"] == 1
+    # The correction carries the round's fact issues and any style issues the
+    # deterministic lint finds in the same draft.
+    assert first["correction"]["issue_count"] == 1 + first["style_warning_count"]
+    if first["style_warning_count"]:
+        assert "Style correction: " in correction_prompt
     assert first["correction"]["request_digest"].startswith("sha256:")
     assert first["correction"]["response_digest"].startswith("sha256:")
     assert first["correction"]["finish_reason"] == "stop"
@@ -4017,6 +4026,10 @@ def test_plan_repair_round_sends_errors_back_and_records_raw_and_parsed(tmp_path
                 second["reader_decision"] = "Decide the budget line"
                 second["keep"] = "Check the fee against the budget."
                 second["illustrative_finding_id"] = None
+                payload["sections"][0]["word_budget"] = payload["target_words"] // 2
+                second["word_budget"] = payload["target_words"] - payload[
+                    "sections"
+                ][0]["word_budget"]
                 payload["sections"].append(second)
             self.payloads.append(copy.deepcopy(payload))
             response = _valid_response(payload)

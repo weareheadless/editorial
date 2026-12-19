@@ -1462,6 +1462,7 @@ class Orchestrator:
             required_points=plan_required_points,
             target_words=plan.get("target_words"),
             thesis=str(plan.get("thesis") or ""),
+            findings=findings,
         )
         final_artifact = result.get("artifact") or artifact
         outcome = str(result.get("status") or "failed")
@@ -1476,6 +1477,7 @@ class Orchestrator:
             "required_points": copy.deepcopy(plan_required_points),
             "rounds": rounds,
             "issues": issues,
+            "style_warnings": copy.deepcopy(result.get("style_warnings") or []),
             "report": copy.deepcopy(report),
             "report_validation": copy.deepcopy(result.get("report_validation")),
             "review_input_digest": (

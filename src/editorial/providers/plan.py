@@ -153,9 +153,19 @@ _SECTION_KEYS = frozenset(
         "finding_ids",
         "keep",
         "illustrative_finding_id",
+        "word_budget",
     }
 )
 _EXCLUDED_KEYS = frozenset({"finding_id", "reason"})
+_PLACE_STOPWORDS = frozenset(
+    """
+    the and for with from into over under near around about across
+    del de la las los el of in on at by to
+    city town village area region wider greater metro metropolitan
+    province county state municipality district part parts
+    north south east west central downtown
+    """.split()
+)
 _CONFLICT_STOP = frozenset(
     {
         "about", "after", "again", "against", "also", "among", "another", "around",
@@ -418,6 +428,8 @@ def build_plan_prompt(
         if isinstance(search_context, Mapping)
         else []
     )
+    place = str(getattr(reader, "place", "") or "").strip()
+    place_hint = f", including what changes for a reader in {place}" if place else ""
     parts = [
         "Plan the piece before it is written. Return only the strict JSON "
         "object described below, with no markdown fence or extra keys.",
@@ -444,15 +456,22 @@ def build_plan_prompt(
         '"reader_decision": "<what decision or check this section changes>", '
         '"finding_ids": ["<finding id>"], '
         '"keep": "<the specific detail from the findings this section must keep>", '
-        '"illustrative_finding_id": "<finding id in this section or null>"}], '
+        '"illustrative_finding_id": "<finding id in this section or null>", '
+        '"word_budget": <integer words this section may use>}], '
         '"excluded": [{"finding_id": "<finding id>", "reason": "<why it is not used>"}], '
         '"target_words": <integer between minimum_words and maximum_words>}\n'
         "Rules: use known finding ids only; every finding must appear in a "
         "section or in excluded with a non-empty reason; a finding carrying a "
         "disclosed conflict keeps that conflict; target_words must stay within "
         "the policy range; one illustrative case per pattern rather than every "
-        "case; use matched search demand only for angle, title, meta and the "
-        "questions to answer; never treat search demand as evidence.",
+        f"case; rank the findings by how much each one changes this reader's "
+        f"decision{place_hint}, and open with the finding that matters most for "
+        "that reader's place when one of the findings concerns it; give every "
+        "section a word_budget and make the budgets sum to target_words within "
+        "10%; exclude, or reduce to one clause, any detail that does not change "
+        "this reader's decision, and record in excluded why it is not used; use "
+        "matched search demand only for angle, title, meta and the questions to "
+        "answer; never treat search demand as evidence.",
     ]
     return "\n\n".join(parts)
 
@@ -611,6 +630,32 @@ def _require_finding_list(
     return result
 
 
+def _place_tokens(place: Any) -> list[str]:
+    """Significant place words a finding must name for the lead-section rule."""
+    text = str(place or "").casefold()
+    tokens = [
+        token
+        for token in re.findall(r"[^\W_]+", text)
+        if len(token) >= 4 and token not in _PLACE_STOPWORDS
+    ]
+    return list(dict.fromkeys(tokens))
+
+
+def _finding_mentions_place(row: Mapping[str, Any], tokens: Sequence[str]) -> bool:
+    if not tokens:
+        return False
+    text = " ".join(
+        [
+            str(row.get("statement") or ""),
+            str(row.get("what_changed") or ""),
+            " ".join(str(item) for item in (row.get("affected_segments") or ())),
+        ]
+    ).casefold()
+    return any(
+        re.search(rf"(?<!\w){re.escape(token)}(?!\w)", text) for token in tokens
+    )
+
+
 def validate_plan(
     raw: Any,
     *,
@@ -619,6 +664,7 @@ def validate_plan(
     max_words: int,
     conflicts: Sequence[str] = (),
     search_context: Mapping[str, Any] | None = None,
+    reader: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Strictly validate a plan response and attach deterministic annotations.
 
@@ -718,7 +764,7 @@ def validate_plan(
         if not isinstance(item, Mapping) or set(item) != _SECTION_KEYS:
             raise PlanValidationError(
                 "invalid_section",
-                f"{ref} must have exactly purpose, reader_decision, finding_ids, keep, illustrative_finding_id",
+                f"{ref} must have exactly purpose, reader_decision, finding_ids, keep, illustrative_finding_id, word_budget",
                 (ref,),
             )
         purpose = _require_nonblank_string(item, "purpose", "invalid_section_purpose")
@@ -726,6 +772,13 @@ def validate_plan(
             item, "reader_decision", "invalid_reader_decision"
         )
         keep = _require_nonblank_string(item, "keep", "invalid_section_keep")
+        word_budget = item.get("word_budget")
+        if type(word_budget) is not int or word_budget <= 0:
+            raise PlanValidationError(
+                "invalid_section_word_budget",
+                f"{ref}.word_budget must be a positive integer",
+                (f"{ref}.word_budget",),
+            )
         finding_ids = _require_finding_list(
             item.get("finding_ids"),
             known,
@@ -764,6 +817,7 @@ def validate_plan(
                 "finding_ids": finding_ids,
                 "keep": keep,
                 "illustrative_finding_id": illustrative,
+                "word_budget": word_budget,
             }
         )
 
@@ -834,6 +888,38 @@ def validate_plan(
             f"target_words {target_words} is outside policy [{min_words}, {max_words}]",
             ("target_words",),
         )
+
+    total_budget = sum(section["word_budget"] for section in sections)
+    if total_budget * 10 < target_words * 9 or total_budget * 10 > target_words * 11:
+        raise PlanValidationError(
+            "section_budget_mismatch",
+            f"section word_budget totals {total_budget} words, outside 10% of "
+            f"target_words {target_words}; make the budgets sum to target_words",
+            ("sections", "target_words"),
+        )
+
+    place = (
+        reader.get("place")
+        if isinstance(reader, Mapping)
+        else getattr(reader, "place", "")
+    )
+    place_tokens = _place_tokens(place)
+    if place_tokens:
+        place_ids = [
+            row["finding_id"]
+            for row in rows
+            if row["finding_id"] in included_set
+            and _finding_mentions_place(row, place_tokens)
+        ]
+        lead_ids = set(sections[0]["finding_ids"])
+        if place_ids and not lead_ids.intersection(place_ids):
+            raise PlanValidationError(
+                "lead_section_not_place_relevant",
+                "the first section must use the finding most relevant to the "
+                f"reader's place ({str(place).strip()}); findings that concern "
+                "it: " + ", ".join(place_ids),
+                tuple(place_ids),
+            )
 
     conflict_map = associate_conflicts(rows, conflicts)
     conflicts_record: list[dict[str, Any]] = []
@@ -960,10 +1046,14 @@ def fallback_plan(
     low = int(brief.policy.min_words)
     high = int(brief.policy.max_words)
     target = max(low, min(high, (low + high) // 2))
+    count = len(rows) or 1
+    share = max(1, target // count)
+    budgets = [share] * count
+    budgets[-1] = max(1, target - share * (count - 1))
     conflict_map = associate_conflicts(rows, conflicts)
     sections = []
     patterns = []
-    for row in rows:
+    for index, row in enumerate(rows):
         fid = row["finding_id"]
         sections.append(
             {
@@ -973,6 +1063,7 @@ def fallback_plan(
                 "finding_ids": [fid],
                 "keep": row["statement"],
                 "illustrative_finding_id": fid,
+                "word_budget": budgets[index],
                 "conflicts": list(conflict_map.get(fid, ())),
             }
         )

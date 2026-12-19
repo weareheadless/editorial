@@ -2999,6 +2999,9 @@ def run_isolated_commissioned_draft(
                 ),
                 "rounds": copy.deepcopy(rounds),
                 "issues": copy.deepcopy(issues),
+                "style_warnings": copy.deepcopy(
+                    review_state.get("style_warnings") or []
+                ),
                 "max_rounds": review_state.get("max_rounds"),
                 "corrections": review_state.get("corrections"),
                 "reviewed_in_pipeline": True,
@@ -3102,8 +3105,13 @@ def plan_payload_from_request(
     low = int(payload.get("minimum_words") or 1)
     high = int(payload.get("maximum_words") or low)
     words = int(target_words) if target_words is not None else max(low, min(high, (low + high) // 2))
+    share, extra = divmod(int(words), len(included))
+    budgets = [
+        max(1, share + (1 if index < extra else 0))
+        for index in range(len(included))
+    ]
     sections = []
-    for row in included:
+    for index, row in enumerate(included):
         fid = str(row["finding_id"])
         description = (
             (keep_by_finding or {}).get(fid)
@@ -3120,6 +3128,7 @@ def plan_payload_from_request(
                 "finding_ids": [fid],
                 "keep": description,
                 "illustrative_finding_id": fid,
+                "word_budget": budgets[index],
             }
         )
     return {
