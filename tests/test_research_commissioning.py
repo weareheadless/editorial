@@ -1760,3 +1760,80 @@ def test_malformed_optional_search_demand_is_recorded_invalid_without_blocking()
     assert result.inputs.search_demand.status == "invalid"
     assert result.inputs.search_demand.problem == "missing_available_fields"
     assert result.inputs.search_demand.opportunities == ()
+
+
+# -- optional standing market picture ----------------------------------------
+
+
+def _standing_picture() -> dict:
+    """A provider-shaped picture: citable claims per section, no narrative in v1."""
+    empty = []
+    claim = {
+        "findingId": "mkt_claim:0123456789abcdef01234567",
+        "statement": (
+            "The published daily stall fee for town-centre pitches is £11 from "
+            "1 February 2027."
+        ),
+        "whatChanged": "",
+        "affectedSegments": ["Independent market-stall traders in Northport town centre"],
+        "confidence": "medium",
+        "sourceRefs": ["ev_standing_daily_fee"],
+        "support": [
+            {
+                "ref": "ev_standing_daily_fee",
+                "sourceId": "deepseek:95317cd4f3877c88",
+                "url": "https://northport.example/records/market-stall-licence-fee-order-2027",
+                "contentHash": (
+                    "sha256:6d1e3f4c50b6d62764c7d0109b9db0f589c0988cbda58f2c0bdd0122ebd08ddf"
+                ),
+                "quote": (
+                    "the independent trader daily fee at £11 from 1 February 2027 "
+                    "for town-centre pitches"
+                ),
+                "quoteDigest": (
+                    "sha256:6749b9d0e6825e0db3da85332d2771c3b58a98a1d3f259c4b7ead5494be2f39b"
+                ),
+                "start": 54,
+                "end": 138,
+                "origin": "City of Northport",
+                "role": "issuer",
+            }
+        ],
+        "asOf": "2026-11-02T00:00:00.000Z",
+    }
+    return {
+        "asOf": "2027-04-05T08:55:00.000Z",
+        "sections": {
+            "state": [claim],
+            "thesis": empty,
+            "decisionPosition": empty,
+            "context": empty,
+            "regulation": empty,
+            "forces": {"tailwinds": empty, "headwinds": empty},
+            "segments": empty,
+            "catalog": empty,
+        },
+        "gaps": [],
+        "confidence": "medium",
+    }
+
+
+def test_standing_market_picture_is_optional_companion_context():
+    fixture = load("findings")
+    fixture["companion"]["body"]["standingMarket"] = _standing_picture()
+    companion_digest = text_digest(canonical_json(fixture["companion"]["body"]))
+    result = invoke(fixture, expected_companion_digest=companion_digest)
+    assert result.status == STATUS_CONSIDERATION
+    assert result.reason == "findings_for_consideration"
+    assert len(result.inputs.findings) == len(fixture["companion"]["body"]["report"]["findings"])
+
+
+def test_unknown_companion_envelope_key_still_fails_closed():
+    # The optional-key set is the gate: an unlisted sibling key is rejected whole,
+    # so a companion carrying a picture the adapter cannot read is never half-read.
+    fixture = load("findings")
+    fixture["companion"]["body"]["standingPicture"] = _standing_picture()
+    companion_digest = text_digest(canonical_json(fixture["companion"]["body"]))
+    result = invoke(fixture, expected_companion_digest=companion_digest)
+    assert result.status == STATUS_HOLD
+    assert result.reason == "companion_invalid"

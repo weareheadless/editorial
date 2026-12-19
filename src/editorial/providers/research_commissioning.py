@@ -232,7 +232,7 @@ _ENVELOPE_KEYS = frozenset(
         "readSources",
     }
 )
-_ENVELOPE_OPTIONAL_KEYS = frozenset({"searchDemand"})
+_ENVELOPE_OPTIONAL_KEYS = frozenset({"searchDemand", "standingMarket"})
 _ASSIGNMENT_KEYS = frozenset(
     {"identity", "question", "purpose", "profile", "scope", "queryConstraints", "time"}
 )
