@@ -87,15 +87,34 @@ def test_gateway_env_switches_chain_without_provider_keys(tmp_path, monkeypatch)
 
     providers = llm.chain()
 
-    assert [p.name for p in providers] == ["opencode", "commandcode", "openrouter"]
+    assert [p.name for p in providers] == ["open-design", "opencode", "commandcode", "openrouter"]
     assert all(p.gateway for p in providers)
     assert all(p.base_url == GW_URL for p in providers)
     assert all(p.api_key == GW_TOKEN for p in providers)
     assert {p.name: p.model for p in providers} == {
+        "open-design": "deepseek-v4.1-flash",
         "opencode": "deepseek-v4.1-flash",
         "commandcode": "deepseek/deepseek-v4.1-flash",
         "openrouter": "deepseek/deepseek-v4.1-flash",
     }
+
+
+def test_open_design_heads_the_default_gateway_chain_and_is_the_first_call(tmp_path, monkeypatch):
+    _gateway_env(monkeypatch)
+    keys = tmp_path / "llm.env"
+    keys.write_text("", encoding="utf-8")
+    monkeypatch.setenv("LLM_KEYS_FILE", str(keys))
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    calls = _patch_stream(monkeypatch, [_FakeStreamResponse(chunks=[_sse(["ok"])])])
+
+    data, provider = llm.chat(system="s", user="u")
+
+    assert provider.name == "open-design"
+    assert data["choices"][0]["message"]["content"] == "ok"
+    assert len(calls) == 1
+    assert calls[0]["url"] == f"{GW_URL}/compat/chat/completions"
+    assert calls[0]["json"]["model"] == "custom-open-design/deepseek-v4.1-flash"
+    assert "x-opencode-session" not in calls[0]["headers"]
 
 
 def test_gateway_request_headers_model_prefix_and_stream(monkeypatch):

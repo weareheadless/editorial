@@ -122,25 +122,29 @@ one balance reaching zero silently skipped the week. Nothing reported it as a
 provider problem; the article was recorded as a writer failure.
 
 **Decision.** Model credentials are host configuration in one file,
-`/SOCIAL/configs/llm.env`, holding three accounts. `providers/llm.py` walks them
+`/SOCIAL/configs/llm.env`, holding the accounts. `providers/llm.py` walks them
 in order, each with the model id that gateway actually answers to, and moves to
 the next only when the *account* or answer is the problem — a `401`, `402`,
 `403`, `404`, `429`, a transient transport/5xx failure, or a `200` carrying
 empty or malformed content. A `400` is raised at once: the request is wrong at
 every provider, and retrying it three times turns one honest error into three.
-`LLM_CHAIN` reorders the list, defaulting to `opencode,commandcode,openrouter`
-to match the platform's `llm.env`. The writer and translator use that chain
+`LLM_CHAIN` reorders the list, defaulting to
+`open-design,opencode,commandcode,openrouter` to match the platform's chain.
+The writer and translator use that chain
 whenever shared keys are configured, even if a stale `EDITORIAL_LLM_API_KEY`
 is still set; the explicit key is a standalone fallback only when no shared key
 is configured, so an isolated test or fixture never reaches the network. The
+open-design entry is the AI Gateway custom provider `custom-open-design` over
+`https://amr-link.open-design.ai/v1` with the model id `deepseek-v4.1-flash`;
+its key, like the others, is read from the host file as `OPEN_DESIGN`. The
 opencode entry uses the `opencode-go` endpoint
 (`https://opencode.ai/inference/go/openai/v1`) with the model id
 `deepseek-v4.1-flash` and the gateway's required `x-opencode-session` header.
 Provider keys are redacted from every failure reason.
 
 **Consequence.** A dead balance costs a retry, not the week. `LLMUnavailable`
-carries every provider's own reason, so the next failure names all three
-accounts instead of blaming the writer. The artifact records
+carries every provider's own reason, so the next failure names every
+account instead of blaming the writer. The artifact records
 `provider:model` — the account that actually wrote, not the one configured.
 Discovery falls back the same way: `ChatDiscovery` asks the chain for URLs and
 still fetches each page itself, so 009's guarantee survives — the text is read

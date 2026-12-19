@@ -2,7 +2,7 @@
 
 The keys live in one host file, `/SOCIAL/configs/llm.env`, because they are shell
 configuration: every tenant, every purpose and every worker draws on the same
-three accounts. Nothing here is per-tenant.
+accounts. Nothing here is per-tenant.
 
 A weekly run used to die on a single exhausted balance. The 2026-11-30 article
 failed with `402 Payment Required` from the one provider it was given, and the
@@ -11,11 +11,10 @@ three subsystems, one cause, no failover anywhere. A key that has run out is not
 an editorial outcome and it is not a reason to publish nothing; it is a reason to
 ask the next account.
 
-The chain is ordered and the model id travels with each entry, because the three
+The chain is ordered and the model id travels with each entry, because the
 providers do not name the same model the same way. `LLM_CHAIN` in the environment
 overrides the order (for example `openrouter,commandcode`); without it the shared
-default is `opencode,commandcode,openrouter`, the order the platform's own
-`llm.env` declares.
+default is `open-design,opencode,commandcode,openrouter`, the platform's own order.
 """
 
 from __future__ import annotations
@@ -61,6 +60,7 @@ class Provider:
 # AI Gateway model names carry the provider prefix. BYOK keys live in the gateway,
 # so the caller holds only the one gateway token.
 GATEWAY_MODEL_PREFIX = {
+    "open-design": "custom-open-design",
     "opencode": "custom-opencode-go",
     "commandcode": "custom-commandcode",
     "openrouter": "openrouter",
@@ -248,13 +248,16 @@ def gateway_chat_completion(
 # read from the host file; the base URL and model are properties of the gateway,
 # so they belong in code rather than being copied into an env file three ways.
 PROVIDERS: dict[str, tuple[str, str]] = {
+    # Open Design is an AI Gateway custom provider over the platform's own
+    # account; it spells the same platform model without the vendor prefix.
+    "open-design": ("https://amr-link.open-design.ai/v1", "deepseek-v4.1-flash"),
     # opencode-go is the gateway's own provider id; the OpenAI-compatible
     # endpoint is under /inference/go, which is the account the platform uses.
     "opencode": ("https://opencode.ai/inference/go/openai/v1", "deepseek-v4.1-flash"),
     "commandcode": ("https://api.commandcode.ai/provider/v1", "deepseek/deepseek-v4.1-flash"),
     "openrouter": ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash"),
 }
-DEFAULT_ORDER = ("opencode", "commandcode", "openrouter")
+DEFAULT_ORDER = ("open-design", "opencode", "commandcode", "openrouter")
 # A provider that answers 402/429 is out of credits or quota for this process
 # window; remember it so later calls do not pay the failed round trip again.
 EXHAUSTED_COOLDOWN_SECONDS = 15 * 60
@@ -475,12 +478,21 @@ def _read_env(path: str) -> dict[str, str]:
     return values
 
 
+def _env_name(name: str) -> str:
+    """A provider name as it appears in an env var: ``open-design`` -> ``OPEN_DESIGN``.
+
+    The hyphen cannot appear in a shell variable name, so without this a
+    hyphenated provider could never be keyed or overridden.
+    """
+    return name.upper().replace("-", "_")
+
+
 def _model_override(name: str) -> str:
-    return os.getenv(f"LLM_{name.upper()}_MODEL", "").strip()
+    return os.getenv(f"LLM_{_env_name(name)}_MODEL", "").strip()
 
 
 def _base_override(name: str) -> str:
-    return os.getenv(f"LLM_{name.upper()}_BASE_URL", "").strip().rstrip("/")
+    return os.getenv(f"LLM_{_env_name(name)}_BASE_URL", "").strip().rstrip("/")
 
 
 def chain(*, keys_file: str | None = None, order: Iterable[str] | None = None) -> list[Provider]:
@@ -518,7 +530,7 @@ def chain(*, keys_file: str | None = None, order: Iterable[str] | None = None) -
                 )
             )
             continue
-        key = keys.get(name.upper(), "").strip()
+        key = keys.get(_env_name(name), "").strip()
         if not key:
             continue
         base, model = PROVIDERS.get(name, ("", ""))
@@ -653,8 +665,8 @@ def chat(
     candidates = providers if providers is not None else chain()
     if not candidates:
         raise LLMUnavailable(
-            "no LLM provider is configured; put OPENCODE / COMMANDCODE / OPENROUTER "
-            f"keys in {os.getenv('LLM_KEYS_FILE', DEFAULT_KEYS_FILE)}"
+            "no LLM provider is configured; put OPEN_DESIGN / OPENCODE / COMMANDCODE / "
+            f"OPENROUTER keys in {os.getenv('LLM_KEYS_FILE', DEFAULT_KEYS_FILE)}"
         )
     secrets = [provider.api_key for provider in candidates if provider.api_key]
     messages = [

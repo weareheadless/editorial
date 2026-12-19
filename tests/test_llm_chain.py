@@ -139,12 +139,12 @@ def test_the_order_can_be_overridden(tmp_path, monkeypatch):
     assert [p.name for p in llm.chain(keys_file=str(path))] == ["openrouter", "commandcode"]
 
 
-def _shared_keys(tmp_path, monkeypatch, body: str = "OPENCODE=oc-key\nCOMMANDCODE=cc-key\nOPENROUTER=or-key\n"):
+def _shared_keys(tmp_path, monkeypatch, body: str = "OPEN_DESIGN=od-key\nOPENCODE=oc-key\nCOMMANDCODE=cc-key\nOPENROUTER=or-key\n"):
     path = tmp_path / "llm.env"
     path.write_text(body, encoding="utf-8")
     monkeypatch.setenv("LLM_KEYS_FILE", str(path))
     monkeypatch.delenv("LLM_CHAIN", raising=False)
-    for name in ("OPENCODE", "COMMANDCODE", "OPENROUTER"):
+    for name in ("OPEN_DESIGN", "OPENCODE", "COMMANDCODE", "OPENROUTER"):
         monkeypatch.delenv(f"LLM_{name}_BASE_URL", raising=False)
         monkeypatch.delenv(f"LLM_{name}_MODEL", raising=False)
     return path
@@ -165,10 +165,30 @@ def _settings(tmp_path, *, api_key: str = "stale-key"):
 def test_the_default_order_matches_the_platform_llm_chain(tmp_path, monkeypatch):
     _shared_keys(tmp_path, monkeypatch)
     providers = llm.chain()
-    assert [p.name for p in providers] == ["opencode", "commandcode", "openrouter"]
-    opencode = providers[0]
+    assert [p.name for p in providers] == ["open-design", "opencode", "commandcode", "openrouter"]
+    assert llm.DEFAULT_ORDER[0] == "open-design"
+    open_design = providers[0]
+    assert open_design.base_url == "https://amr-link.open-design.ai/v1"
+    assert open_design.model == "deepseek-v4.1-flash"
+    opencode = providers[1]
     assert opencode.base_url == "https://opencode.ai/inference/go/openai/v1"
     assert opencode.model == "deepseek-v4.1-flash"
+
+
+def test_open_design_reads_its_hyphenated_key_and_model_override(tmp_path, monkeypatch):
+    """A hyphen cannot appear in an env var name; open-design maps to OPEN_DESIGN."""
+    path = tmp_path / "llm.env"
+    path.write_text("OPEN_DESIGN=od-key\n", encoding="utf-8")
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    providers = llm.chain(keys_file=str(path))
+    assert [p.name for p in providers] == ["open-design"]
+    assert providers[0].api_key == "od-key"
+    assert providers[0].model == "deepseek-v4.1-flash"
+
+    monkeypatch.setenv("LLM_OPEN_DESIGN_MODEL", "deepseek-v4-flash")
+    overridden = llm.chain(keys_file=str(path))
+    assert overridden[0].model == "deepseek-v4-flash"
+    monkeypatch.delenv("LLM_OPEN_DESIGN_MODEL", raising=False)
 
 
 def test_opencode_uses_the_go_endpoint_and_a_session_header(tmp_path, monkeypatch):
@@ -365,8 +385,13 @@ def test_writer_and_translator_prefer_the_shared_chain_over_a_stale_key(
     _shared_keys(tmp_path, monkeypatch)
     settings = _settings(tmp_path)
     service = build_writer(settings) if role == "writer" else build_translator(settings)
-    assert [p.name for p in service.providers] == ["opencode", "commandcode", "openrouter"]
-    assert [p.api_key for p in service.providers] == ["oc-key", "cc-key", "or-key"]
+    assert [p.name for p in service.providers] == [
+        "open-design",
+        "opencode",
+        "commandcode",
+        "openrouter",
+    ]
+    assert [p.api_key for p in service.providers] == ["od-key", "oc-key", "cc-key", "or-key"]
     assert all("stale" not in p.base_url and p.model != "stale-model" for p in service.providers)
 
 
@@ -404,12 +429,12 @@ def test_writer_falls_through_a_malformed_completion_to_the_next_provider(
     monkeypatch.setattr(llm.httpx, "post", post)
     writer = build_writer(_settings(tmp_path))
     assert writer._call("system", "user") == {"title": "ok"}
-    assert writer.last_model == "commandcode:deepseek/deepseek-v4.1-flash"
+    assert writer.last_model == "opencode:deepseek-v4.1-flash"
     assert seen == [
+        "https://amr-link.open-design.ai/v1/chat/completions",
+        "https://amr-link.open-design.ai/v1/chat/completions",
+        "https://amr-link.open-design.ai/v1/chat/completions",
         "https://opencode.ai/inference/go/openai/v1/chat/completions",
-        "https://opencode.ai/inference/go/openai/v1/chat/completions",
-        "https://opencode.ai/inference/go/openai/v1/chat/completions",
-        "https://api.commandcode.ai/provider/v1/chat/completions",
     ]
 
 
@@ -439,12 +464,12 @@ def test_translator_falls_through_a_malformed_completion_to_the_next_provider(
     )
     brief = Brief.model_validate({"tenant": "demo", "mode": "brief", "topic": {"question": "Q"}})
     answer = translator.translate(parent=parent, brief=brief, locale="es")
-    assert answer["model"] == "commandcode:deepseek/deepseek-v4.1-flash"
+    assert answer["model"] == "opencode:deepseek-v4.1-flash"
     assert seen == [
+        "https://amr-link.open-design.ai/v1/chat/completions",
+        "https://amr-link.open-design.ai/v1/chat/completions",
+        "https://amr-link.open-design.ai/v1/chat/completions",
         "https://opencode.ai/inference/go/openai/v1/chat/completions",
-        "https://opencode.ai/inference/go/openai/v1/chat/completions",
-        "https://opencode.ai/inference/go/openai/v1/chat/completions",
-        "https://api.commandcode.ai/provider/v1/chat/completions",
     ]
 
 
