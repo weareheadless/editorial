@@ -1334,7 +1334,7 @@ def test_build_gateway_transports_covers_every_allowed_correction_call(tmp_path)
         gateway_stream=stream,
     )
     plan = prepared["config"]["_plan"]
-    allowed_calls = 3  # default fact_check_rounds=2 plus the initial draft
+    allowed_calls = 4  # default fact_check_rounds + initial draft + plan stage
     writer = transports["writer"]
     assert writer.max_calls == allowed_calls
     assert writer.approved_ceiling_units == (
@@ -1354,14 +1354,121 @@ def test_build_gateway_transports_covers_every_allowed_correction_call(tmp_path)
         response = writer(request)
         assert response["model"] == "deepseek-v4.1-flash"
     events = read_record_events(writer.record_path)
-    assert [event["state"] for event in events] == ["reserved", "settled"] * 3
+    assert [event["state"] for event in events] == ["reserved", "settled"] * allowed_calls
     assert writer.call_count == allowed_calls
     assert len(stream.calls) == allowed_calls
     assert transports["budget"].allocations["writer"] == writer.approved_ceiling_units
     expected_allocations = {
-        "writer": plan["stages"]["writer"]["ceiling_units"] * 3,
+        "writer": plan["stages"]["writer"]["ceiling_units"] * 4,
         "extraction": plan["stages"]["extraction"]["ceiling_units"] * 3,
         "review": plan["stages"]["review"]["ceiling_units"] * 3,
         "document_set_coverage": plan["stages"]["document_set_coverage"]["ceiling_units"],
     }
     assert transports["budget"].allocations == expected_allocations
+
+
+def test_reader_config_rejects_unknown_or_non_string_fields(tmp_path):
+    config_path, corpus, prior_path, paired_path, config, _fixture = _setup_success(
+        tmp_path
+    )
+    bad = copy.deepcopy(config)
+    bad["reader"] = {"who": "operators", "place": 7, "extra": "no"}
+    config_path.write_text(json.dumps(bad), encoding="utf-8")
+    report, prepared = dsc._prepare(
+        config_path=config_path,
+        corpus_dir=corpus,
+        prior_document=prior_path,
+        paired_path=paired_path,
+    )
+    assert prepared is None
+    reader_issues = [
+        issue
+        for issue in report["blockers"]
+        if issue["code"] == "invalid_config"
+        and any(str(ref).startswith("reader") for ref in issue["refs"])
+    ]
+    assert {tuple(issue["refs"]) for issue in reader_issues} >= {
+        ("reader",),
+        ("reader.place",),
+    }
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "status", "reason"),
+    [
+        ("search_demand_available", "available", ""),
+        ("search_demand_unavailable", "unavailable", "unauthorized"),
+        ("search_demand_absent", "absent", "not_provided"),
+    ],
+)
+def test_search_demand_fixtures_and_reader_flow_into_plan_request(
+    tmp_path, fixture_name, status, reason
+):
+    config_path, corpus, prior_path, paired_path, config, _fixture = _setup_success(
+        tmp_path
+    )
+    paired = json.loads(paired_path.read_text(encoding="utf-8"))
+    fixture = json.loads(
+        (
+            ROOT
+            / "tests"
+            / "fixtures"
+            / "research_api"
+            / f"{fixture_name}.json"
+        ).read_text(encoding="utf-8")
+    )
+    demand = fixture["companion"]["body"].get("searchDemand")
+    if demand is not None:
+        paired["companion"]["body"]["searchDemand"] = copy.deepcopy(demand)
+    else:
+        paired["companion"]["body"].pop("searchDemand", None)
+    paired_path.write_text(json.dumps(paired), encoding="utf-8")
+    reader = {
+        "who": "cargo barge operators",
+        "place": "Cinderport inner harbour",
+        "decision": "whether to re-budget berthing fees from May 2027",
+    }
+    config = copy.deepcopy(config)
+    config["reader"] = reader
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    report, prepared = dsc._prepare(
+        config_path=config_path,
+        corpus_dir=corpus,
+        prior_document=prior_path,
+        paired_path=paired_path,
+    )
+    assert report["blockers"] == []
+    assert prepared is not None
+    assert report["search_demand"]["status"] == status
+    assert report["search_demand"]["reason"] == reason
+    plan_request = report["plan_request"]
+    assert plan_request["reader"] == reader
+    assert plan_request["finding_ids"]
+    assert plan_request["search_demand"]["status"] == status
+    assert plan_request["search_demand"]["reason"] == reason
+    assert "never a fact or source" in plan_request["user"]
+    assert "never treat search demand as evidence" in plan_request["user"]
+    if status == "available":
+        assert plan_request["search_demand"]["source"] == "crawlseo"
+        assert plan_request["search_demand"]["projectId"] == "proj_cinderport_fixture"
+        assert plan_request["search_demand"]["siteId"] == "s_api_fixture"
+        assert plan_request["search_demand"]["readAt"] == "2027-04-05T09:00:00Z"
+        assert plan_request["matched_search_opportunity_ids"] == [
+            "opp_berthing_fees"
+        ]
+        assert plan_request["informing_opportunity_ids"] == ["opp_berthing_fees"]
+        assert plan_request["search_queries"] == [
+            "cinderport berthing fee 2027",
+            "cargo barge berthing charges",
+        ]
+        assert "opp_berthing_fees" in plan_request["user"]
+        assert "opp_unrelated_transport" not in plan_request["user"]
+        assert "cargo barge operators" in plan_request["user"]
+        assert "whether to re-budget berthing fees from May 2027" in plan_request["user"]
+        assert report["search_demand"]["opportunity_count"] == 2
+        assert "opportunities[].evidence" in report["search_demand"]["consumed_fields"]
+    else:
+        assert plan_request["matched_search_opportunity_ids"] == []
+        assert plan_request["informing_opportunity_ids"] == []
+        assert plan_request["search_queries"] == []

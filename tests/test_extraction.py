@@ -1051,3 +1051,108 @@ def test_saved_run3b_response_validates_after_renaming_type_and_reaches_review_i
     assert reviewed["blockers"] == []
     # The unique request verdicts map back onto both identical surface paths.
     assert len(reviewed["assertion_reviews"]) == 84
+
+
+def test_recommendation_segment_keeps_only_embedded_factual_assertions():
+    body = "The fee is £12 per visit. Book early to secure a place."
+    artifact = _article(body_markdown=body)
+    request = extraction.build_extraction_request(artifact)
+    segments = [
+        {
+            "classification": "assertive",
+            "text": "The fee is £12 per visit. ",
+            "assertions": [{"text": "The fee is £12 per visit."}],
+        },
+        {
+            "classification": "recommendation",
+            "text": "Book early to secure a place.",
+            "assertions": [],
+        },
+    ]
+    response = _response(request, overrides={"/body_markdown": segments})
+    result = extraction.extract_artifact(artifact, _transport(response), pin=PIN)
+    assert result["complete"] is True
+    body_entry = next(
+        surface for surface in result["surfaces"]
+        if surface["path"] == "/body_markdown"
+    )
+    assert [segment["classification"] for segment in body_entry["segments"]] == [
+        "assertive",
+        "recommendation",
+    ]
+    assert body_entry["segments"][1]["assertions"] == []
+    assert [assertion["text"] for assertion in result["assertions"]] == [
+        "The fee is £12 per visit."
+    ]
+    # The advice itself is not a factual assertion to review.
+    assert "Book early" not in " ".join(
+        assertion["text"] for assertion in result["assertions"]
+    )
+
+
+def test_recommendation_segment_accepts_reason_only_and_both_shapes():
+    for segments, expected_assertions, expected_reason in [
+        (
+            [
+                {
+                    "classification": "recommendation",
+                    "text": "Book early to secure a place.",
+                    "reason": "framed advice without embedded facts",
+                }
+            ],
+            [],
+            "framed advice without embedded facts",
+        ),
+        (
+            [
+                {
+                    "classification": "recommendation",
+                    "text": "Book early after the fee is £12 per visit.",
+                    "assertions": [{"text": "the fee is £12 per visit."}],
+                    "reason": "advice containing one factual premise",
+                }
+            ],
+            ["the fee is £12 per visit."],
+            "advice containing one factual premise",
+        ),
+    ]:
+        artifact = _article(body_markdown=segments[0]["text"])
+        request = extraction.build_extraction_request(artifact)
+        response = _response(request, overrides={"/body_markdown": segments})
+        result = extraction.extract_artifact(artifact, _transport(response), pin=PIN)
+        assert result["complete"] is True
+        body_entry = next(
+            surface for surface in result["surfaces"]
+            if surface["path"] == "/body_markdown"
+        )
+        segment = body_entry["segments"][0]
+        assert segment["classification"] == "recommendation"
+        assert segment["reason"] == expected_reason
+        assert [row["text"] for row in segment["assertions"]] == expected_assertions
+        assert [row["text"] for row in result["assertions"]] == expected_assertions
+        assert not any(
+            span["path"] == "/body_markdown"
+            for span in result["nonassertive_spans"]
+        )
+
+
+def test_recommendation_assertion_must_be_an_exact_literal_in_its_segment():
+    artifact = _article(body_markdown="Book early to secure a place.")
+    request = extraction.build_extraction_request(artifact)
+    response = _response(
+        request,
+        overrides={
+            "/body_markdown": [
+                {
+                    "classification": "recommendation",
+                    "text": "Book early to secure a place.",
+                    "assertions": [{"text": "The fee is £12 per visit."}],
+                }
+            ]
+        },
+    )
+    _expect_error(
+        "assertion_literal_mismatch",
+        _raw(response),
+        request,
+    )

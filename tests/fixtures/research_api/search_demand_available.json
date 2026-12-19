@@ -1,0 +1,573 @@
+{
+  "schemaVersion": "research-api-fixture/1",
+  "scenario": "search_demand_available_fixture",
+  "tenantId": "t_api_fixture",
+  "runId": "run_api_fixture_support_sources",
+  "requests": {
+    "legacy": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_api_fixture_findings_independent_provenance?tenantId=t_api_fixture"
+    },
+    "companion": {
+      "method": "GET",
+      "path": "/v1/research-runs/run_api_fixture_findings_independent_provenance?tenantId=t_api_fixture&view=market-intelligence"
+    }
+  },
+  "legacy": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "research-run/1",
+      "kind": "research_result",
+      "runId": "run_api_fixture_support_sources",
+      "tenantId": "t_api_fixture",
+      "siteId": "s_api_fixture",
+      "purpose": "market",
+      "question": "What changed in Cinderport inner harbour commercial berthing fees for cargo barge operators from May 2027?",
+      "status": "completed",
+      "startedAt": "2027-04-05T08:55:00.000Z",
+      "finishedAt": "2027-04-05T09:00:00.000Z",
+      "providers": [
+        {
+          "name": "deepseek",
+          "version": "market-analyst-turn.v1",
+          "calls": 7,
+          "model": "deepseek-v4.1-flash"
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "deepseek:749137aa0405fff4",
+          "kind": "search",
+          "url": "https://cinderport-harbour.example/notices/2027-14-berthing-fee",
+          "title": "Cinderport Harbour Authority order 2027/14",
+          "publisher": "Cinderport Harbour Authority",
+          "publishedAt": "2027-02-20T11:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:0d624bbbc23b66eafe6405663dcdba89ea103c25e4d2506de1286243af935761",
+          "language": null,
+          "query": null,
+          "excerpt": "Cinderport Harbour Authority order 2027/14 sets the inner harbour commercial berthing fee for visiting cargo barges at £56 per metre per day from 1 May 2027.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:354efc066564d941",
+          "kind": "search",
+          "url": "https://regional-wire.example/reports/cinderport-berthing-fee",
+          "title": "Regional Wire report on Cinderport berthing fees",
+          "publisher": "Regional Wire",
+          "publishedAt": "2027-02-20T11:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:42be125e917f61af5307a58ad3e4698c5a5871a9efe49f2234a6f8dd324323fa",
+          "language": null,
+          "query": null,
+          "excerpt": "Regional Wire reports that Cinderport Harbour Authority raised the inner harbour commercial berthing fee for cargo barges to £56 per metre per day from 1 May 2027.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:186eb7c8a4d4e4f2",
+          "kind": "search",
+          "url": "https://cinderport-municipal.example/records/2027-41",
+          "title": "Cinderport municipal record 2027-41",
+          "publisher": "Cinderport Municipal Record Office",
+          "publishedAt": "2027-02-20T11:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:77210444162b2c18781b267d0d3af7623a1aca419b2c19a02e033a914d669a1f",
+          "language": null,
+          "query": null,
+          "excerpt": "Cinderport municipal record 2027-41 states the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027 and the £12 weekly waste-handling charge ends.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:3946f587a9feb28f",
+          "kind": "search",
+          "url": "https://cinderport-municipal.example/records/2027-42",
+          "title": "Cinderport municipal record 2027-42",
+          "publisher": "Cinderport Municipal Record Office",
+          "publishedAt": "2027-02-20T11:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:e7ca77e446c26cebef43f2d1dcd00651117e2f0cc211b568028f6734429a0e04",
+          "language": null,
+          "query": null,
+          "excerpt": "Cinderport municipal record 2027-42 states the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027 and the £12 weekly waste-handling charge ends.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:4e332d43c0468197",
+          "kind": "search",
+          "url": "https://harbour-gazette.example/reports/2027-berthing-fee",
+          "title": "Harbour Gazette berthing fee report",
+          "publisher": "Harbour Gazette",
+          "publishedAt": "2027-02-20T11:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:6b65853f0c28623e1ef8f48d620dbf9c50078cb6ecad0e84516b0071c32880a9",
+          "language": null,
+          "query": null,
+          "excerpt": "Harbour Gazette confirms the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        },
+        {
+          "sourceId": "deepseek:eba80d080542bc0b",
+          "kind": "search",
+          "url": "https://other-register.example/entries/2027-berthing-fee",
+          "title": "Other Register berthing fee entry",
+          "publisher": "Other Register",
+          "publishedAt": "2027-02-20T11:00:00.000Z",
+          "fetchedAt": "2027-04-05T09:00:00.000Z",
+          "contentHash": "sha256:b6aeafb1ffdacf7bc91398e7035ac669b0d992828e0e43106109f1899a552de6",
+          "language": null,
+          "query": null,
+          "excerpt": "Other Register restates the £56 inner harbour commercial berthing fee from 1 May 2027.",
+          "sourceType": null,
+          "sourceQuality": "unverified",
+          "authority": null
+        }
+      ],
+      "findings": [
+        {
+          "findingId": "find:bb7c6d7b1bab7a91",
+          "statement": "Cinderport Harbour Authority order 2027/14 sets the inner harbour commercial berthing fee for visiting cargo barges at £56 per metre per day from 1 May 2027.",
+          "sourceIds": [
+            "deepseek:749137aa0405fff4"
+          ],
+          "observedAt": "2027-04-05T09:00:00.000Z"
+        },
+        {
+          "findingId": "find:8e3d5648b91cc059",
+          "statement": "Regional Wire reports that Cinderport Harbour Authority raised the inner harbour commercial berthing fee for cargo barges to £56 per metre per day from 1 May 2027.",
+          "sourceIds": [
+            "deepseek:354efc066564d941"
+          ],
+          "observedAt": "2027-04-05T09:00:00.000Z"
+        },
+        {
+          "findingId": "find:14dcb6249399388f",
+          "statement": "Cinderport municipal records 2027-41 and 2027-42 both state the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027 and the £12 weekly waste-handling charge ends.",
+          "sourceIds": [
+            "deepseek:186eb7c8a4d4e4f2",
+            "deepseek:3946f587a9feb28f"
+          ],
+          "observedAt": "2027-04-05T09:00:00.000Z"
+        },
+        {
+          "findingId": "find:d968b30518628556",
+          "statement": "A municipal record and Harbour Gazette both confirm the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027.",
+          "sourceIds": [
+            "deepseek:186eb7c8a4d4e4f2",
+            "deepseek:4e332d43c0468197"
+          ],
+          "observedAt": "2027-04-05T09:00:00.000Z"
+        },
+        {
+          "findingId": "find:efc7725ff10a75a9",
+          "statement": "Another Register restates the £56 inner harbour commercial berthing fee from 1 May 2027.",
+          "sourceIds": [
+            "deepseek:eba80d080542bc0b"
+          ],
+          "observedAt": "2027-04-05T09:00:00.000Z"
+        }
+      ],
+      "gaps": [],
+      "coverage": {
+        "queries": 2,
+        "sourcesConsidered": 6,
+        "sourcesKept": 6,
+        "truncated": false
+      },
+      "cost": {
+        "costUsd": 0.003,
+        "providerCalls": 6,
+        "wallSeconds": 12.0
+      },
+      "error": null
+    }
+  },
+  "companion": {
+    "status": 200,
+    "body": {
+      "schemaVersion": "market-intelligence/1",
+      "kind": "market_intelligence",
+      "researchResultDigest": "sha256:174862c5ff6aeaa24368ee2ff2951ccf77a1682b9185dcfc01b562cacf1ead36",
+      "assignment": {
+        "identity": {
+          "tenantId": "t_api_fixture",
+          "siteId": "s_api_fixture",
+          "runId": "run_api_fixture_support_sources"
+        },
+        "question": "What changed in Cinderport inner harbour commercial berthing fees for cargo barge operators from May 2027?",
+        "purpose": "market",
+        "profile": {
+          "revision": 4,
+          "hash": "sha256:a1c07953f5df8cab7a662e75146056db112353fd48c48898be85f3ef4ed427d9"
+        },
+        "scope": {
+          "market": "Cinderport",
+          "geography": "Cinderport inner harbour"
+        },
+        "queryConstraints": {
+          "market": "Cinderport",
+          "city": null,
+          "neighborhoods": [],
+          "topics": [
+            "commercial berthing fee"
+          ],
+          "languages": [
+            "en"
+          ]
+        },
+        "time": {
+          "from": "2026-12-01T00:00:00.000Z",
+          "to": "2027-05-01T00:00:00.000Z",
+          "asOf": "2027-04-05T08:55:00.000Z"
+        }
+      },
+      "investigation": {
+        "id": "inv_97a217e3bee52f57",
+        "status": "report",
+        "outcome": "findings",
+        "stopReason": null,
+        "rounds": 4,
+        "unresolvedQuestions": [
+          "Whether the fee applies to outer waiting-pontoon berths remains unresolved."
+        ]
+      },
+      "report": {
+        "outcome": "findings",
+        "findings": [
+          {
+            "findingId": "mkt_find:a729a1b49022959ce747589f",
+            "statement": "Cinderport Harbour Authority order 2027/14 sets the inner harbour commercial berthing fee for visiting cargo barges at £56 per metre per day from 1 May 2027.",
+            "whatChanged": "The harbour authority notice sets the £56 daily berthing rate from 1 May 2027.",
+            "affectedSegments": [
+              "Cargo barge operators using Cinderport inner harbour"
+            ],
+            "confidence": "high",
+            "sourceRefs": [
+              "ev_issuer_notice"
+            ],
+            "support": [
+              {
+                "ref": "ev_issuer_notice",
+                "sourceId": "deepseek:749137aa0405fff4",
+                "url": "https://cinderport-harbour.example/notices/2027-14-berthing-fee",
+                "contentHash": "sha256:0d624bbbc23b66eafe6405663dcdba89ea103c25e4d2506de1286243af935761",
+                "quote": "Cinderport Harbour Authority order 2027/14 sets the inner harbour commercial berthing fee for visiting cargo barges at £56 per metre per day from 1 May 2027.",
+                "quoteDigest": "sha256:0d624bbbc23b66eafe6405663dcdba89ea103c25e4d2506de1286243af935761",
+                "start": 0,
+                "end": 157,
+                "origin": "Cinderport Harbour Authority",
+                "role": "issuer"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:706eb14a6dce4918d9a2cb03",
+            "statement": "Regional Wire reports that Cinderport Harbour Authority raised the inner harbour commercial berthing fee for cargo barges to £56 per metre per day from 1 May 2027.",
+            "whatChanged": "Regional Wire carries the harbour fee change as a secondary report.",
+            "affectedSegments": [
+              "Cargo barge operators using Cinderport inner harbour"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_regional_wire"
+            ],
+            "support": [
+              {
+                "ref": "ev_regional_wire",
+                "sourceId": "deepseek:354efc066564d941",
+                "url": "https://regional-wire.example/reports/cinderport-berthing-fee",
+                "contentHash": "sha256:42be125e917f61af5307a58ad3e4698c5a5871a9efe49f2234a6f8dd324323fa",
+                "quote": "Regional Wire reports that Cinderport Harbour Authority raised the inner harbour commercial berthing fee for cargo barges to £56 per metre per day from 1 May 2027.",
+                "quoteDigest": "sha256:42be125e917f61af5307a58ad3e4698c5a5871a9efe49f2234a6f8dd324323fa",
+                "start": 0,
+                "end": 163,
+                "origin": "Regional Wire",
+                "role": "republication"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:e392b2048721f88dbc8aec8f",
+            "statement": "Cinderport municipal records 2027-41 and 2027-42 both state the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027 and the £12 weekly waste-handling charge ends.",
+            "whatChanged": "Two municipal record entries repeat the same fee and waste-charge change.",
+            "affectedSegments": [
+              "Cargo barge operators using Cinderport inner harbour"
+            ],
+            "confidence": "high",
+            "sourceRefs": [
+              "ev_municipal_41",
+              "ev_municipal_42"
+            ],
+            "support": [
+              {
+                "ref": "ev_municipal_41",
+                "sourceId": "deepseek:186eb7c8a4d4e4f2",
+                "url": "https://cinderport-municipal.example/records/2027-41",
+                "contentHash": "sha256:77210444162b2c18781b267d0d3af7623a1aca419b2c19a02e033a914d669a1f",
+                "quote": "Cinderport municipal record 2027-41 states the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027 and the £12 weekly waste-handling charge ends.",
+                "quoteDigest": "sha256:77210444162b2c18781b267d0d3af7623a1aca419b2c19a02e033a914d669a1f",
+                "start": 0,
+                "end": 172,
+                "origin": "Cinderport Municipal Record Office",
+                "role": "original_reporting"
+              },
+              {
+                "ref": "ev_municipal_42",
+                "sourceId": "deepseek:3946f587a9feb28f",
+                "url": "https://cinderport-municipal.example/records/2027-42",
+                "contentHash": "sha256:e7ca77e446c26cebef43f2d1dcd00651117e2f0cc211b568028f6734429a0e04",
+                "quote": "Cinderport municipal record 2027-42 states the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027 and the £12 weekly waste-handling charge ends.",
+                "quoteDigest": "sha256:e7ca77e446c26cebef43f2d1dcd00651117e2f0cc211b568028f6734429a0e04",
+                "start": 0,
+                "end": 172,
+                "origin": "  cinderport   MUNICIPAL record office ",
+                "role": "original_reporting"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:b224c4cfc41d23a213605cbf",
+            "statement": "A municipal record and Harbour Gazette both confirm the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027.",
+            "whatChanged": "Two independent origins state the £56 daily berthing fee from 1 May 2027.",
+            "affectedSegments": [
+              "Cargo barge operators using Cinderport inner harbour"
+            ],
+            "confidence": "high",
+            "sourceRefs": [
+              "ev_municipal_41",
+              "ev_harbour_gazette"
+            ],
+            "support": [
+              {
+                "ref": "ev_municipal_41",
+                "sourceId": "deepseek:186eb7c8a4d4e4f2",
+                "url": "https://cinderport-municipal.example/records/2027-41",
+                "contentHash": "sha256:77210444162b2c18781b267d0d3af7623a1aca419b2c19a02e033a914d669a1f",
+                "quote": "Cinderport municipal record 2027-41 states the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027 and the £12 weekly waste-handling charge ends.",
+                "quoteDigest": "sha256:77210444162b2c18781b267d0d3af7623a1aca419b2c19a02e033a914d669a1f",
+                "start": 0,
+                "end": 172,
+                "origin": "Cinderport Municipal Record Office",
+                "role": "original_reporting"
+              },
+              {
+                "ref": "ev_harbour_gazette",
+                "sourceId": "deepseek:4e332d43c0468197",
+                "url": "https://harbour-gazette.example/reports/2027-berthing-fee",
+                "contentHash": "sha256:6b65853f0c28623e1ef8f48d620dbf9c50078cb6ecad0e84516b0071c32880a9",
+                "quote": "Harbour Gazette confirms the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027.",
+                "quoteDigest": "sha256:6b65853f0c28623e1ef8f48d620dbf9c50078cb6ecad0e84516b0071c32880a9",
+                "start": 0,
+                "end": 108,
+                "origin": "Harbour Gazette",
+                "role": "original_reporting"
+              }
+            ]
+          },
+          {
+            "findingId": "mkt_find:f955d3310ad75352c06cae1d",
+            "statement": "Another Register restates the £56 inner harbour commercial berthing fee from 1 May 2027.",
+            "whatChanged": "Another Register repeats the harbour fee without issuer status.",
+            "affectedSegments": [
+              "Cargo barge operators using Cinderport inner harbour"
+            ],
+            "confidence": "medium",
+            "sourceRefs": [
+              "ev_other_register"
+            ],
+            "support": [
+              {
+                "ref": "ev_other_register",
+                "sourceId": "deepseek:eba80d080542bc0b",
+                "url": "https://other-register.example/entries/2027-berthing-fee",
+                "contentHash": "sha256:b6aeafb1ffdacf7bc91398e7035ac669b0d992828e0e43106109f1899a552de6",
+                "quote": "Other Register restates the £56 inner harbour commercial berthing fee from 1 May 2027.",
+                "quoteDigest": "sha256:b6aeafb1ffdacf7bc91398e7035ac669b0d992828e0e43106109f1899a552de6",
+                "start": 0,
+                "end": 86,
+                "origin": "  cinderport   HARBOUR authority ",
+                "role": "original_reporting"
+              }
+            ]
+          }
+        ],
+        "whatChanged": [
+          "Cinderport Harbour Authority order 2027/14 sets the inner harbour commercial berthing fee for visiting cargo barges at £56 per metre per day from 1 May 2027.",
+          "Regional Wire reports that Cinderport Harbour Authority raised the inner harbour commercial berthing fee for cargo barges to £56 per metre per day from 1 May 2027.",
+          "Cinderport municipal records 2027-41 and 2027-42 both state the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027 and the £12 weekly waste-handling charge ends.",
+          "A municipal record and Harbour Gazette both confirm the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027.",
+          "Another Register restates the £56 inner harbour commercial berthing fee from 1 May 2027."
+        ],
+        "affectedSegments": [
+          "Cargo barge operators using Cinderport inner harbour"
+        ],
+        "comparisonBaseline": null,
+        "businessImplications": [
+          "A municipal record and Harbour Gazette both confirm the inner harbour commercial berthing fee is £56 per metre per day from 1 May 2027.",
+          "Regional Wire reports that Cinderport Harbour Authority raised the inner harbour commercial berthing fee for cargo barges to £56 per metre per day from 1 May 2027."
+        ],
+        "confidence": "high",
+        "counterevidence": [
+          "Regional Wire reports that Cinderport Harbour Authority raised the inner harbour commercial berthing fee for cargo barges to £56 per metre per day from 1 May 2027."
+        ],
+        "unresolvedConflicts": [],
+        "unresolvedQuestions": [
+          "Whether the fee applies to outer waiting-pontoon berths remains unresolved."
+        ],
+        "sourceRefs": [
+          "ev_issuer_notice",
+          "ev_regional_wire",
+          "ev_municipal_41",
+          "ev_municipal_42",
+          "ev_harbour_gazette",
+          "ev_other_register"
+        ]
+      },
+      "readSources": [
+        {
+          "ref": "ev_issuer_notice",
+          "sourceId": "deepseek:749137aa0405fff4",
+          "url": "https://cinderport-harbour.example/notices/2027-14-berthing-fee",
+          "contentHash": "sha256:0d624bbbc23b66eafe6405663dcdba89ea103c25e4d2506de1286243af935761",
+          "excerptDigest": "sha256:0d624bbbc23b66eafe6405663dcdba89ea103c25e4d2506de1286243af935761",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 157
+          }
+        },
+        {
+          "ref": "ev_regional_wire",
+          "sourceId": "deepseek:354efc066564d941",
+          "url": "https://regional-wire.example/reports/cinderport-berthing-fee",
+          "contentHash": "sha256:42be125e917f61af5307a58ad3e4698c5a5871a9efe49f2234a6f8dd324323fa",
+          "excerptDigest": "sha256:42be125e917f61af5307a58ad3e4698c5a5871a9efe49f2234a6f8dd324323fa",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 163
+          }
+        },
+        {
+          "ref": "ev_municipal_41",
+          "sourceId": "deepseek:186eb7c8a4d4e4f2",
+          "url": "https://cinderport-municipal.example/records/2027-41",
+          "contentHash": "sha256:77210444162b2c18781b267d0d3af7623a1aca419b2c19a02e033a914d669a1f",
+          "excerptDigest": "sha256:77210444162b2c18781b267d0d3af7623a1aca419b2c19a02e033a914d669a1f",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 172
+          }
+        },
+        {
+          "ref": "ev_municipal_42",
+          "sourceId": "deepseek:3946f587a9feb28f",
+          "url": "https://cinderport-municipal.example/records/2027-42",
+          "contentHash": "sha256:e7ca77e446c26cebef43f2d1dcd00651117e2f0cc211b568028f6734429a0e04",
+          "excerptDigest": "sha256:e7ca77e446c26cebef43f2d1dcd00651117e2f0cc211b568028f6734429a0e04",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 172
+          }
+        },
+        {
+          "ref": "ev_harbour_gazette",
+          "sourceId": "deepseek:4e332d43c0468197",
+          "url": "https://harbour-gazette.example/reports/2027-berthing-fee",
+          "contentHash": "sha256:6b65853f0c28623e1ef8f48d620dbf9c50078cb6ecad0e84516b0071c32880a9",
+          "excerptDigest": "sha256:6b65853f0c28623e1ef8f48d620dbf9c50078cb6ecad0e84516b0071c32880a9",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 108
+          }
+        },
+        {
+          "ref": "ev_other_register",
+          "sourceId": "deepseek:eba80d080542bc0b",
+          "url": "https://other-register.example/entries/2027-berthing-fee",
+          "contentHash": "sha256:b6aeafb1ffdacf7bc91398e7035ac669b0d992828e0e43106109f1899a552de6",
+          "excerptDigest": "sha256:b6aeafb1ffdacf7bc91398e7035ac669b0d992828e0e43106109f1899a552de6",
+          "selection": {
+            "kind": "complete_document",
+            "unit": "unicode_code_point",
+            "start": 0,
+            "end": 86
+          }
+        }
+      ],
+      "searchDemand": {
+        "status": "available",
+        "source": "crawlseo",
+        "projectId": "proj_cinderport_fixture",
+        "siteId": "s_api_fixture",
+        "readAt": "2027-04-05T09:00:00Z",
+        "reason": "",
+        "truncated": false,
+        "opportunities": [
+          {
+            "id": "opp_berthing_fees",
+            "title": "Cinderport inner harbour commercial berthing fee changes for cargo barge operators",
+            "summary": "Cargo barge operators are searching for the commercial berthing fee change and its May 2027 start date.",
+            "type": "update",
+            "status": "open",
+            "pageUrl": "https://example.test/cinderport-inner-harbour-fees",
+            "newPage": false,
+            "action": "Update the existing Cinderport berthing fee guide with the changed rates and start date.",
+            "successMeasure": "qualified organic clicks to the updated guide",
+            "decisionReady": true,
+            "queries": [
+              "cinderport berthing fee 2027",
+              "cargo barge berthing charges"
+            ],
+            "evidence": {
+              "query": "cinderport berthing fee 2027",
+              "impressions": 1200,
+              "clicks": 80,
+              "position": 4.2,
+              "windowDays": 28
+            }
+          },
+          {
+            "id": "opp_unrelated_transport",
+            "title": "Regional municipal bus timetable change",
+            "summary": "Timetable changes for a different local transport network.",
+            "type": "new",
+            "status": "open",
+            "pageUrl": "https://example.test/municipal-bus-timetable",
+            "newPage": true,
+            "action": "Create a bus timetable page.",
+            "successMeasure": "page views",
+            "decisionReady": false,
+            "queries": [
+              "regional bus timetable 2027"
+            ],
+            "evidence": {
+              "query": "regional bus timetable 2027",
+              "impressions": 90,
+              "clicks": 2,
+              "position": 18.0,
+              "windowDays": 28
+            }
+          }
+        ]
+      }
+    }
+  }
+}

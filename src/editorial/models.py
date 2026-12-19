@@ -103,6 +103,19 @@ class Business(BaseModel):
     voice_basis: Literal["customer_context", "site_copy", "none"] = "none"
 
 
+class Reader(BaseModel):
+    """Who the piece serves, where they are, and the decision it informs.
+
+    Case data supplied with the brief so the planner and writer can choose what
+    serves this reader rather than summarising everything the research found.
+    Empty fields are simply unknown.
+    """
+
+    who: str = ""
+    place: str = ""
+    decision: str = ""
+
+
 class Requirements(BaseModel):
     """The opportunity's instruction, treated as a spec rather than a mood."""
 
@@ -402,6 +415,7 @@ class Brief(BaseModel):
     locales: list[str] = Field(default_factory=lambda: ["en"])
     topic: Topic = Field(default_factory=Topic)
     business: Business = Field(default_factory=Business)
+    reader: Reader = Field(default_factory=Reader)
     requirements: Requirements = Field(default_factory=Requirements)
     evidence: EvidenceInput = Field(default_factory=EvidenceInput)
     voice: str = "default"

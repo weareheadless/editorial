@@ -178,7 +178,7 @@ def test_shared_writer_guidance_is_generic_and_reaches_every_writer_mode():
 def test_it_is_asked_only_to_attribute_each_fact():
     prompt = _write_prompt(brief=brief(), locale="en", sources=sources())
     assert "text is a factual statement the article makes and source_id is" in prompt
-    assert "a statement you cannot attribute is one you must not make" in prompt
+    assert "a factual statement you cannot attribute is one you must not make" in prompt
 
 
 def test_the_voice_is_context_and_carries_no_writing_rules():
@@ -262,3 +262,56 @@ def test_joined_source_passages_over_total_bound_fail_closed(monkeypatch):
     for call in calls:
         with pytest.raises(WriterError, match="passages_total_overflow"):
             call()
+
+
+def test_reader_assignment_reaches_the_writer_prompt():
+    prompt = _write_prompt(
+        brief=brief(
+            reader={
+                "who": "first-time buyers",
+                "place": "Playa del Carmen",
+                "decision": "whether to verify permits before paying a deposit",
+            }
+        ),
+        locale="en",
+        sources=sources(),
+    )
+    assert "The reader is first-time buyers." in prompt
+    assert "The reader is in Playa del Carmen." in prompt
+    assert (
+        "The decision this piece informs: whether to verify permits before paying a deposit."
+        in prompt
+    )
+
+
+def test_writer_guidance_carries_plan_origin_and_recommendation_rules():
+    assert (
+        "Write to the editorial plan you are given: lead with its thesis for "
+        "this reader, and use one illustrative case per pattern instead of "
+        "listing every case."
+    ) in WRITER_GUIDANCE
+    assert "In-text attribution names the origin of a fact" in WRITER_GUIDANCE
+    assert (
+        "name the publisher only when the publisher is reporting its own "
+        "account or when distinguishing accounts in a disclosed conflict"
+    ) in WRITER_GUIDANCE
+    assert (
+        "a clearly labelled recommendation may draw on general knowledge, "
+        "and any factual statement inside advice still needs attribution"
+    ) in WRITER_GUIDANCE
+
+
+def test_length_correction_block_keeps_the_plan_instruction():
+    from editorial.providers.writer import _correction_block
+
+    block = _correction_block(
+        [
+            "Length correction: the draft is 1200 words against a target of "
+            "900 words (10% tolerance). Write cut to 900 words.",
+            "Required points to keep: State the fee and start date.",
+        ]
+    )
+    assert "target length and the flagged sentences" in block
+    assert "Length correction: the draft is 1200 words" in block
+    assert "Required points to keep" in block
+    assert "do not add new facts" in block

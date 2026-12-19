@@ -42,6 +42,11 @@
       "voice_sample": "",
       "voice_basis": "none"
     },
+    "reader": {
+      "who": "",
+      "place": "",
+      "decision": ""
+    },
     "requirements": {
       "action": "",
       "why_now": "",

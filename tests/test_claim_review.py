@@ -2347,3 +2347,134 @@ def test_citation_case_whitespace_repair_is_recorded_and_long_mismatch_stays_loc
     )
     assert "literal_repaired" not in review
     assert review["citations"] == []
+
+
+def _recommendation_extraction_factory(body_segments, body_text):
+    def factory(request: dict) -> dict:
+        surfaces = []
+        for surface in request["surfaces"]:
+            path = surface["path"]
+            text = _text(surface)
+            if path == "/body_markdown":
+                assert text == body_text
+                segments = body_segments
+            elif path == "/title":
+                segments = [
+                    {
+                        "classification": "nonassertive",
+                        "text": text,
+                        "reason": "headline label",
+                    }
+                ]
+            else:
+                segments = [
+                    {
+                        "classification": "nonassertive",
+                        "text": text,
+                        "reason": "label or navigation",
+                    }
+                ]
+            surfaces.append({"path": path, "segments": segments})
+        return {
+            "version": request["version"],
+            "digest": request["digest"],
+            "surfaces": surfaces,
+        }
+
+    return factory
+
+
+def test_recommendation_advice_without_factual_assertions_is_not_reviewed():
+    body = COUNCIL_PASSAGE + " Book early to secure a place."
+    artifact = _article(body_markdown=body)
+    sources = _council_sources()
+    extraction_factory = _recommendation_extraction_factory(
+        [
+            {
+                "classification": "assertive",
+                "text": COUNCIL_PASSAGE,
+                "assertions": [
+                    {"text": "The pool may reopen in June, pending inspection."},
+                    {"text": "The fee is £12 per visit."},
+                ],
+            },
+            {
+                "classification": "recommendation",
+                "text": "Book early to secure a place.",
+                "assertions": [],
+            },
+        ],
+        body,
+    )
+    result, _ext_calls, rev_calls = _run(
+        artifact,
+        sources,
+        review_factory=lambda request: _positive_response(request, sources),
+        extraction_factory=extraction_factory,
+    )
+    assert result["complete"] is True
+    assert result["blockers"] == []
+    reviewed_texts = [
+        review["text"] for review in result["assertion_reviews"]
+    ]
+    assert reviewed_texts == [
+        "The pool may reopen in June, pending inspection.",
+        "The fee is £12 per visit.",
+    ]
+    assert not any("Book early" in text for text in reviewed_texts)
+    reviewed_request_texts = [
+        assertion["text"] for assertion in rev_calls[0]["assertions"]
+    ]
+    assert reviewed_request_texts == reviewed_texts
+
+
+def test_embedded_factual_assertion_in_recommendation_is_reviewed_and_flagged():
+    body = "The fee is £12 per visit. Book early to secure a place."
+    artifact = _article(
+        title="Fee note",
+        body_markdown=body,
+        dek="What to know.",
+        excerpt="An excerpt.",
+        meta_title="Meta title",
+        meta_description="Meta description.",
+    )
+    sources = _council_sources()
+    extraction_factory = _recommendation_extraction_factory(
+        [
+            {
+                "classification": "recommendation",
+                "text": body,
+                "assertions": [{"text": "The fee is £12 per visit."}],
+                "reason": "recommendation carrying one factual premise",
+            }
+        ],
+        body,
+    )
+
+    def review_factory(request: dict) -> dict:
+        specs = {
+            assertion["text"]: _assertion_review(
+                verdict="unresolved",
+                citations=[],
+                reason="The advice premise is not established by the cited passage.",
+            )
+            for assertion in request["assertions"]
+        }
+        return _review_response(request, specs, {})
+
+    result, _ext_calls, _rev_calls = _run(
+        artifact,
+        sources,
+        review_factory=review_factory,
+        extraction_factory=extraction_factory,
+        required_points=[],
+    )
+    assert result["complete"] is True
+    assert [row["text"] for row in result["assertion_reviews"]] == [
+        "The fee is £12 per visit."
+    ]
+    review = result["assertion_reviews"][0]
+    assert review["verdict"] == "unresolved"
+    assert review["reason"] == (
+        "The advice premise is not established by the cited passage."
+    )

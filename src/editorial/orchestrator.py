@@ -57,6 +57,7 @@ from .providers import verify as verifier
 from .providers.review_stage import ReviewStage, writer_call_record
 from .providers.commission import CommissionDecision
 from .providers.evidence import EvidenceClient, EvidenceError, sources_from_manifest
+from .providers import plan as plan_provider
 from .providers.plan import decide
 from .providers.reporting_packet import (
     ManifestExpectation,
@@ -479,6 +480,7 @@ class Orchestrator:
         decision: CommissionDecision | None = None,
         expected: ManifestExpectation | None = None,
         kind: str = "hold",
+        plan: Mapping[str, Any] | None = None,
     ) -> Post:
         """Persist a safe non-clearance refusal for a commission outcome."""
         payload = commissioning.commission_refusal_payload(
@@ -488,6 +490,7 @@ class Orchestrator:
             decision=decision,
             expected=expected,
             kind=kind,
+            plan=plan,
         )
         stage = "commission.review" if kind in {"review", "needs_reporting"} else "commission"
         if kind in {"review", "needs_reporting"}:
@@ -586,6 +589,145 @@ class Orchestrator:
             "internal_withheld": internal,
             "skipped_passages": 0,
         }
+
+    def _plan_findings(self, raw: ReportingPacketInputs) -> list[Any]:
+        """Findings available to the plan stage.
+
+        The research adapter attaches validated active findings. Older manual
+        inputs that only pin required facts still get a deterministic fallback
+        plan from the fact statements, without making a model call.
+        """
+        attached = list(getattr(raw, "findings", ()) or ())
+        if attached:
+            return attached
+        statements = commissioning._required_fact_statements(raw.provenance)
+        derived: list[dict[str, Any]] = []
+        for fact in raw.request.required_facts:
+            statement = statements.get(fact.key, "")
+            if not statement:
+                continue
+            derived.append(
+                {
+                    "finding_id": fact.key,
+                    "statement": statement,
+                    "what_changed": "",
+                    "affected_segments": (),
+                    "attribution_required": bool(fact.attribution_required),
+                    "attribution": fact.attribution,
+                }
+            )
+        return derived
+
+    def _plan_target_urls_and_terms(
+        self,
+        post: Post,
+        raw: ReportingPacketInputs,
+        target: dict[str, str] | None,
+    ) -> tuple[list[str], list[str]]:
+        """Assignment target/prior-page URLs and topic terms for demand matching."""
+        urls: list[str] = []
+        metadata = post.brief.metadata if isinstance(post.brief.metadata, dict) else {}
+        for value in (
+            post.brief.target.url,
+            metadata.get("prior_page_url"),
+            metadata.get("target_url"),
+        ):
+            if isinstance(value, str) and value.strip():
+                urls.append(value.strip())
+        coverage = raw.request.coverage
+        if coverage is not None:
+            wanted = set()
+            if target is not None:
+                wanted.add(target.get("canonical_id", ""))
+            if raw.request.explicit_target_canonical_id:
+                wanted.add(raw.request.explicit_target_canonical_id)
+            for item in getattr(coverage, "items", ()) or ():
+                if target is not None and not wanted:
+                    continue
+                if target is not None and item.canonical_id not in wanted:
+                    continue
+                for alias in getattr(item, "aliases", ()) or ():
+                    if isinstance(alias, str) and alias.strip():
+                        urls.append(alias.strip())
+        scope = raw.manifest.get("scope") if isinstance(raw.manifest, Mapping) else None
+        terms: list[str] = []
+        if isinstance(scope, Mapping):
+            for key in ("market", "city"):
+                value = scope.get(key)
+                if isinstance(value, str) and value.strip():
+                    terms.append(value.strip())
+            topics = scope.get("topics")
+            if isinstance(topics, (list, tuple)):
+                terms.extend(str(item) for item in topics if str(item).strip())
+        return list(dict.fromkeys(urls)), terms
+
+    def _plan_stage(
+        self,
+        post: Post,
+        *,
+        raw: ReportingPacketInputs,
+        writer_brief: Any,
+        voice: Voice,
+        locale: str,
+        target: dict[str, str] | None,
+        findings: list[Any],
+    ) -> dict[str, Any]:
+        """One writer-family plan call, or deterministic fallback when appropriate."""
+        conflicts = (
+            tuple(getattr(raw.analysis, "unresolved_conflicts", ()) or ())
+            if raw.analysis is not None
+            else ()
+        )
+        target_urls, extra_terms = self._plan_target_urls_and_terms(
+            post, raw, target
+        )
+        search_context = plan_provider.plan_search_context_from_brief(
+            post.brief,
+            getattr(raw, "search_demand", None),
+            target_urls=target_urls,
+            assignment_terms=extra_terms,
+        )
+        plan_method = getattr(self.writer, "plan", None)
+        has_attached_findings = bool(getattr(raw, "findings", ()))
+        if has_attached_findings and findings and callable(plan_method):
+            plan = plan_method(
+                brief=writer_brief,
+                voice=voice,
+                locale=locale,
+                findings=findings,
+                analysis=raw.analysis,
+                search_demand=getattr(raw, "search_demand", None),
+                target_urls=target_urls,
+                assignment_terms=extra_terms,
+            )
+        else:
+            plan = plan_provider.fallback_plan(
+                brief=writer_brief,
+                findings=findings,
+                conflicts=conflicts,
+                search_context=search_context,
+            )
+        if not isinstance(plan, Mapping):
+            raise plan_provider.PlanValidationError(
+                "invalid_plan", "writer plan did not return an object"
+            )
+        plan = copy.deepcopy(dict(plan))
+        # Always record the demand context and matched ids, even when a custom
+        # writer plan omitted the metadata.
+        if plan.get("status") != "declined":
+            plan.setdefault("search_demand", search_context["summary"])
+            plan.setdefault(
+                "matched_opportunity_ids", search_context["matched_opportunity_ids"]
+            )
+            plan.setdefault(
+                "informing_opportunity_ids",
+                search_context["informing_opportunity_ids"],
+            )
+            plan.setdefault("search_queries", search_context["queries"])
+            plan.setdefault(
+                "matched_opportunities", search_context["matched_opportunities"]
+            )
+        return plan
 
     def _run_commissioned(
         self, post: Post, voice: Voice, guard: Callable[[], None]
@@ -874,8 +1016,104 @@ class Orchestrator:
                 expected=raw.expected,
             )
         guard()
+        findings = self._plan_findings(raw)
+        existing_artifact = post.artifacts.get(locale)
+        plan: dict[str, Any]
+        if existing_artifact is not None:
+            stored_plan = existing_artifact.editorial.get("plan")
+            if isinstance(stored_plan, Mapping):
+                plan = copy.deepcopy(dict(stored_plan))
+            else:
+                target_urls, extra_terms = self._plan_target_urls_and_terms(
+                    post, raw, target
+                )
+                search_context = plan_provider.plan_search_context_from_brief(
+                    post.brief,
+                    getattr(raw, "search_demand", None),
+                    target_urls=target_urls,
+                    assignment_terms=extra_terms,
+                )
+                conflicts = (
+                    tuple(
+                        getattr(raw.analysis, "unresolved_conflicts", ()) or ()
+                    )
+                    if raw.analysis is not None
+                    else ()
+                )
+                plan = plan_provider.fallback_plan(
+                    brief=writer_brief,
+                    findings=findings,
+                    conflicts=conflicts,
+                    search_context=search_context,
+                )
+        else:
+            try:
+                plan = self._plan_stage(
+                    post,
+                    raw=raw,
+                    writer_brief=writer_brief,
+                    voice=voice,
+                    locale=locale,
+                    target=target,
+                    findings=findings,
+                )
+            except plan_provider.PlanValidationError as exc:
+                self._event(
+                    post,
+                    "plan.invalid",
+                    locale=locale,
+                    code=exc.code,
+                    detail=exc.detail,
+                    refs=list(exc.refs),
+                )
+                return self._commission_hold(
+                    post,
+                    "invalid_plan",
+                    refs=tuple(dict.fromkeys(("plan", *exc.refs))),
+                    packet=packet,
+                    decision=decision,
+                    expected=raw.expected,
+                )
+        if plan.get("status") == "declined":
+            self._event(
+                post,
+                "plan.declined",
+                locale=locale,
+                status="declined",
+            )
+            return self._commission_hold(
+                post,
+                "plan_declined",
+                refs=("plan",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+                kind="skip",
+                plan=plan,
+            )
+        writer_brief = commissioning.apply_plan_to_brief(writer_brief, plan)
+        post.evidence_source["plan"] = copy.deepcopy(plan)
+        post.evidence_source["plan_excluded_findings"] = copy.deepcopy(
+            list(plan.get("excluded_findings") or [])
+        )
+        self.store.update_post(post)
+        self._event(
+            post,
+            "plan.decided",
+            locale=locale,
+            status=plan.get("status"),
+            target_words=plan.get("target_words"),
+            included_finding_ids=list(plan.get("included_finding_ids") or []),
+            excluded_finding_ids=list(plan.get("excluded_finding_ids") or []),
+            conflict_finding_ids=list(plan.get("conflict_finding_ids") or []),
+            matched_opportunity_ids=list(plan.get("matched_opportunity_ids") or []),
+            informing_opportunity_ids=list(
+                plan.get("informing_opportunity_ids") or []
+            ),
+            search_demand=copy.deepcopy(plan.get("search_demand")),
+        )
         expected_sources = commissioning.source_identities(sources)
-        if locale not in post.artifacts:
+        if existing_artifact is None:
             writer_sources = [source.model_copy(deep=True) for source in sources]
             with self._llm_events(post, stage="draft", locale=locale):
                 artifact = self.writer.write(
@@ -908,6 +1146,7 @@ class Orchestrator:
                     "question": raw.request.reader_question.strip(),
                     "angle": post.brief.topic.angle,
                     "started_at": utcnow().isoformat(),
+                    "plan": copy.deepcopy(plan),
                 }
             )
             artifact.editorial["commission"] = dict(binding)
@@ -941,6 +1180,9 @@ class Orchestrator:
                 decision=decision,
                 expected=raw.expected,
             )
+        if artifact.editorial.get("plan") != plan:
+            artifact.editorial["plan"] = copy.deepcopy(plan)
+            self.store.put_artifact(artifact)
         stored_review = artifact.editorial.get("review")
         if (
             isinstance(stored_review, dict)
@@ -1029,12 +1271,28 @@ class Orchestrator:
             return revised, writer_call_record(self.writer, issues=issues)
 
         max_rounds = max(0, int(post.brief.policy.fact_check_rounds))
+        try:
+            plan_required_points = plan_provider.required_points_from_plan(
+                plan, findings
+            )
+        except Exception:
+            return self._commission_hold(
+                post,
+                "invalid_plan",
+                refs=("plan.required_points",),
+                packet=packet,
+                decision=decision,
+                expected=raw.expected,
+            )
         result = review_stage.run(
             artifact=artifact,
             sources=list(sources),
             bindings_factory=bindings_for,
             max_rounds=max_rounds,
             write_correction=write_correction,
+            required_points=plan_required_points,
+            target_words=plan.get("target_words"),
+            thesis=str(plan.get("thesis") or ""),
         )
         final_artifact = result.get("artifact") or artifact
         outcome = str(result.get("status") or "failed")
@@ -1046,6 +1304,7 @@ class Orchestrator:
         final_artifact.status = outcome
         final_artifact.editorial["review"] = {
             "status": outcome,
+            "required_points": copy.deepcopy(plan_required_points),
             "rounds": rounds,
             "issues": issues,
             "report": copy.deepcopy(report),

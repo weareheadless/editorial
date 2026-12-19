@@ -1844,9 +1844,9 @@ def _expand_extraction_result(
             entry["slot"] = surface["slot"]
         surfaces.append(entry)
         for segment in parsed["segments"]:
-            if segment["classification"] != "assertive":
+            if segment["classification"] not in {"assertive", "recommendation"}:
                 continue
-            for assertion in segment["assertions"]:
+            for assertion in segment.get("assertions", []):
                 assertions.append(
                     {
                         "path": surface["path"],

@@ -1,0 +1,403 @@
+"""Offline unit tests for the editorial plan stage.
+
+These tests prove the plan contract, plan-derived required points, conflict
+preservation and generic audience context without any live model, network,
+tenant-specific mapping or vertical vocabulary.
+"""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from editorial import commissioning
+from editorial.models import Brief
+from editorial.providers import plan as plan_provider
+from editorial.providers.plan import (
+    PlanValidationError,
+    associate_conflicts,
+    build_plan_prompt,
+    plan_request_preview,
+    required_points_from_plan,
+    validate_plan,
+)
+
+FINDINGS = [
+    {
+        "finding_id": "f_fee",
+        "statement": "The issuer notice states the fee rises to GBP 56 from 1 May 2027.",
+        "what_changed": "The issuer notice sets a higher daily fee from May 2027.",
+        "affected_segments": ["licensed operators"],
+        "attribution_required": True,
+        "attribution": "Issuer Notice (origin: Harbour Authority)",
+    },
+    {
+        "finding_id": "f_waste",
+        "statement": "The weekly waste-handling charge ends on 1 May 2027.",
+        "what_changed": "A separate weekly charge ends.",
+        "affected_segments": ["licensed operators"],
+        "attribution_required": False,
+        "attribution": "",
+    },
+    {
+        "finding_id": "f_history",
+        "statement": "The prior fee schedule was published in 2024.",
+        "what_changed": "Background only.",
+        "affected_segments": ["licensed operators"],
+        "attribution_required": False,
+        "attribution": "",
+    },
+]
+CONFLICT = (
+    "A competing report says the fee rises to GBP 60, while the issuer notice "
+    "states the fee rises to GBP 56 from May 2027."
+)
+
+
+def _plan(**overrides):
+    data = {
+        "thesis": "The May 2027 fee change and ended weekly charge change the operator budget.",
+        "patterns": [
+            {
+                "rule": "One notice changes two operating charges.",
+                "finding_ids": ["f_fee", "f_waste"],
+            }
+        ],
+        "sections": [
+            {
+                "purpose": "State the fee change",
+                "reader_decision": "Decide the daily berthing budget line",
+                "finding_ids": ["f_fee"],
+                "keep": "GBP 56 per day from 1 May 2027",
+                "illustrative_finding_id": "f_fee",
+            },
+            {
+                "purpose": "State the ended charge",
+                "reader_decision": "Decide whether to keep the weekly waste line",
+                "finding_ids": ["f_waste"],
+                "keep": "The weekly waste-handling charge ends on 1 May 2027",
+                "illustrative_finding_id": None,
+            },
+        ],
+        "excluded": [
+            {
+                "finding_id": "f_history",
+                "reason": "Prior schedule is background and does not change the budget decision.",
+            }
+        ],
+        "target_words": 800,
+    }
+    data.update(overrides)
+    return data
+
+
+def _brief(*, reader: dict | None = None) -> Brief:
+    return Brief.model_validate(
+        {
+            "tenant": "tenant_plan_unit",
+            "locales": ["en"],
+            "topic": {
+                "question": "How do the 2027 fee changes affect an operator budget?",
+                "angle": "What the two charge changes mean for the next budget.",
+                "primary_keyword": "operator fee changes",
+            },
+            "reader": reader
+            or {
+                "who": "small licensed operators",
+                "place": "the inner district",
+                "decision": "whether to re-budget daily and weekly charges",
+            },
+            "policy": {"min_words": 350, "max_words": 1600},
+        }
+    )
+
+
+def test_plan_validates_exact_shape_and_records_excluded_findings():
+    plan = validate_plan(
+        _plan(),
+        findings=FINDINGS,
+        min_words=350,
+        max_words=1600,
+    )
+    assert plan["status"] == "accepted"
+    assert plan["declined"] is False
+    assert plan["target_words"] == 800
+    assert plan["included_finding_ids"] == ["f_fee", "f_waste"]
+    assert plan["excluded_finding_ids"] == ["f_history"]
+    assert plan["excluded_findings"] == [
+        {
+            "finding_id": "f_history",
+            "issue": "plan_excluded",
+            "reason": "Prior schedule is background and does not change the budget decision.",
+        }
+    ]
+    assert [row["keep"] for row in plan["sections"]] == [
+        "GBP 56 per day from 1 May 2027",
+        "The weekly waste-handling charge ends on 1 May 2027",
+    ]
+
+
+def test_required_points_come_from_section_keep_not_full_finding_statement():
+    plan = validate_plan(
+        _plan(),
+        findings=FINDINGS,
+        min_words=350,
+        max_words=1600,
+    )
+    points = required_points_from_plan(plan, FINDINGS)
+    assert [point["id"] for point in points] == ["f_fee", "f_waste"]
+    by_id = {point["id"]: point for point in points}
+    assert by_id["f_fee"]["description"] == "GBP 56 per day from 1 May 2027"
+    assert by_id["f_waste"]["description"] == (
+        "The weekly waste-handling charge ends on 1 May 2027"
+    )
+    assert by_id["f_fee"]["description"] != FINDINGS[0]["statement"]
+    assert by_id["f_waste"]["description"] != FINDINGS[1]["statement"]
+    assert by_id["f_fee"]["attribution_required"] is True
+    assert by_id["f_fee"]["attribution"] == FINDINGS[0]["attribution"]
+    assert "attribution_required" not in by_id["f_waste"]
+    assert "f_history" not in by_id
+    assert all(
+        row["description"] != FINDINGS[2]["statement"] for row in points
+    )
+
+
+def test_included_finding_keeps_disclosed_conflict_and_writer_context():
+    plan = validate_plan(
+        _plan(),
+        findings=FINDINGS,
+        min_words=350,
+        max_words=1600,
+        conflicts=[CONFLICT],
+    )
+    assert plan["conflict_finding_ids"] == ["f_fee"]
+    assert plan["conflicts"] == [
+        {"conflict": CONFLICT, "finding_ids": ["f_fee"], "preserved": True}
+    ]
+    fee_section = plan["sections"][0]
+    assert fee_section["conflicts"] == [CONFLICT]
+    assert plan["sections"][1]["conflicts"] == []
+
+    brief = _brief()
+    updated = commissioning.apply_plan_to_brief(brief, plan)
+    assert brief.requirements.action == ""
+    action = updated.requirements.action
+    assert "Editorial plan for this piece" in action
+    assert CONFLICT in action
+    assert "GBP 56 per day from 1 May 2027" in action
+    assert "one illustrative case per pattern" in action
+
+
+def test_conflict_association_is_generic_lexical_overlap():
+    linked = associate_conflicts(FINDINGS, [CONFLICT])
+    assert set(linked) == {"f_fee"}
+    unrelated = associate_conflicts(
+        FINDINGS,
+        ["A separate regional bus timetable dispute concerns routes and hours."],
+    )
+    assert unrelated == {}
+
+
+def test_unknown_finding_id_is_rejected():
+    data = _plan()
+    data["sections"][0]["finding_ids"] = ["f_unknown"]
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(data, findings=FINDINGS, min_words=350, max_words=1600)
+    assert caught.value.code == "unknown_finding_id"
+
+    excluded = _plan()
+    excluded["excluded"][0]["finding_id"] = "f_unknown"
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(excluded, findings=FINDINGS, min_words=350, max_words=1600)
+    assert caught.value.code == "unknown_finding_id"
+
+    pattern = _plan()
+    pattern["patterns"][0]["finding_ids"] = ["f_unknown"]
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(pattern, findings=FINDINGS, min_words=350, max_words=1600)
+    assert caught.value.code == "unknown_finding_id"
+
+
+def test_silently_dropping_a_finding_is_rejected():
+    data = _plan(excluded=[])
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(data, findings=FINDINGS, min_words=350, max_words=1600)
+    assert caught.value.code == "missing_finding"
+    assert "f_history" in caught.value.detail
+
+
+def test_finding_cannot_be_both_included_and_excluded():
+    data = _plan()
+    data["excluded"].append({"finding_id": "f_fee", "reason": "duplicate"})
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(data, findings=FINDINGS, min_words=350, max_words=1600)
+    assert caught.value.code == "finding_both_included_and_excluded"
+
+
+def test_target_words_outside_policy_range_is_rejected():
+    for target in (349, 1601, "800", True):
+        with pytest.raises(PlanValidationError) as caught:
+            validate_plan(
+                _plan(target_words=target),
+                findings=FINDINGS,
+                min_words=350,
+                max_words=1600,
+            )
+        assert caught.value.code in {
+            "target_words_out_of_range",
+            "invalid_target_words",
+        }
+
+
+def test_plan_response_must_have_exact_keys():
+    extra = _plan()
+    extra["unexpected"] = "value"
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(extra, findings=FINDINGS, min_words=350, max_words=1600)
+    assert caught.value.code == "invalid_plan_keys"
+    assert "unexpected" in caught.value.refs
+
+    missing = _plan()
+    missing.pop("target_words")
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(missing, findings=FINDINGS, min_words=350, max_words=1600)
+    assert caught.value.code == "invalid_plan_keys"
+
+
+def test_illustrative_finding_must_belong_to_its_section():
+    data = _plan()
+    data["sections"][0]["illustrative_finding_id"] = "f_waste"
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(data, findings=FINDINGS, min_words=350, max_words=1600)
+    assert caught.value.code == "illustrative_finding_outside_section"
+
+
+def test_decline_is_exact_and_records_context_without_sections():
+    search_context = {"summary": {"status": "absent"}, "matched_opportunity_ids": []}
+    plan = validate_plan(
+        {"decline": "None of the validated findings changes this reader's decision."},
+        findings=FINDINGS,
+        min_words=350,
+        max_words=1600,
+        search_context=search_context,
+    )
+    assert plan["status"] == "declined"
+    assert plan["declined"] is True
+    assert plan["decline_reason"] == (
+        "None of the validated findings changes this reader's decision."
+    )
+    assert plan["sections"] == []
+    assert plan["excluded"] == []
+    assert plan["excluded_findings"] == []
+    assert plan["search_demand"] == {"status": "absent"}
+    assert required_points_from_plan(plan, FINDINGS) == []
+
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(
+            {"decline": "Reason", "target_words": 800},
+            findings=FINDINGS,
+            min_words=350,
+            max_words=1600,
+        )
+    assert caught.value.code == "invalid_plan_keys"
+
+    with pytest.raises(PlanValidationError) as caught:
+        validate_plan(
+            {"decline": "   "},
+            findings=FINDINGS,
+            min_words=350,
+            max_words=1600,
+        )
+    assert caught.value.code == "invalid_decline"
+
+
+def test_plan_prompt_and_preview_are_generic_and_use_reader_and_demand():
+    brief = _brief()
+    demand = {
+        "status": "available",
+        "source": "crawlseo",
+        "projectId": "project_any",
+        "siteId": "site_any",
+        "readAt": "2027-04-05T09:00:00Z",
+        "reason": "",
+        "truncated": False,
+        "opportunities": [
+            {
+                "id": "opp_budget_change",
+                "title": "Operator fee changes and annual budgets",
+                "summary": "Small operators are searching for the changed daily fee and the ended weekly charge.",
+                "type": "update",
+                "status": "open",
+                "pageUrl": "https://example.test/operator-fee-budget",
+                "newPage": False,
+                "action": "Update the budget guide.",
+                "successMeasure": "qualified organic clicks",
+                "decisionReady": True,
+                "queries": ["operator fee changes 2027", "weekly charge ends"],
+                "evidence": {
+                    "query": "operator fee changes 2027",
+                    "impressions": 1200,
+                    "clicks": 80,
+                    "position": 4.2,
+                    "windowDays": 28,
+                },
+            },
+            {
+                "id": "opp_unrelated",
+                "title": "Regional municipal bus timetable",
+                "summary": "Bus timetable changes.",
+                "type": "new",
+                "status": "open",
+                "pageUrl": "https://example.test/bus",
+                "newPage": True,
+                "action": "Create a bus page.",
+                "successMeasure": "page views",
+                "decisionReady": False,
+                "queries": ["bus timetable 2027"],
+                "evidence": {
+                    "query": "bus timetable 2027",
+                    "impressions": 20,
+                    "clicks": 1,
+                    "position": 12.0,
+                    "windowDays": 28,
+                },
+            },
+        ],
+    }
+    preview = plan_request_preview(
+        brief=brief,
+        findings=FINDINGS,
+        search_demand=demand,
+    )
+    prompt = preview["user"]
+    assert preview["finding_ids"] == ["f_fee", "f_waste", "f_history"]
+    assert preview["reader"] == {
+        "who": "small licensed operators",
+        "place": "the inner district",
+        "decision": "whether to re-budget daily and weekly charges",
+    }
+    assert preview["matched_search_opportunity_ids"] == ["opp_budget_change"]
+    assert preview["informing_opportunity_ids"] == ["opp_budget_change"]
+    assert preview["search_queries"] == [
+        "operator fee changes 2027",
+        "weekly charge ends",
+    ]
+    assert "small licensed operators" in prompt
+    assert "the inner district" in prompt
+    assert "whether to re-budget daily and weekly charges" in prompt
+    assert "opp_budget_change" in prompt
+    assert "operator fee changes 2027" in prompt
+    assert "never a fact or source" in prompt
+    assert "never treat search demand as evidence" in prompt
+    assert "Cinderport" not in prompt
+    assert "opp_unrelated" not in prompt
+    assert prompt == build_plan_prompt(
+        brief=brief,
+        findings=FINDINGS,
+        analysis=None,
+        search_context=plan_provider.plan_search_context_from_brief(
+            brief, demand
+        ),
+        locale="en",
+    )

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
-from typing import Any, Protocol
+from typing import Any, Protocol, Sequence
 
 import httpx
 
@@ -70,6 +71,19 @@ class Writer(Protocol):
     """
 
     name: str
+
+    def plan(
+        self,
+        *,
+        brief: Brief,
+        voice: Voice,
+        locale: str,
+        findings: list[Any] | tuple[Any, ...] = (),
+        analysis: Any = None,
+        search_demand: Any = None,
+        target_urls: Sequence[str] = (),
+        assignment_terms: Sequence[str] = (),
+    ) -> dict[str, Any]: ...
 
     def write(
         self,
@@ -195,6 +209,12 @@ def _assignment(brief: Brief) -> list[str]:
     parts = [f"Write the piece. {brief.topic.question}".strip()]
     if brief.topic.angle:
         parts.append(brief.topic.angle)
+    if brief.reader.who:
+        parts.append(f"The reader is {brief.reader.who}.")
+    if brief.reader.place:
+        parts.append(f"The reader is in {brief.reader.place}.")
+    if brief.reader.decision:
+        parts.append(f"The decision this piece informs: {brief.reader.decision}.")
     if business.audience:
         parts.append(f"It is for {business.audience}.")
     if business.location:
@@ -237,6 +257,13 @@ def _assignment(brief: Brief) -> list[str]:
 
 
 def _correction_block(issues: list[str]) -> str:
+    if any(str(issue).startswith("Length correction:") for issue in issues):
+        return (
+            "The review rejected these. Apply each correction instruction below, "
+            "changing only what it requires for the target length and the flagged "
+            "sentences, and do not add new facts:\n- "
+            + "\n- ".join(issues)
+        )
     return (
         "The fact check rejected these. Change only the flagged sentences and "
         "the minimum around them needed for flow; keep all other text as-is, "
@@ -1292,6 +1319,10 @@ class OpenAIWriter:
         self.last_call: llm.CallInfo | None = None
         self.last_request: dict[str, Any] | None = None
         self.last_response: dict[str, Any] | None = None
+        self.last_plan_request: dict[str, Any] | None = None
+        self.last_plan_response: dict[str, Any] | None = None
+        self.last_plan_model: str | None = None
+        self.last_plan_search: dict[str, Any] | None = None
 
     @property
     def providers(self) -> list[llm.Provider]:
@@ -1416,6 +1447,59 @@ class OpenAIWriter:
             raise WriterError("writer returned a non-JSON response") from last
         raise WriterError(f"writer request failed after retries: {last}") from last
 
+    def plan(
+        self,
+        *,
+        brief: Brief,
+        voice: Voice,
+        locale: str,
+        findings: list[Any] | tuple[Any, ...] = (),
+        analysis: Any = None,
+        search_demand: Any = None,
+        target_urls: Sequence[str] = (),
+        assignment_terms: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """One writer-family call: plan the piece from validated findings.
+
+        The plan is strict JSON validated against the finding ids, exclusion
+        coverage, policy word range and disclosed conflicts. Search demand is
+        audience context passed to the plan, never evidence for a claim.
+        """
+        from . import plan as plan_module
+
+        search_context = plan_module.plan_search_context_from_brief(
+            brief,
+            search_demand,
+            target_urls=target_urls,
+            assignment_terms=assignment_terms,
+        )
+        prompt = plan_module.build_plan_prompt(
+            brief=brief,
+            findings=findings,
+            analysis=analysis,
+            search_context=search_context,
+            locale=locale,
+        )
+        system = _system_prompt(voice, locale)
+        data = self._call(system, prompt)
+        self.last_plan_request = copy.deepcopy(self.last_request)
+        self.last_plan_response = copy.deepcopy(self.last_response)
+        self.last_plan_model = self.last_model
+        self.last_plan_search = copy.deepcopy(search_context["summary"])
+        conflicts = (
+            tuple(getattr(analysis, "unresolved_conflicts", ()) or ())
+            if analysis is not None
+            else ()
+        )
+        return plan_module.validate_plan(
+            data,
+            findings=findings,
+            min_words=int(brief.policy.min_words),
+            max_words=int(brief.policy.max_words),
+            conflicts=conflicts,
+            search_context=search_context,
+        )
+
     def write(
         self,
         *,
@@ -1521,6 +1605,38 @@ class FakeWriter:
     """Deterministic writer for smoke tests. Quotes real passages, invents nothing."""
 
     name = "fake"
+
+    def plan(
+        self,
+        *,
+        brief: Brief,
+        voice: Voice,
+        locale: str,
+        findings: list[Any] | tuple[Any, ...] = (),
+        analysis: Any = None,
+        search_demand: Any = None,
+        target_urls: Sequence[str] = (),
+        assignment_terms: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        from . import plan as plan_module
+
+        search_context = plan_module.plan_search_context_from_brief(
+            brief,
+            search_demand,
+            target_urls=target_urls,
+            assignment_terms=assignment_terms,
+        )
+        conflicts = (
+            tuple(getattr(analysis, "unresolved_conflicts", ()) or ())
+            if analysis is not None
+            else ()
+        )
+        return plan_module.fallback_plan(
+            brief=brief,
+            findings=findings,
+            conflicts=conflicts,
+            search_context=search_context,
+        )
 
     def write(
         self,

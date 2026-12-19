@@ -43,6 +43,15 @@ _RESPONSE_KEYS = frozenset({"version", "digest", "surfaces"})
 _SURFACE_KEYS = frozenset({"path", "segments"})
 _ASSERTIVE_KEYS = frozenset({"classification", "text", "assertions"})
 _NONASSERTIVE_KEYS = frozenset({"classification", "text", "reason"})
+_RECOMMENDATION_ASSERTION_KEYS = frozenset(
+    {"classification", "text", "assertions"}
+)
+_RECOMMENDATION_REASON_KEYS = frozenset(
+    {"classification", "text", "reason"}
+)
+_RECOMMENDATION_BOTH_KEYS = frozenset(
+    {"classification", "text", "assertions", "reason"}
+)
 _ASSERTION_KEYS = frozenset({"text"})
 _ENVELOPE_KEYS = frozenset({"raw", "routing"})
 _ROUTING_KEYS = frozenset({"checker", "finish"})
@@ -309,13 +318,32 @@ def _validate_segments(
         if type(classification) is not str or classification not in {
             "assertive",
             "nonassertive",
+            "recommendation",
         }:
             raise ExtractionError(
                 "invalid_classification",
-                f"{label} classification must be assertive or nonassertive",
+                f"{label} classification must be assertive, nonassertive or recommendation",
                 path,
             )
-        expected = _ASSERTIVE_KEYS if classification == "assertive" else _NONASSERTIVE_KEYS
+        if classification == "assertive":
+            expected = _ASSERTIVE_KEYS
+        elif classification == "nonassertive":
+            expected = _NONASSERTIVE_KEYS
+        else:
+            raw_keys = frozenset(raw_segment) if type(raw_segment) is dict else frozenset()
+            if raw_keys not in {
+                _RECOMMENDATION_ASSERTION_KEYS,
+                _RECOMMENDATION_REASON_KEYS,
+                _RECOMMENDATION_BOTH_KEYS,
+            }:
+                if raw_keys - _RECOMMENDATION_BOTH_KEYS:
+                    raise ExtractionError(
+                        "extra_key", f"{label} has unexpected keys", path
+                    )
+                raise ExtractionError(
+                    "missing_key", f"{label} is missing required keys", path
+                )
+            expected = raw_keys
         segment = _exact(raw_segment, expected, path, label)
         segment_text = _require_string(segment["text"], path, f"{label}.text")
         if not segment_text:
@@ -340,37 +368,58 @@ def _validate_segments(
                 path,
             )
         end = start + len(segment_text)
-        if classification == "assertive":
-            assertions = segment["assertions"]
-            if type(assertions) is not list or not assertions:
-                raise ExtractionError(
-                    "invalid_assertions",
-                    f"{label} assertive segment needs at least one assertion",
-                    path,
-                )
-            parsed_assertions = []
-            for a_index, assertion in enumerate(assertions):
-                assertion_label = f"{label}.assertions[{a_index}]"
-                item = _exact(assertion, _ASSERTION_KEYS, path, assertion_label)
-                assertion_text = _require_string(
-                    item["text"], path, f"{assertion_label}.text"
-                )
-                if not assertion_text or assertion_text not in segment_text:
+        if classification in {"assertive", "recommendation"}:
+            parsed_assertions: list[dict[str, str]] = []
+            if "assertions" in segment:
+                assertions = segment["assertions"]
+                if type(assertions) is not list:
                     raise ExtractionError(
-                        "assertion_literal_mismatch",
-                        f"{assertion_label} text is not an exact literal in the segment",
+                        "invalid_assertions",
+                        f"{label} assertions must be a list",
                         path,
                     )
-                parsed_assertions.append({"text": assertion_text})
-            result.append(
-                {
-                    "start": start,
-                    "end": end,
-                    "literal": segment_text,
-                    "classification": "assertive",
-                    "assertions": parsed_assertions,
-                }
-            )
+                if classification == "assertive" and not assertions:
+                    raise ExtractionError(
+                        "invalid_assertions",
+                        f"{label} assertive segment needs at least one assertion",
+                        path,
+                    )
+                for a_index, assertion in enumerate(assertions):
+                    assertion_label = f"{label}.assertions[{a_index}]"
+                    item = _exact(
+                        assertion, _ASSERTION_KEYS, path, assertion_label
+                    )
+                    assertion_text = _require_string(
+                        item["text"], path, f"{assertion_label}.text"
+                    )
+                    if not assertion_text or assertion_text not in segment_text:
+                        raise ExtractionError(
+                            "assertion_literal_mismatch",
+                            f"{assertion_label} text is not an exact literal in the segment",
+                            path,
+                        )
+                    parsed_assertions.append({"text": assertion_text})
+            reason_text: str | None = None
+            if "reason" in segment:
+                reason_text = _require_string(
+                    segment["reason"], path, f"{label}.reason"
+                )
+                if not reason_text.strip():
+                    raise ExtractionError(
+                        "invalid_reason",
+                        f"{label} recommendation reason must be nonblank",
+                        path,
+                    )
+            normalized_segment: dict[str, Any] = {
+                "start": start,
+                "end": end,
+                "literal": segment_text,
+                "classification": classification,
+                "assertions": parsed_assertions,
+            }
+            if reason_text is not None:
+                normalized_segment["reason"] = reason_text
+            result.append(normalized_segment)
         else:
             reason = _require_string(segment["reason"], path, f"{label}.reason")
             if not reason.strip():
@@ -448,8 +497,8 @@ def _parse_payload(
             entry["slot"] = surface["slot"]
         result_surfaces.append(entry)
         for segment in segments:
-            if segment["classification"] == "assertive":
-                for assertion in segment["assertions"]:
+            if segment["classification"] in {"assertive", "recommendation"}:
+                for assertion in segment.get("assertions", []):
                     assertions.append(
                         {
                             "path": path,
@@ -458,7 +507,7 @@ def _parse_payload(
                             "text": assertion["text"],
                         }
                     )
-            else:
+            elif segment["classification"] == "nonassertive":
                 nonassertive.append(
                     {
                         "path": path,
@@ -550,8 +599,8 @@ def _expand_result_to_inventory(
             entry["slot"] = surface["slot"]
         surfaces.append(entry)
         for segment in parsed["segments"]:
-            if segment["classification"] == "assertive":
-                for assertion in segment["assertions"]:
+            if segment["classification"] in {"assertive", "recommendation"}:
+                for assertion in segment.get("assertions", []):
                     assertions.append(
                         {
                             "path": surface["path"],
@@ -560,7 +609,7 @@ def _expand_result_to_inventory(
                             "text": assertion["text"],
                         }
                     )
-            else:
+            elif segment["classification"] == "nonassertive":
                 nonassertive.append(
                     {
                         "path": surface["path"],

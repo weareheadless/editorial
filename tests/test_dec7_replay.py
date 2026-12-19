@@ -12,6 +12,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -84,6 +85,7 @@ def _bounded_transport(tmp_path, inner, *, name="run-record.jsonl", counter=None
         "input_rate_units_per_token": 2,
         "output_rate_units_per_token": 10,
         "approved_ceiling_units": 5_000_000,
+        "max_calls": 2,
     }
     kwargs.update(overrides)
     return BoundedSingleUseTransport(**kwargs)
@@ -203,7 +205,21 @@ def _held_draft_payload(quote: str, source_id: str, *, suffix: str) -> dict:
             + "This synthetic recording exercises the commissioned gateway "
             "writer and parser only. La señal de España: café y revisión. "
             "The draft is held pending independent review and is not verified "
-            "or publishable."
+            "or publishable. "
+            + (
+                "This replay paragraph exists so the synthetic draft meets the "
+                "minimum length policy without adding new factual assertions. "
+                "It repeats the same held status in plain language: the recorded "
+                "completion is reviewed by the independent checker before any "
+                "publication step, and publication stays disabled throughout the "
+                "isolated run. Every added sentence here describes only the "
+                "synthetic replay procedure and the bounded transport behavior. "
+                "It does not state a new external fact, does not add a citation, "
+                "and does not change what the recorded notice establishes. "
+                "The draft remains a fixture for offline tests and is never "
+                "delivered to a destination. The paragraph only reaches the "
+                "configured minimum when combined with the quoted passage above. "
+            ) * 3
         ),
         "meta_title": f"Cinderport berthing notice {suffix}",
         "meta_description": "Synthetic recording for the replay path.",
@@ -214,6 +230,35 @@ def _held_draft_payload(quote: str, source_id: str, *, suffix: str) -> dict:
                 "source_id": source_id,
             }
         ],
+    }
+
+
+def _simple_plan_payload(probe: dict, *, target_words: int = 800, keep: str = "State the inner harbour berthing fee and start date.") -> dict:
+    findings = list(getattr(probe["inputs"], "findings", ()) or ())
+    rows = []
+    for finding in findings:
+        if isinstance(finding, dict):
+            rows.append((str(finding.get("finding_id")), str(finding.get("statement"))))
+        else:
+            rows.append((str(finding.finding_id), str(finding.statement)))
+    return {
+        "thesis": str(probe["post"].brief.topic.question),
+        "patterns": [
+            {"rule": statement, "finding_ids": [finding_id]}
+            for finding_id, statement in rows
+        ],
+        "sections": [
+            {
+                "purpose": f"Present finding {finding_id}",
+                "reader_decision": "Decide what this finding changes for the reader",
+                "finding_ids": [finding_id],
+                "keep": keep,
+                "illustrative_finding_id": finding_id,
+            }
+            for finding_id, _statement in rows
+        ],
+        "excluded": [],
+        "target_words": int(target_words),
     }
 
 
@@ -1270,8 +1315,8 @@ def test_real_update_existing_requires_prior_target_and_never_drafts_new(
         tmp_path / "update-work",
         model_transport=transport,
     )
-    assert len(inner.calls) == 1
-    request = inner.calls[0]
+    assert len(inner.calls) == 2
+    request = inner.calls[1]
     assert result["state"] == "held"
     assert result["refusal_reason"] == "commission_review_required"
     assert result["artifact_status"] == "held"
@@ -1279,7 +1324,7 @@ def test_real_update_existing_requires_prior_target_and_never_drafts_new(
         "disposition": "update_existing",
         "existing_post_id": PRIOR_TARGET_ID,
     }
-    assert result["model_calls"] == 1
+    assert result["model_calls"] == 2
     assert result["assessment"]["disposition"] == "update_existing"
     prompt_text = request["system"] + "\n" + request["user"]
     assert "Susi MacDonald" in request["system"]
@@ -1310,7 +1355,10 @@ class _RecordingInner:
 
     def __call__(self, request: dict) -> dict:
         self.calls.append(self._copy(request))
-        if self.response_builder is not None:
+        if dec7_replay.is_plan_request(request):
+            payload = dec7_replay.plan_payload_from_request(request)
+            response = _valid_response(payload)
+        elif self.response_builder is not None:
             response = self.response_builder(self.payload)
         else:
             response = _valid_response(self.payload)
@@ -1384,8 +1432,8 @@ def test_commissioned_orchestrator_with_offline_recording_transport_only(
         tmp_path / "orchestrated",
         model_transport=transport,
     )
-    assert len(inner.calls) == 1
-    request = inner.calls[0]
+    assert len(inner.calls) == 2
+    request = inner.calls[1]
     assert request["payload"] == {
         "temperature": 0.4,
         "max_tokens": 24000,
@@ -1413,38 +1461,43 @@ def test_commissioned_orchestrator_with_offline_recording_transport_only(
     assert result["published"] is False
     assert result["receipts"] == 0
     model_call = result["model_call"]
-    assert model_call["calls"] == 1
+    assert model_call["calls"] == 2
     assert model_call["pinned_model"] == PINNED_MODEL
     assert model_call["request"] == request
-    assert model_call["response"] == inner.responses[0]
-    assert counter.canonical_requests == [canonical_request(request)]
-    assert json.loads(counter.canonical_requests[0]) == request
+    assert model_call["response"] == inner.responses[1]
+    assert counter.canonical_requests == [
+        canonical_request(inner.calls[0]),
+        canonical_request(request),
+    ]
+    assert json.loads(counter.canonical_requests[1]) == request
     assert model_call["request_digest"] == request_digest(request)
     assert model_call["approved_request_digest"] is None
     assert model_call["input_bound_source"] == "trusted_request_input_counter"
-    assert model_call["request_input_token_upper_bound"] == counter.bounds[0]
+    assert model_call["request_input_token_upper_bound"] == counter.bounds[1]
     assert model_call["usage"] == {
         "prompt_tokens": 900,
         "completion_tokens": 700,
         "total_tokens": 1600,
     }
     assert model_call["actual_units"] == 900 * 2 + 700 * 10
-    assert model_call["reserved_units"] == counter.bounds[0] * 2 + 24000 * 10
+    assert model_call["reserved_units"] == counter.bounds[1] * 2 + 24000 * 10
     assert model_call["approved_ceiling_units"] == 5_000_000
     assert model_call["record_path"] == str(record_path)
     assert [event["state"] for event in model_call["record_events"]] == [
         "reserved",
         "settled",
+        "reserved",
+        "settled",
     ]
-    reserved_event = model_call["record_events"][0]
+    reserved_event = model_call["record_events"][2]
     assert reserved_event["request_digest"] == request_digest(request)
     assert reserved_event["approved_request_digest"] is None
     assert reserved_event["input_bound_source"] == "trusted_request_input_counter"
-    assert reserved_event["request_input_token_upper_bound"] == counter.bounds[0]
-    assert model_call["record_events"][1]["request_digest"] == request_digest(request)
+    assert reserved_event["request_input_token_upper_bound"] == counter.bounds[1]
+    assert model_call["record_events"][3]["request_digest"] == request_digest(request)
     assert model_call["model"] == PINNED_MODEL
     assert transport.used is True
-    assert transport.call_count == 1
+    assert transport.call_count == 2
 
 
 def test_commissioned_prompt_before_after_bounded_research_analysis(
@@ -1551,8 +1604,8 @@ def test_commissioned_prompt_before_after_bounded_research_analysis(
             tmp_path / f"{label}-work",
             model_transport=transport,
         )
-        assert len(inner.calls) == 1
-        request = inner.calls[0]
+        assert len(inner.calls) == 2
+        request = inner.calls[1]
         assert result["state"] == "held"
         assert result["artifact_status"] == "held"
         assert result["published"] is False
@@ -1673,13 +1726,19 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
     passage = probe["inputs"].manifest["passages"][0]
     quote = passage["quote"]
     payload = _held_draft_payload(quote, passage["sourceId"], suffix="gateway")
+    plan_payload = _simple_plan_payload(probe)
     stream = _GatewayHTTPStream(
         [
             _GatewayStreamResponse(
                 chunks=_gateway_sse_chunks(
+                    _gateway_sse(plan_payload, model=expected_response_model)
+                )
+            ),
+            _GatewayStreamResponse(
+                chunks=_gateway_sse_chunks(
                     _gateway_sse(payload, model=expected_response_model)
                 )
-            )
+            ),
         ]
     )
     counter = _TrustedCounter()
@@ -1698,6 +1757,7 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
         input_rate_units_per_token=2,
         output_rate_units_per_token=10,
         approved_ceiling_units=5_000_000,
+        max_calls=2,
     )
     assert transport.pinned_route == expected_route
     assert transport.pinned_model == expected_model
@@ -1709,8 +1769,8 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
         tmp_path / f"work-{expected_route}",
         model_transport=transport,
     )
-    assert len(stream.calls) == 1
-    call = stream.calls[0]
+    assert len(stream.calls) == 2
+    call = stream.calls[1]
     assert call["method"] == "POST"
     assert call["url"] == f"{gateway_url}/compat/chat/completions"
     assert call["timeout"] == 1800.0
@@ -1749,9 +1809,9 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
     assert result["artifact_status"] == "held"
     assert result["published"] is False
     assert result["receipts"] == 0
-    assert result["model_calls"] == 1
+    assert result["model_calls"] == 2
     model_call = result["model_call"]
-    assert model_call["calls"] == 1
+    assert model_call["calls"] == 2
     assert model_call["pinned_route"] == expected_route
     assert model_call["pinned_model"] == expected_model
     assert model_call["model"] == expected_response_model
@@ -1759,10 +1819,10 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
     assert model_call["response"]["model"] == expected_response_model
     response_content = model_call["response"]["choices"][0]["message"]["content"]
     assert "La señal de España: café y revisión." in response_content
-    assert json.loads(counter.canonical_requests[0]) == model_call["request"]
+    assert json.loads(counter.canonical_requests[1]) == model_call["request"]
     assert model_call["input_bound_source"] == "trusted_request_input_counter"
-    assert model_call["request_input_token_upper_bound"] == counter.bounds[0]
-    assert model_call["reserved_units"] == counter.bounds[0] * 2 + 24000 * 10
+    assert model_call["request_input_token_upper_bound"] == counter.bounds[1]
+    assert model_call["reserved_units"] == counter.bounds[1] * 2 + 24000 * 10
     assert model_call["usage"] == {
         "prompt_tokens": 900,
         "completion_tokens": 700,
@@ -1773,17 +1833,22 @@ def test_commissioned_replay_uses_mocked_gateway_http_stream(
     assert model_call["output_rate_units_per_token"] == 10
     assert model_call["approved_ceiling_units"] == 5_000_000
     events = model_call["record_events"]
-    assert [event["state"] for event in events] == ["reserved", "settled"]
-    assert events[0]["pinned_route"] == expected_route
-    assert events[0]["pinned_model"] == expected_model
-    assert events[0]["request_digest"] == model_call["request_digest"]
-    assert events[0]["input_rate_units_per_token"] == 2
-    assert events[0]["output_rate_units_per_token"] == 10
-    assert events[0]["approved_ceiling_units"] == 5_000_000
-    assert events[0]["reserved_units"] == counter.bounds[0] * 2 + 24000 * 10
-    assert events[1]["pinned_route"] == expected_route
-    assert events[1]["pinned_model"] == expected_model
-    assert events[1]["actual_units"] == 900 * 2 + 700 * 10
+    assert [event["state"] for event in events] == [
+        "reserved",
+        "settled",
+        "reserved",
+        "settled",
+    ]
+    assert events[2]["pinned_route"] == expected_route
+    assert events[2]["pinned_model"] == expected_model
+    assert events[2]["request_digest"] == model_call["request_digest"]
+    assert events[2]["input_rate_units_per_token"] == 2
+    assert events[2]["output_rate_units_per_token"] == 10
+    assert events[2]["approved_ceiling_units"] == 5_000_000
+    assert events[2]["reserved_units"] == counter.bounds[1] * 2 + 24000 * 10
+    assert events[3]["pinned_route"] == expected_route
+    assert events[3]["pinned_model"] == expected_model
+    assert events[3]["actual_units"] == 900 * 2 + 700 * 10
 
 
 @pytest.mark.parametrize(
@@ -2370,14 +2435,19 @@ def test_commissioned_replay_rejects_truncated_bounded_response(tmp_path, monkey
             tmp_path / "work-truncated",
             model_transport=transport,
         )
-    assert len(inner.calls) == 1
+    assert len(inner.calls) == 2
     assert transport.used is True
-    assert transport.call_count == 1
-    assert transport.response is None
-    assert transport.actual_units is None
+    assert transport.call_count == 2
+    assert transport.response == inner.responses[0]
+    assert transport.actual_units == 900 * 2 + 700 * 10
     events = read_record_events(transport.record_path)
-    assert [event["state"] for event in events] == ["reserved", "ambiguous"]
-    assert events[1]["reason"] == "finish_reason_not_stop"
+    assert [event["state"] for event in events] == [
+        "reserved",
+        "settled",
+        "reserved",
+        "ambiguous",
+    ]
+    assert events[3]["reason"] == "finish_reason_not_stop"
 
     restarted_inner = _RecordingInner({})
     restarted = _bounded_transport(
@@ -2400,7 +2470,7 @@ REVIEW_PIN = {
 }
 REVIEW_REQUIRED_POINTS = [
     {
-        "id": "hfee",
+        "id": "mkt_find:0f70465864574202efa1b132",
         "description": "State the inner harbour berthing fee and start date.",
     }
 ]
@@ -2615,7 +2685,7 @@ def _review_gateway_bundle(
     approved_model_metadata=None,
     include_model_metadata=True,
     prefix="review",
-    max_calls: int = 1,
+    max_calls: int = 2,
 ):
     from editorial.providers import llm
     from tests.dec7_bounded_transport import ReplayAggregateBudget
@@ -2661,15 +2731,35 @@ def _review_gateway_bundle(
         "CLAIM_MARKER_NOT_IN_REVIEW; the writer claim is not review input."
     )
 
+    draft_word_count = len(
+        re.findall(r"[A-Za-z0-9'’-]+", draft_payload["body_markdown"])
+    )
+    draft_target_words = min(1600, max(350, draft_word_count))
+
     def base_handler(index, body, _call):
         if index == 0:
+            request = dict(
+                user=body["messages"][1]["content"],
+                system=body["messages"][0]["content"],
+            )
+            return _gateway_response_for_payload(
+                dec7_replay.plan_payload_from_request(
+                    request,
+                    keep_by_finding={
+                        point["id"]: point["description"] for point in points
+                    },
+                    target_words=draft_target_words,
+                ),
+                model=writer_response_model,
+            )
+        if index == 1:
             return _gateway_response_for_payload(
                 draft_payload, model=writer_response_model
             )
         request = json.loads(body["messages"][1]["content"])
-        if index == 1 and request.get("version") == "extraction/1":
+        if index == 2 and request.get("version") == "extraction/1":
             response = _extraction_response_for_replay(request, quote)
-        elif index == 2 and request.get("version") == "claim-review/1":
+        elif index == 3 and request.get("version") == "claim-review/1":
             response = _review_response_for_replay(request, quote)
         else:
             raise AssertionError(f"unexpected replay gateway request {request!r}")
@@ -2773,8 +2863,8 @@ def test_review_replay_normal_path_uses_mocked_sse_for_writer_extraction_and_rev
     )
 
     stream = bundle["stream"]
-    assert len(stream.calls) == 3
-    assert [call["method"] for call in stream.calls] == ["POST", "POST", "POST"]
+    assert len(stream.calls) == 4
+    assert [call["method"] for call in stream.calls] == ["POST"] * 4
     for call in stream.calls:
         assert call["url"] == (
             "https://gateway.ai.cloudflare.com/v1/account123/"
@@ -2787,15 +2877,17 @@ def test_review_replay_normal_path_uses_mocked_sse_for_writer_extraction_and_rev
         assert "Authorization" not in headers
         assert headers["cf-aig-collect-log"] == "false"
         assert "x-opencode-session" in headers
-    writer_body, extraction_body, review_body = [
+    plan_body, writer_body, extraction_body, review_body = [
         call["json"] for call in stream.calls
     ]
+    assert plan_body["model"] == bundle["writer_model"]
     assert writer_body["model"] == bundle["writer_model"]
     assert extraction_body["model"] == bundle["checker_model"]
     assert review_body["model"] == bundle["checker_model"]
-    assert writer_body["response_format"] == {"type": "json_object"}
-    assert writer_body["temperature"] == 0.4
-    assert writer_body["max_tokens"] == 24000
+    for body in (plan_body, writer_body):
+        assert body["response_format"] == {"type": "json_object"}
+        assert body["temperature"] == 0.4
+        assert body["max_tokens"] == 24000
     for body in (extraction_body, review_body):
         assert body["response_format"] == {"type": "json_object"}
         assert body["temperature"] == 0.0
@@ -2875,8 +2967,8 @@ def test_review_replay_normal_path_uses_mocked_sse_for_writer_extraction_and_rev
     assert result["artifact_status"] == "reviewed"
     assert result["published"] is False
     assert result["receipts"] == 0
-    assert result["model_calls"] == 3
-    assert result["model_call"]["calls"] == 1
+    assert result["model_calls"] == 4
+    assert result["model_call"]["calls"] == 2
     review_info = result["independent_review"]
     assert review_info["status"] == "reviewed"
     assert review_info["artifact_status"] == "reviewed"
@@ -2928,31 +3020,32 @@ def test_review_replay_normal_path_uses_mocked_sse_for_writer_extraction_and_rev
             if stage == "writer"
             else review_info[stage]
         )
-        assert transport.call_count == 1
+        expected_calls = 2 if stage == "writer" else 1
+        assert transport.call_count == expected_calls
         assert transport.used is True
-        assert summary["calls"] == 1
+        assert summary["calls"] == expected_calls
         assert summary["stage"] == stage
         expected_family = "deepseek" if stage == "writer" else "google"
         assert summary["pinned_family"] == expected_family
         assert summary["aggregate_ceiling_units"] == REVIEW_AGGREGATE_CEILING
         assert summary["approved_ceiling_units"] == REVIEW_STAGE_CEILINGS[stage]
         events = summary["record_events"]
-        assert [event["state"] for event in events] == ["reserved", "settled"]
-        assert events[0]["budget_stage"] == stage
-        assert events[0]["pinned_family"] == expected_family
-        assert events[1]["budget_stage"] == stage
-        assert events[1]["pinned_family"] == expected_family
-        assert events[1]["actual_units"] == summary["actual_units"]
+        assert [event["state"] for event in events] == ["reserved", "settled"] * expected_calls
+        for event in events:
+            assert event["budget_stage"] == stage
+            assert event["pinned_family"] == expected_family
+        assert events[-1]["actual_units"] == summary["actual_units"]
         assert summary["actual_units"] <= summary["reserved_units"]
-    assert len(bundle["counter"].canonical_requests) == 3
-    for index, stage in enumerate(("writer", "extraction", "review")):
-        canonical = json.loads(bundle["counter"].canonical_requests[index])
+    assert len(bundle["counter"].canonical_requests) == 4
+    canonical_requests = [
+        json.loads(value) for value in bundle["counter"].canonical_requests
+    ]
+    for canonical in canonical_requests:
         assert set(canonical) == {"system", "user", "payload", "model"}
         assert canonical["payload"]["max_tokens"] == 24000
-        if stage == "writer":
-            assert canonical == result["model_call"]["request"]
-        else:
-            assert canonical == review_info[stage]["request"]
+    assert canonical_requests[1] == result["model_call"]["request"]
+    assert canonical_requests[2] == review_info["extraction"]["request"]
+    assert canonical_requests[3] == review_info["review"]["request"]
     assert (
         result["independent_review"]["review_input_digest"]
         == review_request["digest"]
@@ -3011,7 +3104,7 @@ def test_review_replay_bad_extraction_response_stays_held_without_review_request
     stream_holder = {}
 
     def handler(index, body, call):
-        if index != 1:
+        if index != 2:
             return stream_holder["base"](index, body, call)
         return _GatewayStreamResponse(
             chunks=_gateway_sse_chunks(
@@ -3034,13 +3127,13 @@ def test_review_replay_bad_extraction_response_stays_held_without_review_request
         required_points=bundle["points"],
         approved_model_metadata=bundle["model_metadata"]
     )
-    assert len(bundle["stream"].calls) == 2
+    assert len(bundle["stream"].calls) == 3
     assert result["state"] == "held"
     assert result["artifact_status"] == "failed"
     assert result["refusal_reason"] == "commission_review_failed"
     assert result["refusal_decision"] == "hold"
     assert result["published"] is False
-    assert result["model_calls"] == 2
+    assert result["model_calls"] == 3
     info = result["independent_review"]
     assert info["status"] == "failed"
     assert info["report_valid"] is True
@@ -3052,7 +3145,7 @@ def test_review_replay_bad_extraction_response_stays_held_without_review_request
     assert info["extraction"]["record_events"][0]["state"] == "reserved"
     assert info["extraction"]["record_events"][1]["state"] == "settled"
     assert info["rounds"][0]["outcome"] == "failed"
-    assert result["model_call"]["calls"] == 1
+    assert result["model_call"]["calls"] == 2
 
 
 def test_review_replay_bad_citation_response_marks_assertion_unresolved_held(tmp_path):
@@ -3060,7 +3153,7 @@ def test_review_replay_bad_citation_response_marks_assertion_unresolved_held(tmp
     stream_holder = {}
 
     def handler(index, body, call):
-        if index != 2:
+        if index != 3:
             return stream_holder["base"](index, body, call)
         request = json.loads(body["messages"][1]["content"])
         response = _review_response_for_replay(request, stream_holder["quote"])
@@ -3083,7 +3176,7 @@ def test_review_replay_bad_citation_response_marks_assertion_unresolved_held(tmp
         required_points=bundle["points"],
         approved_model_metadata=bundle["model_metadata"]
     )
-    assert len(bundle["stream"].calls) == 3
+    assert len(bundle["stream"].calls) == 4
     assert result["state"] == "held"
     assert result["artifact_status"] == "needs_reporting"
     assert result["refusal_reason"] == "commission_needs_reporting"
@@ -3105,7 +3198,7 @@ def test_review_replay_bad_citation_response_marks_assertion_unresolved_held(tmp
         "narrow to source",
         "delete",
     ]
-    assert result["model_call"]["calls"] == 1
+    assert result["model_call"]["calls"] == 2
 
 
 def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
@@ -3117,7 +3210,7 @@ def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
     # A stream failure after the review request is sent makes the charge
     # ambiguous: the bounded wrapper must record it and never retry/fallback.
     def raising_handler(index, body, call):
-        if index != 2:
+        if index != 3:
             return stream_holder["base"](index, body, call)
         return RuntimeError("simulated ambiguous review charge")
 
@@ -3139,7 +3232,7 @@ def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
         required_points=bundle["points"],
         approved_model_metadata=bundle["model_metadata"]
     )
-    assert len(bundle["stream"].calls) == 3
+    assert len(bundle["stream"].calls) == 4
     assert result["state"] == "held"
     assert result["artifact_status"] == "failed"
     assert result["refusal_reason"] == "commission_review_failed"
@@ -3166,21 +3259,27 @@ def test_review_replay_ambiguous_review_transport_is_unique_attempt_and_held(
             required_points=bundle["points"],
             approved_model_metadata=bundle["model_metadata"]
         )
-    assert len(bundle["stream"].calls) == 3
+    assert len(bundle["stream"].calls) == 4
 
 
 def _correcting_review_handler(holder, *, always_fail: bool):
+    review_calls = [0]
+
     def handler(index, body, call):
-        if index in (0, 3):
+        content = body["messages"][1]["content"]
+        if not content.lstrip().startswith("{"):
+            if "Plan the piece before it is written." in content:
+                return holder["base_handler"](index, body, call)
             return _gateway_response_for_payload(
                 holder["draft_payload"], model=holder["writer_response_model"]
             )
-        request = json.loads(body["messages"][1]["content"])
+        request = json.loads(content)
         if request.get("version") == "extraction/1":
             response = _extraction_response_for_replay(request, holder["quote"])
         elif request.get("version") == "claim-review/1":
             response = _review_response_for_replay(request, holder["quote"])
-            if always_fail or index == 2:
+            review_calls[0] += 1
+            if always_fail or review_calls[0] == 1:
                 for assertion in response["assertions"]:
                     assertion["verdict"] = "unresolved"
                     assertion["reason"] = (
@@ -3208,11 +3307,12 @@ def test_review_replay_runs_writer_correction_round_in_the_pipeline(tmp_path):
         probe,
         handler=handler,
         prefix="correction-pass",
-        max_calls=2,
+        max_calls=3,
     )
     holder.update(
         {
             "handler": _correcting_review_handler(holder, always_fail=False),
+            "base_handler": bundle["base_handler"],
             "draft_payload": bundle["draft_payload"],
             "writer_response_model": bundle["writer_response_model"],
             "checker_response_model": bundle["checker_response_model"],
@@ -3230,8 +3330,8 @@ def test_review_replay_runs_writer_correction_round_in_the_pipeline(tmp_path):
         approved_model_metadata=bundle["model_metadata"],
     )
 
-    assert len(bundle["stream"].calls) == 6
-    correction_prompt = bundle["stream"].calls[3]["json"]["messages"][1]["content"]
+    assert len(bundle["stream"].calls) == 7
+    correction_prompt = bundle["stream"].calls[4]["json"]["messages"][1]["content"]
     assert "Flagged sentence: " + bundle["quote"] in correction_prompt
     assert "Reviewer reason: The date is not stated in the cited passage." in correction_prompt
     assert "Cited passage literal: " + bundle["quote"] in correction_prompt
@@ -3249,8 +3349,8 @@ def test_review_replay_runs_writer_correction_round_in_the_pipeline(tmp_path):
     assert result["refusal_reason"] == "commission_reviewed"
     assert result["artifact_status"] == "reviewed"
     assert result["artifact_revision"] == 2
-    assert result["model_calls"] == 6
-    assert result["model_call"]["calls"] == 2
+    assert result["model_calls"] == 7
+    assert result["model_call"]["calls"] == 3
     info = result["independent_review"]
     assert info["status"] == "reviewed"
     assert info["corrections"] == 1
@@ -3269,15 +3369,14 @@ def test_review_replay_runs_writer_correction_round_in_the_pipeline(tmp_path):
     assert second["verdict_counts"]["assertions"]["supported"] == 2
     for stage in ("writer", "extraction", "review"):
         transport = bundle[stage]
-        assert transport.call_count == 2
+        expected_calls = 3 if stage == "writer" else 2
+        assert transport.call_count == expected_calls
         events = read_record_events(transport.record_path)
         assert [event["state"] for event in events] == [
             "reserved",
             "settled",
-            "reserved",
-            "settled",
-        ]
-    assert len(bundle["counter"].canonical_requests) == 6
+        ] * expected_calls
+    assert len(bundle["counter"].canonical_requests) == 7
 
 
 def test_review_replay_still_failing_after_max_rounds_is_needs_reporting(tmp_path):
@@ -3293,11 +3392,12 @@ def test_review_replay_still_failing_after_max_rounds_is_needs_reporting(tmp_pat
         probe,
         handler=handler,
         prefix="correction-fail",
-        max_calls=2,
+        max_calls=3,
     )
     holder.update(
         {
             "handler": _correcting_review_handler(holder, always_fail=True),
+            "base_handler": bundle["base_handler"],
             "draft_payload": bundle["draft_payload"],
             "writer_response_model": bundle["writer_response_model"],
             "checker_response_model": bundle["checker_response_model"],
@@ -3315,13 +3415,13 @@ def test_review_replay_still_failing_after_max_rounds_is_needs_reporting(tmp_pat
         approved_model_metadata=bundle["model_metadata"],
     )
 
-    assert len(bundle["stream"].calls) == 6
+    assert len(bundle["stream"].calls) == 7
     assert result["state"] == "held"
     assert result["refusal_reason"] == "commission_needs_reporting"
     assert result["refusal_decision"] == "needs_reporting"
     assert result["artifact_status"] == "needs_reporting"
     assert result["artifact_revision"] == 2
-    assert result["model_calls"] == 6
+    assert result["model_calls"] == 7
     info = result["independent_review"]
     assert info["status"] == "needs_reporting"
     assert info["blockers"] == ["assertion_unresolved"]
@@ -3341,7 +3441,7 @@ def test_review_replay_still_failing_after_max_rounds_is_needs_reporting(tmp_pat
         "narrow to source",
         "delete",
     ]
-    assert bundle["writer"].call_count == 2
+    assert bundle["writer"].call_count == 3
 
 
 def test_review_replay_validates_pin_required_points_and_transport_binding_before_dispatch(
@@ -3783,3 +3883,106 @@ def test_checker_prompts_state_exact_response_shapes_without_model_offsets():
         "attribution only in another paragraph does not count",
     ):
         assert needle in review_prompt
+
+
+def test_review_replay_plan_keep_drives_required_points_and_is_recorded(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    finding_id = "mkt_find:0f70465864574202efa1b132"
+    custom_points = [
+        {
+            "id": finding_id,
+            "description": "State the GBP 56 daily fee and its 1 May 2027 start.",
+        }
+    ]
+    bundle = _review_gateway_bundle(
+        tmp_path,
+        probe,
+        required_points=custom_points,
+        prefix="plan-keep",
+    )
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-plan-keep",
+        model_transport=bundle["writer"],
+        extraction_transport=bundle["extraction"],
+        review_transport=bundle["review"],
+        review_pin=bundle["pin"],
+        required_points=custom_points,
+        approved_model_metadata=bundle["model_metadata"],
+    )
+    writer_request = bundle["stream"].calls[1]["json"]["messages"][1]["content"]
+    assert "Editorial plan for this piece" in writer_request
+    assert custom_points[0]["description"] in writer_request
+    assert "lead with its thesis for this reader" in writer_request
+    assert len(bundle["stream"].calls) == 4
+    review_request = json.loads(
+        bundle["stream"].calls[3]["json"]["messages"][1]["content"]
+    )
+    assert review_request["required_points"] == custom_points
+    assert result["independent_review"]["required_points"] == custom_points
+    assert result["plan"]["status"] == "accepted"
+    assert result["plan"]["sections"][0]["keep"] == custom_points[0]["description"]
+    assert result["plan"]["sections"][0]["finding_ids"] == [finding_id]
+    assert result["plan"]["included_finding_ids"] == [finding_id]
+    assert result["plan"]["search_demand"]["status"] == "absent"
+    assert result["plan"]["search_demand"]["reason"] == "not_provided"
+
+
+def test_plan_decline_holds_without_writer_or_artifact_and_records_plan(tmp_path):
+    probe, _, _, _ = _synthetic_probe()
+    reason = "No validated finding changes what this reader must decide."
+
+    class _DeclineInner:
+        def __init__(self):
+            self.calls: list[dict] = []
+
+        def __call__(self, request: dict) -> dict:
+            assert dec7_replay.is_plan_request(request)
+            self.calls.append(copy.deepcopy(request))
+            return {
+                "model": PINNED_MODEL,
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": json.dumps({"decline": reason})},
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 900,
+                    "completion_tokens": 100,
+                    "total_tokens": 1000,
+                },
+            }
+
+    inner = _DeclineInner()
+    transport = _bounded_transport(tmp_path, inner, name="plan-decline.jsonl")
+    result = dec7_replay.run_isolated_commissioned_draft(
+        probe,
+        tmp_path / "work-plan-decline",
+        model_transport=transport,
+    )
+    assert len(inner.calls) == 1
+    assert transport.call_count == 1
+    assert result["state"] == "held"
+    assert result["refusal_reason"] == "plan_declined"
+    assert result["artifact_revision"] is None
+    assert result["artifact_status"] is None
+    assert result["model_calls"] == 1
+    assert result["plan"]["status"] == "declined"
+    assert result["plan"]["declined"] is True
+    assert result["plan"]["decline_reason"] == reason
+    assert result["plan"]["sections"] == []
+    assert result["published"] is False
+
+
+def test_checker_prompts_cover_recommendation_advice_review():
+    from tests import dec7_replay
+
+    extraction_prompt = dec7_replay._EXTRACTION_SYSTEM_PROMPT
+    assert '"classification":"recommendation"' in extraction_prompt
+    assert "Advice or recommendations framed as recommendations carry classification recommendation" in extraction_prompt
+    assert "only factual assertions embedded in the advice" in extraction_prompt
+    review_prompt = dec7_replay._CLAIM_REVIEW_SYSTEM_PROMPT
+    assert "Review only the listed request assertions" in review_prompt
+    assert "Recommendation or advice text is not itself a factual assertion" in review_prompt
+    assert "any factual assertion embedded in it and listed in the request" in review_prompt

@@ -1702,3 +1702,61 @@ def test_no_material_change_with_unresolved_conflicts_remains_invalid():
     result = invoke(fixture, expected_companion_digest=digest)
     assert_held(result, "outcome_invalid")
     assert "report.unresolvedConflicts" in result.missing_refs
+
+
+# -- optional search-demand companion context --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "status", "reason"),
+    [
+        ("search_demand_available", "available", ""),
+        ("search_demand_unavailable", "unavailable", "unauthorized"),
+        ("search_demand_absent", "absent", "not_provided"),
+    ],
+)
+def test_search_demand_fixtures_are_optional_context_and_never_block(
+    name, status, reason
+):
+    fixture = load(name)
+    companion_digest = text_digest(canonical_json(fixture["companion"]["body"]))
+    result = invoke(fixture, expected_companion_digest=companion_digest)
+    assert result.status == STATUS_CONSIDERATION
+    assert result.reason == "findings_for_consideration"
+    assert result.search_demand.status == status
+    assert result.inputs.search_demand.status == status
+    assert result.search_demand.reason == reason
+    assert result.inputs.search_demand.reason == reason
+    if status == "available":
+        assert len(result.search_demand.opportunities) == 2
+        first = result.search_demand.opportunities[0]
+        assert first.id == "opp_berthing_fees"
+        assert first.page_url == "https://example.test/cinderport-inner-harbour-fees"
+        assert first.queries == (
+            "cinderport berthing fee 2027",
+            "cargo barge berthing charges",
+        )
+        assert first.evidence["impressions"] == 1200
+        assert len(result.material.findings) == len(result.inputs.findings)
+        # Search demand is audience context, not a source or a finding.
+        assert all(
+            "bus timetable" not in finding.statement
+            for finding in result.material.findings
+        )
+    else:
+        assert result.search_demand.opportunities == ()
+
+
+def test_malformed_optional_search_demand_is_recorded_invalid_without_blocking():
+    fixture = load("search_demand_available")
+    fixture["companion"]["body"]["searchDemand"] = {
+        "status": "available",
+        "source": "crawlseo",
+    }
+    companion_digest = text_digest(canonical_json(fixture["companion"]["body"]))
+    result = invoke(fixture, expected_companion_digest=companion_digest)
+    assert result.status == STATUS_CONSIDERATION
+    assert result.reason == "findings_for_consideration"
+    assert result.inputs.search_demand.status == "invalid"
+    assert result.inputs.search_demand.problem == "missing_available_fields"
+    assert result.inputs.search_demand.opportunities == ()

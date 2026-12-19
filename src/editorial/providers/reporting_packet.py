@@ -607,6 +607,12 @@ class ReportingPacketInputs:
     provenance: ProvenanceRegistry
     companion_digest: str = ""
     analysis: BoundedResearchAnalysis | None = None
+    # Validated active findings and optional parsed audience search demand from
+    # the same provider pair. Neither is evidence beyond the manifest: findings
+    # carry provider finding ids for the plan stage; search demand is optional
+    # audience context and never a claim or required fact.
+    findings: tuple[Any, ...] = ()
+    search_demand: Any = None
 
 
 @dataclass(frozen=True)

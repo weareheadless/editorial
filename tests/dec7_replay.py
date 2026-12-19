@@ -560,16 +560,23 @@ _EXTRACTION_SYSTEM_PROMPT = (
     '[{"classification":"assertive","text":"<exact surface text>",'
     '"assertions":[{"text":"<exact literal inside the segment>"}]},'
     '{"classification":"nonassertive","text":"<exact surface text>",'
-    '"reason":"<why the segment states no claim>"}]}]}'
+    '"reason":"<why the segment states no claim>"},'
+    '{"classification":"recommendation","text":"<exact surface text>",'
+    '"assertions":[{"text":"<exact literal inside the segment>"}]}]}]}'
     "\nAnswer every request surface path exactly once, in request order. Use "
-    "only the classification values assertive and nonassertive. Segments must "
+    "only the classification values assertive, nonassertive and recommendation. "
+    "Advice or recommendations framed as recommendations carry classification "
+    "recommendation; its assertions list only factual assertions embedded in "
+    "the advice and may be empty. Segments must "
     "be ordered as they appear in the surface; their exact text is matched "
     "sequentially and must cover every non-whitespace part of the surface, so "
     "any gap between segments may contain only whitespace. An assertive "
     "segment carries at least one assertion object with only the text key, "
     "and each assertion text must be an exact literal inside its segment. A "
-    "nonassertive segment carries a nonblank reason. Do not return offsets, "
-    "start, end, literal, kind, type or any other key; code computes segment "
+    "nonassertive segment carries a nonblank reason. A recommendation segment "
+    "carries an assertions list (possibly empty) of only embedded factual "
+    "assertions, and may carry a nonblank reason. Do not return "
+    "offsets, start, end, literal, kind, type or any other key; code computes segment "
     "positions from the exact text. Do not add approval, truth or publication "
     "verdicts."
 )
@@ -609,6 +616,9 @@ _CLAIM_REVIEW_SYSTEM_PROMPT = (
     "computes its position. Omit calculation and its span fields unless you "
     "are checking explicit arithmetic in the assertion; never return a partial "
     "calculation object.\n"
+    "Review only the listed request assertions. Recommendation or advice text "
+    "is not itself a factual assertion; review a recommendation only through "
+    "any factual assertion embedded in it and listed in the request.\n"
     "When checking explicit arithmetic, include calculation with exactly one "
     'of these full shapes: {"operation":"compare","operator":"gt|gte|lt|lte|eq|ne",'
     '"left":<operand>,"right":<operand>} and assertion-review keys left_span, '
@@ -635,8 +645,9 @@ _CLAIM_REVIEW_SYSTEM_PROMPT = (
     "assertion text.\n"
     "For a required point with attribution_required true, judge it present "
     "only when the finished copy states the claim with in-text attribution to "
-    "the named publisher/origin and never as the writer's own assertion; "
-    "otherwise return omitted. Attribution established earlier in the same "
+    "the named origin or publisher and never as the writer's own assertion; "
+    "for a republication, naming the origin (for example, an agency or official "
+    "who said it) is enough. Otherwise return omitted. Attribution established earlier in the same "
     "paragraph counts when the claim or passage explicitly refers back to it "
     "(for example, \"the same report\"); attribution only in another paragraph "
     "does not count. Do not add approval, truth or publication verdicts."
@@ -2823,6 +2834,23 @@ def run_isolated_commissioned_draft(
             }
         artifact = result.artifacts.get(brief.locales[0])
         if artifact is None:
+            if refusal.get("reason") in {"plan_declined", "invalid_plan"}:
+                return {
+                    "post_id": result.id,
+                    "state": result.state.value,
+                    "outcome": result.outcome,
+                    "refusal_reason": refusal.get("reason", ""),
+                    "refusal_decision": refusal.get("decision", ""),
+                    "artifact_revision": None,
+                    "artifact_status": None,
+                    "plan": copy.deepcopy(refusal.get("plan")),
+                    "published": False,
+                    "receipts": len(result.receipts),
+                    "assessment": assessment,
+                    "drafting": drafting,
+                    "model_call": None,
+                    "model_calls": transport.call_count,
+                }
             raise ReplayBlocked("commissioned draft produced no artifact")
         if review_enabled:
             if artifact.status not in {"reviewed", "needs_reporting", "failed"}:
@@ -2844,24 +2872,18 @@ def run_isolated_commissioned_draft(
             )
         events = read_record_events(transport.record_path)
         states = [event.get("state") for event in events]
-        if review_enabled:
-            if not states or len(states) % 2 != 0:
-                raise ReplayBlocked(
-                    f"run record has incomplete reservation/settlement pairs: {states}"
-                )
-            if states[1::2] != ["settled"] * (len(states) // 2) or states[0::2] != [
-                "reserved"
-            ] * (len(states) // 2):
-                raise ReplayBlocked(
-                    f"run record is not a series of reservations and settlements: {states}"
-                )
-        else:
-            if states != ["reserved", "settled"]:
-                raise ReplayBlocked(
-                    f"run record is not a single reservation and settlement: {states}"
-                )
-            if events[1].get("actual_units") != transport.actual_units:
-                raise ReplayBlocked("settled run record actual cost does not match")
+        if not states or len(states) % 2 != 0:
+            raise ReplayBlocked(
+                f"run record has incomplete reservation/settlement pairs: {states}"
+            )
+        if states[1::2] != ["settled"] * (len(states) // 2) or states[0::2] != [
+            "reserved"
+        ] * (len(states) // 2):
+            raise ReplayBlocked(
+                f"run record is not a series of reservations and settlements: {states}"
+            )
+        if not review_enabled and events[-1].get("actual_units") != transport.actual_units:
+            raise ReplayBlocked("settled run record actual cost does not match")
         result_payload: dict[str, Any] = {
             "post_id": result.id,
             "state": result.state.value,
@@ -2874,6 +2896,7 @@ def run_isolated_commissioned_draft(
                 "disposition": artifact.coverage.disposition,
                 "existing_post_id": artifact.coverage.existing_post_id,
             },
+            "plan": copy.deepcopy(artifact.editorial.get("plan")),
             "published": False,
             "receipts": len(result.receipts),
             "assessment": assessment,
@@ -2916,7 +2939,9 @@ def run_isolated_commissioned_draft(
             result_payload["aggregate_budget"] = budget_snapshot
             result_payload["independent_review"] = {
                 "pin": normalized_pin,
-                "required_points": normalized_points,
+                "required_points": copy.deepcopy(
+                    review_state.get("required_points") or normalized_points
+                ),
                 "review_input_digest": review_state.get("review_input_digest"),
                 "report": copy.deepcopy(report),
                 "report_validation": copy.deepcopy(validation),
@@ -3004,3 +3029,72 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def is_plan_request(request: Mapping[str, Any]) -> bool:
+    """Whether one bounded writer-family request is the Editorial plan stage."""
+    return "Plan the piece before it is written." in str(request.get("user") or "")
+
+
+def plan_payload_from_request(
+    request: Mapping[str, Any],
+    *,
+    keep_by_finding: Mapping[str, str] | None = None,
+    keep: str | None = None,
+    target_words: int | None = None,
+    excluded: Sequence[Mapping[str, str]] = (),
+) -> dict[str, Any]:
+    """Build a valid strict plan response from the facts in a plan request."""
+    text = str(request.get("user") or "")
+    marker = "evidence for a claim):\n"
+    start = text.index(marker) + len(marker)
+    payload, _end = json.JSONDecoder().raw_decode(text[start:])
+    findings = list(payload.get("findings") or [])
+    excluded_ids = {
+        str(item.get("finding_id") or "") for item in excluded
+    }
+    included = [
+        row for row in findings if row.get("finding_id") not in excluded_ids
+    ]
+    if not included:
+        return {"decline": "No validated finding serves this reader."}
+    low = int(payload.get("minimum_words") or 1)
+    high = int(payload.get("maximum_words") or low)
+    words = int(target_words) if target_words is not None else max(low, min(high, (low + high) // 2))
+    sections = []
+    for row in included:
+        fid = str(row["finding_id"])
+        description = (
+            (keep_by_finding or {}).get(fid)
+            or keep
+            or str(row.get("statement") or "")
+        )
+        sections.append(
+            {
+                "purpose": f"Present {fid}",
+                "reader_decision": str(
+                    (payload.get("reader") or {}).get("decision")
+                    or "Decide what this finding changes for the reader"
+                ),
+                "finding_ids": [fid],
+                "keep": description,
+                "illustrative_finding_id": fid,
+            }
+        )
+    return {
+        "thesis": str(
+            payload.get("angle")
+            or payload.get("question")
+            or "What the findings establish for the reader."
+        ),
+        "patterns": [
+            {
+                "rule": str(row.get("what_changed") or row.get("statement") or "Finding"),
+                "finding_ids": [str(row["finding_id"])],
+            }
+            for row in included
+        ],
+        "sections": sections,
+        "excluded": copy.deepcopy(list(excluded)),
+        "target_words": words,
+    }

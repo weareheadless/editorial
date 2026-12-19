@@ -11,6 +11,7 @@ identities, and build safe decision payloads.
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -254,7 +255,7 @@ def _attribution_context(
     statements = _required_fact_statements(provenance)
     lines = [
         "Attribution-required facts:",
-        "- State each fact below only with in-text attribution naming who reported it and whom they cited; never present it as your own assertion. Consecutive facts from the same source within a paragraph may share one attribution at the passage start when each later fact clearly refers back to it, but name the source at least once in every paragraph that carries attributed facts and refer back only within that paragraph.",
+        "- State each fact below only with in-text attribution naming who reported it and whom they cited; never present it as your own assertion. Name the origin of a fact in the prose (for example, \"<origin> says\"); name the publisher only when the publisher is reporting its own account or when distinguishing competing accounts in a disclosed conflict. The publisher remains recorded in the source list. Consecutive facts from the same source within a paragraph may share one attribution at the passage start when each later fact clearly refers back to it, but name the source at least once in every paragraph that carries attributed facts and refer back only within that paragraph.",
     ]
     for fact in required:
         attribution = " ".join(str(getattr(fact, "attribution", "") or "").split())
@@ -330,6 +331,65 @@ def commission_writer_brief(
     action = brief.requirements.action.strip()
     brief.requirements.action = f"{action}\n\n{context}".strip() if action else context
     return brief, None
+
+
+def render_plan_context(plan: Mapping[str, Any]) -> str:
+    """Render the accepted plan as labelled data for the writer prompt.
+
+    The plan is guidance for angle, structure, thesis and target length.
+    Matched search demand inside it is audience context, never evidence.
+    """
+    payload = {
+        "status": plan.get("status"),
+        "thesis": plan.get("thesis"),
+        "patterns": copy.deepcopy(list(plan.get("patterns") or [])),
+        "sections": [
+            {
+                "purpose": section.get("purpose"),
+                "reader_decision": section.get("reader_decision"),
+                "finding_ids": list(section.get("finding_ids") or []),
+                "keep": section.get("keep"),
+                "illustrative_finding_id": section.get("illustrative_finding_id"),
+                **(
+                    {"conflicts": list(section.get("conflicts") or [])}
+                    if section.get("conflicts")
+                    else {}
+                ),
+            }
+            for section in (plan.get("sections") or [])
+            if isinstance(section, Mapping)
+        ],
+        "excluded": copy.deepcopy(list(plan.get("excluded") or [])),
+        "target_words": plan.get("target_words"),
+        "matched_opportunity_ids": list(
+            plan.get("matched_opportunity_ids") or []
+        ),
+        "informing_opportunity_ids": list(
+            plan.get("informing_opportunity_ids") or []
+        ),
+        "search_demand": copy.deepcopy(plan.get("search_demand")),
+        "search_opportunities": copy.deepcopy(
+            list(plan.get("matched_opportunities") or [])
+        ),
+    }
+    return (
+        "Editorial plan for this piece (write to this plan: lead with its "
+        "thesis for this reader and use one illustrative case per pattern "
+        "instead of every case; search-demand values are audience context, "
+        "never evidence for a claim):\n"
+        + json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    )
+
+
+def apply_plan_to_brief(brief: Brief, plan: Mapping[str, Any]) -> Brief:
+    """Return a writer brief carrying the accepted plan in trusted context."""
+    if plan.get("status") == "declined":
+        return brief.model_copy(deep=True)
+    updated = brief.model_copy(deep=True)
+    block = render_plan_context(plan)
+    action = updated.requirements.action.strip()
+    updated.requirements.action = f"{action}\n\n{block}".strip() if action else block
+    return updated
 
 
 def commission_record(
@@ -464,6 +524,7 @@ def commission_refusal_payload(
     decision: CommissionDecision | None = None,
     expected: ManifestExpectation | None = None,
     kind: str = "hold",
+    plan: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     target = None
     if decision is not None and decision.target is not None:
@@ -471,7 +532,7 @@ def commission_refusal_payload(
             "canonical_id": decision.target.canonical_id,
             "revision": decision.target.revision,
         }
-    return {
+    payload = {
         "decision": "hold" if kind == "review" else kind,
         "reason": reason,
         "retryable": False,
@@ -498,6 +559,9 @@ def commission_refusal_payload(
             "purpose": expected.purpose if expected is not None else "",
         },
     }
+    if plan is not None:
+        payload["plan"] = copy.deepcopy(dict(plan))
+    return payload
 
 
 def stored_sources_match(post: Post, packet: ReportingPacket) -> bool:
@@ -551,8 +615,10 @@ def stored_commission_problem(
 
 
 __all__ = [
+    "apply_plan_to_brief",
     "blank",
     "commission_artifact_bound",
+    "render_plan_context",
     "commission_event_payload",
     "commission_record",
     "commission_refusal_payload",

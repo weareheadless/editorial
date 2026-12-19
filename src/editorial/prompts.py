@@ -48,7 +48,9 @@ WRITER_GUIDANCE = """How to write it:
 - When figures differ in date, scope or counting basis, state how they relate or that they cannot be compared; never make a trend claim ("more", "rising") without stating the basis.
 - For a disclosed conflict, state precisely who said what; do not treat compatible details as a contradiction, and keep separate actions on different dates separate.
 - Every section must change a decision or a check: tie context to a concrete check, or cut it; compress long lists of names into a compact reference that keeps what matters.
-- Frame recommendations from the voice profile's perspective (in the first person when the profile uses it), separate from reported facts; never state an inference as fact."""
+- Write to the editorial plan you are given: lead with its thesis for this reader, and use one illustrative case per pattern instead of listing every case.
+- In-text attribution names the origin of a fact (for example, the agency or the person who said it); name the publisher only when the publisher is reporting its own account or when distinguishing accounts in a disclosed conflict, and keep the publisher in the source list.
+- Frame recommendations as recommendations from the voice profile's perspective (in the first person when the profile uses it), separate from reported facts; a clearly labelled recommendation may draw on general knowledge, and any factual statement inside advice still needs attribution; never state an inference as fact."""
 
 ARTICLE = """Write it in {locale}. The reporting is in another language, so write what \
 it establishes in your own {locale} — it is the reporting you are using, not the \
@@ -59,7 +61,10 @@ meta_description, tags, category, quote_pull, claims: [{text, source_id, quote}]
 images: [{heading, query, alt}]}.
 In claims, text is a factual statement the article makes and source_id is \
 the document that establishes it — that is how the facts are checked, and \
-a statement you cannot attribute is one you must not make. Every claim must \
+a factual statement you cannot attribute is one you must not make. A \
+recommendation clearly framed as a recommendation may draw on general \
+knowledge, but any factual assertion inside it must be claimed and its \
+source_id named. Every claim must \
 include quote: a passage copied verbatim from the cited source, at least 24 \
 characters, in the source's language. Do not put internal source ids in the \
 body; give in-text attribution in the prose where the source requires it.

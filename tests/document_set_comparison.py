@@ -479,6 +479,34 @@ def validate_config(raw: Any, config_path: Path | None = None) -> tuple[dict[str
         if not isinstance(fmt, str) or fmt not in {"article", "page_update", "metadata", "social"}:
             blockers.append(_issue("invalid_config", "config", "exercise.format is invalid", ("exercise.format",)))
 
+    reader = raw.get("reader")
+    if reader is not None:
+        if not isinstance(reader, Mapping):
+            blockers.append(
+                _issue("invalid_config", "config", "reader must be an object when present", ("reader",))
+            )
+        else:
+            allowed_reader = {"who", "place", "decision"}
+            if set(reader) - allowed_reader:
+                blockers.append(
+                    _issue(
+                        "invalid_config",
+                        "config",
+                        "reader accepts only who, place and decision",
+                        ("reader",),
+                    )
+                )
+            for key in ("who", "place", "decision"):
+                if key in reader and not isinstance(reader[key], str):
+                    blockers.append(
+                        _issue(
+                            "invalid_config",
+                            "config",
+                            f"reader.{key} must be a string",
+                            (f"reader.{key}",),
+                        )
+                    )
+
     boundary = raw.get("boundary")
     if not isinstance(boundary, Mapping):
         blockers.append(_issue("invalid_config", "config", "boundary is required", ("boundary",)))
@@ -1681,6 +1709,77 @@ def _assemble_from_paired(
     companion_digest = "sha256:" + hashlib.sha256(
         canonical_json(companion_body).encode("utf-8")
     ).hexdigest()
+    from editorial.providers.search_demand import (
+        match_search_demand,
+        parse_search_demand,
+    )
+
+    parsed_search_demand = parse_search_demand(companion_body.get("searchDemand"))
+    search_assignment_terms = [question]
+    if isinstance(scope_meta, Mapping):
+        for key in ("market", "geography"):
+            value = scope_meta.get(key)
+            if isinstance(value, str) and value.strip():
+                search_assignment_terms.append(value.strip())
+    if isinstance(query, Mapping):
+        topics = query.get("topics")
+        if isinstance(topics, list):
+            search_assignment_terms.extend(
+                str(item) for item in topics if isinstance(item, str) and item.strip()
+            )
+    matched_search = match_search_demand(
+        parsed_search_demand,
+        target_urls=[canonical_url] if isinstance(canonical_url, str) else [],
+        assignment_terms=search_assignment_terms,
+    )
+    search_queries: list[str] = []
+    for opportunity in matched_search.matched:
+        for query_text in opportunity.query_terms():
+            if query_text not in search_queries:
+                search_queries.append(query_text)
+    search_context = {
+        "status": parsed_search_demand.status,
+        "source": parsed_search_demand.source,
+        "projectId": parsed_search_demand.project_id,
+        "siteId": parsed_search_demand.site_id,
+        "readAt": parsed_search_demand.read_at,
+        "reason": parsed_search_demand.reason,
+        "truncated": parsed_search_demand.truncated,
+        "opportunity_count": len(parsed_search_demand.opportunities),
+        "matched_opportunity_ids": matched_search.opportunity_ids,
+        "informing_opportunity_ids": matched_search.opportunity_ids,
+        "match_reasons": dict(matched_search.reasons),
+        "search_queries": search_queries,
+        "matched_opportunities": [
+            opportunity.to_dict() for opportunity in matched_search.matched
+        ],
+        **(
+            {"problem": parsed_search_demand.problem}
+            if parsed_search_demand.problem
+            else {}
+        ),
+        "consumed_fields": [
+            "status",
+            "source",
+            "projectId",
+            "siteId",
+            "readAt",
+            "reason",
+            "truncated",
+            "opportunities[].id",
+            "opportunities[].title",
+            "opportunities[].summary",
+            "opportunities[].type",
+            "opportunities[].status",
+            "opportunities[].pageUrl",
+            "opportunities[].newPage",
+            "opportunities[].action",
+            "opportunities[].successMeasure",
+            "opportunities[].decisionReady",
+            "opportunities[].queries",
+            "opportunities[].evidence",
+        ],
+    }
     coverage = {
         "snapshotId": f"bounded_document_set_{body_text_sha[:16]}",
         "revision": f"document_set:{body_text_sha}",
@@ -1738,6 +1837,8 @@ def _assemble_from_paired(
         "target_id": target_id,
         "target_revision": target_revision,
         "companion_digest": companion_digest,
+        "search_demand": parsed_search_demand,
+        "search_context": search_context,
         "capture_clock": clock_iso,
         "capture_clock_source": "legacy.body.finishedAt",
         "context_expiry": expires_iso,
@@ -1825,11 +1926,17 @@ def _build_brief_from_assembly(
             "question": assembly["question"],
         },
         "business": {},
+        "reader": copy.deepcopy(dict(config.get("reader") or {})),
         "voice": profile["voice"],
         "evidence": {"manifest_hash": manifest_hash, "min_sources": 1},
         "target": {"mode": "auto"},
         "policy": policy,
-        "metadata": {"topic_identity": assembly["topic_identity"]},
+        "metadata": {
+            "topic_identity": assembly["topic_identity"],
+            "prior_page_url": str(
+                config.get("priorDocument", {}).get("canonicalUrl") or ""
+            ),
+        },
         "idempotency_key": f"document-set-{assembly['run_id']}",
     }
 
@@ -2125,6 +2232,7 @@ def _record_decision(
             "locales": list(brief.locales),
             "voice": brief.voice,
             "deliverable": brief.deliverable,
+            "reader": brief.reader.model_dump(mode="json"),
             "target_mode": brief.target.mode,
             "manifest_hash": brief.evidence.manifest_hash,
             "metadata": copy.deepcopy(brief.metadata),
@@ -2210,6 +2318,8 @@ def _prepare(
         "blockers": [],
         "provider_result": None,
         "excluded_findings": [],
+        "search_demand": None,
+        "plan_request": None,
         "commissioning": None,
         "assessment": None,
         "drafting": None,
@@ -2408,8 +2518,10 @@ def _prepare(
             "context_expiry": assembly["context_expiry"],
             "profile": copy.deepcopy(assembly["profile"]),
             "companion_digest": assembly["companion_digest"],
+            "search_demand": copy.deepcopy(assembly["search_context"]),
             "assembled_lookup": copy.deepcopy(assembly["lookup"]),
         }
+        report["search_demand"] = copy.deepcopy(assembly["search_context"])
 
         evidence_kwargs: dict[str, Any] = {}
         provider_evidence_conf = config.get("providerEvidence")
@@ -2733,6 +2845,18 @@ def _prepare(
                 "text": prior_body_text,
             }
         ]
+        from editorial.providers import plan as plan_provider
+
+        plan_preview = plan_provider.plan_request_preview(
+            brief=post.brief,
+            findings=findings,
+            analysis=inputs.analysis,
+            search_demand=inputs.search_demand,
+        )
+        report["plan_request"] = copy.deepcopy(plan_preview)
+        report["search_demand"] = copy.deepcopy(assembly["search_context"])
+        prepared_core["plan_request"] = copy.deepcopy(plan_preview)
+        prepared_core["search_demand"] = copy.deepcopy(assembly["search_context"])
         return report, prepared_core
         return report, prepared
 
@@ -3022,8 +3146,9 @@ def build_gateway_transports(
     if type(fact_check_rounds) is not int or fact_check_rounds < 0:
         raise HarnessBlocked("invalid fact_check_rounds in publication policy")
     review_stage_calls = fact_check_rounds + 1
+    writer_calls = review_stage_calls + 1
     stage_calls = {
-        "writer": review_stage_calls,
+        "writer": writer_calls,
         "extraction": review_stage_calls,
         "review": review_stage_calls,
         "document_set_coverage": 1,
@@ -3059,7 +3184,7 @@ def build_gateway_transports(
         output_rate_units_per_token=plan["stages"]["writer"]["output_rate_units_per_token"],
         approved_ceiling_units=stage_ceilings["writer"],
         budget_stage="writer",
-        max_calls=review_stage_calls,
+        max_calls=writer_calls,
         **common,
     )
     extraction = dec7_replay.build_bounded_gateway_transport(
@@ -3181,6 +3306,8 @@ def _run_prepared_comparison(
             "required_points_source": report["review_inputs"]["required_points_source"],
             "claim_review_only": True,
         },
+        "search_demand": copy.deepcopy(report.get("search_demand")),
+        "plan_request": copy.deepcopy(report.get("plan_request")),
         "published": False,
     }
     if report["status"] == "no_draft" and prepared is None:
@@ -3269,6 +3396,23 @@ def _run_prepared_comparison(
     result["refusal_reason"] = draft.get("refusal_reason", "")
     result["refusal_decision"] = draft.get("refusal_decision", "")
     result["model_calls"] = draft.get("model_calls", 0)
+    result["plan"] = copy.deepcopy(draft.get("plan"))
+    if isinstance(draft.get("plan"), Mapping):
+        excluded = copy.deepcopy(report.get("excluded_findings") or [])
+        seen_excluded = {
+            str(item.get("finding_id"))
+            for item in excluded
+            if isinstance(item, Mapping)
+        }
+        for item in draft["plan"].get("excluded_findings") or []:
+            if not isinstance(item, Mapping):
+                continue
+            finding_id = str(item.get("finding_id") or "")
+            if finding_id and finding_id not in seen_excluded:
+                excluded.append(copy.deepcopy(dict(item)))
+                seen_excluded.add(finding_id)
+        result["excluded_findings"] = excluded
+        result["search_demand"] = copy.deepcopy(draft["plan"].get("search_demand"))
     result["result"] = draft
     return result
 

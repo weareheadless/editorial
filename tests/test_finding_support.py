@@ -245,13 +245,20 @@ class _RecordingInner:
         self.calls: list[dict] = []
 
     def __call__(self, request: dict) -> dict:
+        from tests import dec7_replay
+
         self.calls.append(copy.deepcopy(request))
+        payload = (
+            dec7_replay.plan_payload_from_request(request)
+            if dec7_replay.is_plan_request(request)
+            else self.payload
+        )
         return {
             "model": PINNED_MODEL,
             "choices": [
                 {
                     "finish_reason": "stop",
-                    "message": {"content": json.dumps(self.payload)},
+                    "message": {"content": json.dumps(payload)},
                 }
             ],
             "usage": {
@@ -916,15 +923,16 @@ def test_writer_prompt_and_review_inputs_carry_attribution_and_all_supported_fin
         input_rate_units_per_token=2,
         output_rate_units_per_token=10,
         approved_ceiling_units=5_000_000,
+        max_calls=2,
     )
     outcome = dsc.run_prepared_draft(
         evaluated, tmp_path / "support-work", model_transport=transport
     )
     assert outcome["state"] == "held"
     assert outcome["artifact_revision"] == 1
-    assert outcome["model_calls"] == 1
-    assert transport.call_count == 1 and len(inner.calls) == 1
-    prompt_text = inner.calls[0]["system"] + "\n" + inner.calls[0]["user"]
+    assert outcome["model_calls"] == 2
+    assert transport.call_count == 2 and len(inner.calls) == 2
+    prompt_text = inner.calls[1]["system"] + "\n" + inner.calls[1]["user"]
     assert "Bounded research analysis" in prompt_text
     assert "Attribution-required facts:" in prompt_text
     assert (

@@ -202,6 +202,51 @@ def _unique(values: Sequence[Any]) -> list[Any]:
     return result
 
 
+def _length_issues(
+    artifact: Artifact,
+    *,
+    target_words: int | None,
+    required_points: Sequence[Mapping[str, Any]],
+    thesis: str = "",
+) -> list[dict[str, Any]]:
+    if target_words is None or type(target_words) is not int or target_words <= 0:
+        return []
+    words = int(artifact.word_count())
+    low = target_words * 0.9
+    high = target_words * 1.1
+    if low <= words <= high:
+        return []
+    kind = "length_over" if words > high else "length_under"
+    reason = (
+        f"draft is {words} words against a target of {target_words} words "
+        f"(10% tolerance)"
+    )
+    return [
+        {
+            "kind": kind,
+            "id": kind,
+            "ids": [kind],
+            "sentence": "",
+            "path": None,
+            "paths": [],
+            "reason": reason,
+            "reasons": [reason],
+            "word_count": words,
+            "target_words": target_words,
+            "tolerance": 0.1,
+            "thesis": thesis,
+            "required_points": [
+                str(point.get("description") or point.get("id") or "")
+                for point in required_points
+            ],
+            "cited_passage_literal": "",
+            "cited_passage_literals": [],
+            "citations": [],
+            "allowed_fixes": ["rewrite to target length"],
+        }
+    ]
+
+
 class ReviewStage:
     """One configured independent review-and-revise stage."""
 
@@ -212,6 +257,7 @@ class ReviewStage:
         required_points: Sequence[Mapping[str, Any]],
         extraction_transport: Callable[[dict[str, Any]], dict[str, Any]],
         review_transport: Callable[[dict[str, Any]], dict[str, Any]],
+        target_words: int | None = None,
     ) -> None:
         try:
             self.pin = _extraction._validate_pin(copy.deepcopy(dict(pin)))
@@ -220,6 +266,13 @@ class ReviewStage:
         self.required_points = claim_review._validate_required_points(
             copy.deepcopy(list(required_points))
         )
+        if target_words is not None and (
+            type(target_words) is not int or target_words <= 0
+        ):
+            raise claim_review.ClaimReviewError(
+                "invalid_target_words", "target_words must be a positive integer"
+            )
+        self.target_words = target_words
         if not callable(extraction_transport):
             raise claim_review.ClaimReviewError(
                 "invalid_transport", "extraction transport must be callable"
@@ -236,8 +289,17 @@ class ReviewStage:
         artifact: Artifact,
         sources: Sequence[Source],
         bindings: quality_report.QualityBindings,
+        *,
+        required_points: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         calls: dict[str, list[dict[str, Any]]] = {"extraction": [], "review": []}
+        effective_points = (
+            self.required_points
+            if required_points is None
+            else claim_review._validate_required_points(
+                copy.deepcopy(list(required_points))
+            )
+        )
 
         def wrap(
             stage: str,
@@ -259,7 +321,7 @@ class ReviewStage:
             artifact,
             list(sources),
             bindings=bindings,
-            required_points=self.required_points,
+            required_points=effective_points,
             pin=self.pin,
             extraction_transport=wrap("extraction", self.extraction_transport),
             review_transport=wrap("review", self.review_transport),
@@ -279,7 +341,7 @@ class ReviewStage:
             copy.deepcopy(artifact),
             [copy.deepcopy(source) for source in sources],
             bindings=bindings,
-            required_points=self.required_points,
+            required_points=effective_points,
             pin=self.pin,
             expected_report_hash=expected_hash,
             review_input_digest=(
@@ -302,11 +364,21 @@ class ReviewStage:
         report: Mapping[str, Any],
         review_result: Any,
         review_request: Any,
+        required_points: Sequence[Mapping[str, Any]] | None = None,
+        target_words: int | None = None,
+        thesis: str = "",
     ) -> list[dict[str, Any]]:
         if not isinstance(review_result, Mapping) or not isinstance(
             review_request, Mapping
         ):
             return []
+        effective_points = (
+            self.required_points
+            if required_points is None
+            else claim_review._validate_required_points(
+                copy.deepcopy(list(required_points))
+            )
+        )
         raw_assertions = {
             item["id"]: item
             for item in review_result.get("assertion_reviews", [])
@@ -417,7 +489,7 @@ class ReviewStage:
             for item in review_result.get("required_point_reviews", [])
             if isinstance(item, Mapping) and isinstance(item.get("id"), str)
         }
-        points_by_id = {item["id"]: item for item in self.required_points}
+        points_by_id = {item["id"]: item for item in effective_points}
         for entry in verdicts.get("required_points") or []:
             if entry.get("verdict") != "omitted":
                 continue
@@ -477,12 +549,57 @@ class ReviewStage:
                     "allowed_fixes": list(ALLOWED_FIXES),
                 }
             )
+        issues.extend(
+            _length_issues(
+                artifact,
+                target_words=target_words,
+                required_points=effective_points,
+                thesis=thesis,
+            )
+        )
         return issues
 
     @staticmethod
     def format_issue(issue: Mapping[str, Any]) -> str:
         lines: list[str] = []
-        if issue.get("kind") in {"required_point_missing", "missing_attribution"}:
+        kind = issue.get("kind")
+        if kind in {"length_over", "length_under"}:
+            target = issue.get("target_words")
+            words = issue.get("word_count")
+            thesis = str(issue.get("thesis") or "").strip()
+            required = [
+                str(item)
+                for item in (issue.get("required_points") or [])
+                if str(item).strip()
+            ]
+            if kind == "length_over":
+                instruction = (
+                    f"Length correction: the draft is {words} words against a "
+                    f"target of {target} words (10% tolerance). "
+                    f"Write cut to {target} words: keep the thesis and every "
+                    "required point, compress lists into compact references, "
+                    "and drop the least decision-relevant detail. Do not add "
+                    "new facts."
+                )
+            else:
+                instruction = (
+                    f"Length correction: the draft is {words} words against a "
+                    f"target of {target} words (10% tolerance). "
+                    f"Write to about {target} words: keep the thesis and every "
+                    "required point, develop decision-relevant specifics "
+                    "already in the reporting, and do not add unsupported "
+                    "facts or padding."
+                )
+            lines.append(instruction)
+            if thesis:
+                lines.append("Plan thesis: " + thesis)
+            if required:
+                lines.append("Required points to keep: " + " | ".join(required))
+            lines.append(
+                f"Reviewer reason: {issue.get('reason') or ''}"
+            )
+            return "\n".join(lines)
+        if kind in {"required_point_missing", "missing_attribution"}:
             lines.append(
                 "Missing required point: "
                 + str(issue.get("required_point_description") or issue.get("id") or "")
@@ -513,8 +630,25 @@ class ReviewStage:
             [Artifact, list[dict[str, Any]]],
             tuple[Artifact, dict[str, Any]] | Artifact,
         ],
+        required_points: Sequence[Mapping[str, Any]] | None = None,
+        target_words: int | None = None,
+        thesis: str = "",
     ) -> dict[str, Any]:
         rounds_limit = max(0, int(max_rounds))
+        effective_points = (
+            self.required_points
+            if required_points is None
+            else claim_review._validate_required_points(
+                copy.deepcopy(list(required_points))
+            )
+        )
+        effective_target = self.target_words if target_words is None else target_words
+        if effective_target is not None and (
+            type(effective_target) is not int or effective_target <= 0
+        ):
+            raise claim_review.ClaimReviewError(
+                "invalid_target_words", "target_words must be a positive integer"
+            )
         current = artifact
         rounds: list[dict[str, Any]] = []
         final_report: dict[str, Any] | None = None
@@ -525,7 +659,10 @@ class ReviewStage:
 
         for round_index in range(rounds_limit + 1):
             evaluated = self.evaluate_round(
-                current, sources, bindings_factory(current)
+                current,
+                sources,
+                bindings_factory(current),
+                required_points=effective_points,
             )
             report = evaluated["report"]
             validation = evaluated["report_validation"]
@@ -566,7 +703,18 @@ class ReviewStage:
                     "review_result": review_result,
                     "review_request": review_request,
                 }
-            if report.get("status") == quality_report.STATUS_FACTS_COMPLETE:
+            issues = self.issues_from_round(
+                artifact=current,
+                report=report,
+                review_result=review_result,
+                review_request=review_request,
+                required_points=effective_points,
+                target_words=effective_target,
+                thesis=thesis,
+            )
+            final_issues = issues
+            round_record["issue_count"] = len(issues)
+            if report.get("status") == quality_report.STATUS_FACTS_COMPLETE and not issues:
                 round_record["outcome"] = _OUTCOME_REVIEWED
                 rounds.append(round_record)
                 return {
@@ -579,14 +727,6 @@ class ReviewStage:
                     "review_result": review_result,
                     "review_request": review_request,
                 }
-            issues = self.issues_from_round(
-                artifact=current,
-                report=report,
-                review_result=review_result,
-                review_request=review_request,
-            )
-            final_issues = issues
-            round_record["issue_count"] = len(issues)
             if not issues or round_index >= rounds_limit:
                 round_record["outcome"] = _OUTCOME_NEEDS_REPORTING
                 rounds.append(round_record)

@@ -127,6 +127,7 @@ from .reporting_packet import (
     canonical_json,
     hash_manifest,
 )
+from .search_demand import parse_search_demand
 
 LEGACY_SCHEMA = "research-run/1"
 COMPANION_SCHEMA = "market-intelligence/1"
@@ -231,6 +232,7 @@ _ENVELOPE_KEYS = frozenset(
         "readSources",
     }
 )
+_ENVELOPE_OPTIONAL_KEYS = frozenset({"searchDemand"})
 _ASSIGNMENT_KEYS = frozenset(
     {"identity", "question", "purpose", "profile", "scope", "queryConstraints", "time"}
 )
@@ -835,6 +837,7 @@ class ResearchMaterial:
     affected_segments: tuple[str, ...]
     gaps: tuple[ResearchGap, ...]
     excluded_findings: tuple[ExcludedFinding, ...] = ()
+    search_demand: Any = None
 
 
 @dataclass(frozen=True)
@@ -911,6 +914,10 @@ class ResearchCommissioningResult:
         return (
             self.material.excluded_findings if self.material is not None else ()
         )
+
+    @property
+    def search_demand(self) -> Any:
+        return self.material.search_demand if self.material is not None else None
 
 
 # -- validation of provider response contracts --------------------------------
@@ -1435,7 +1442,12 @@ def _compose_passage_quote(
 
 def _validate_companion(body: Any) -> Mapping[str, Any]:
     doc = _strict_object(
-        body, keys=_ENVELOPE_KEYS, reason="companion_invalid", ref="companion.body"
+        body,
+        keys=_ENVELOPE_KEYS | _ENVELOPE_OPTIONAL_KEYS,
+        required=_ENVELOPE_KEYS,
+        optional=_ENVELOPE_OPTIONAL_KEYS,
+        reason="companion_invalid",
+        ref="companion.body",
     )
     if doc["schemaVersion"] != COMPANION_SCHEMA or doc["kind"] != "market_intelligence":
         _fail("companion_invalid", "companion.schemaVersion")
@@ -1848,6 +1860,7 @@ def _build_material(
         what_changed=what_changed,
         affected_segments=affected_segments,
         gaps=gaps,
+        search_demand=parse_search_demand(companion.get("searchDemand")),
     )
 
 
@@ -1904,6 +1917,7 @@ def _filtered_support_material(
         affected_segments=keep(material.affected_segments),
         gaps=material.gaps,
         excluded_findings=tuple(excluded),
+        search_demand=material.search_demand,
     )
 
 
@@ -2508,6 +2522,8 @@ def _build_packet_inputs(
         provenance=provenance,
         companion_digest=companion_digest,
         analysis=analysis,
+        findings=tuple(active_material.findings),
+        search_demand=active_material.search_demand,
     )
 
     # Let the existing pure commissioning packet builder prove compatibility

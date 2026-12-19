@@ -741,3 +741,212 @@ def test_saved_run5_review_reaches_writer_correction_and_ends_needs_reporting():
     assert "Your previous document:" in writer_request["user"]
     assert len(extraction_calls) == 2
     assert len(review_calls) == 2
+
+
+def _body_from_request(request: dict) -> str:
+    return next(
+        surface["value"]
+        for surface in request["surfaces"]
+        if surface["path"] == "/body_markdown"
+    )
+
+
+def _with_body(artifact: Artifact, body: str) -> Artifact:
+    revised = artifact.model_copy(deep=True)
+    revised.revision += 1
+    revised.id = f"{artifact.id.rsplit('_r', 1)[0]}_r{revised.revision}"
+    revised.body_markdown = body
+    revised.document = deliverables.document_for(revised)
+    return revised
+
+
+def test_length_over_is_a_review_issue_and_correction_requests_a_cut():
+    long_body = " ".join(["The pool may reopen in June."] * 20)
+    assert len(long_body.split()) == 120
+    artifact = _artifact(body=long_body)
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+
+    def review_factory(request: dict, index: int) -> dict:
+        return _review_envelope(
+            request,
+            verdict="supported",
+            reason="The cited passage states the point.",
+            point=_point_present(request, body=_body_from_request(request)),
+        )
+
+    review = _Transport(review_factory)
+    corrections: list[dict] = []
+
+    def write_correction(previous: Artifact, issues: list[dict]) -> tuple[Artifact, dict]:
+        corrections.append({"artifact": previous, "issues": copy.deepcopy(issues)})
+        shorter = " ".join(["The pool may reopen in June."] * 3)
+        revised = _with_body(previous, shorter)
+        return revised, {
+            "stage": "correction",
+            "request_digest": "sha256:" + "6" * 64,
+            "response_digest": "sha256:" + "7" * 64,
+            "usage": {"total_tokens": 10},
+            "finish_reason": "stop",
+            "issue_count": len(issues),
+        }
+
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=POINTS,
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=1,
+        write_correction=write_correction,
+        target_words=20,
+        thesis="Pool reopening depends on inspection.",
+    )
+
+    assert result["status"] == "reviewed"
+    assert len(corrections) == 1
+    issues = corrections[0]["issues"]
+    assert len(issues) == 1
+    issue = issues[0]
+    assert issue["kind"] == "length_over"
+    assert issue["word_count"] == 120
+    assert issue["target_words"] == 20
+    assert issue["tolerance"] == 0.1
+    assert issue["thesis"] == "Pool reopening depends on inspection."
+    assert issue["required_points"] == ["State when the pool may reopen."]
+    assert "120 words against a target of 20 words (10% tolerance)" in issue["reason"]
+    formatted = ReviewStage.format_issue(issue)
+    assert "Write cut to 20 words" in formatted
+    assert "keep the thesis and every required point" in formatted
+    assert "compress lists into compact references" in formatted
+    assert "drop the least decision-relevant detail" in formatted
+    assert "Plan thesis: Pool reopening depends on inspection." in formatted
+    assert "Required points to keep: State when the pool may reopen." in formatted
+    assert result["rounds"][0]["outcome"] == "corrected"
+    assert result["rounds"][1]["outcome"] == "reviewed"
+
+
+def test_length_under_is_a_review_issue_without_a_correction_round():
+    artifact = _artifact()
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request,
+            verdict="supported",
+            reason="The cited passage states the point.",
+            point=_point_present(request),
+        )
+    )
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=POINTS,
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=0,
+        write_correction=lambda previous, issues: _revise(previous),
+        target_words=100,
+        thesis="Pool reopening depends on inspection.",
+    )
+
+    assert result["status"] == "needs_reporting"
+    assert len(result["issues"]) == 1
+    issue = result["issues"][0]
+    assert issue["kind"] == "length_under"
+    assert issue["word_count"] == 6
+    assert issue["target_words"] == 100
+    formatted = ReviewStage.format_issue(issue)
+    assert "Write to about 100 words" in formatted
+    assert "keep the thesis and every required point" in formatted
+    assert "do not add unsupported facts or padding" in formatted
+
+
+def test_origin_attribution_satisfies_required_point_attribution():
+    body = "Council Press Office says the pool may reopen in June."
+    artifact = _artifact(body=body)
+    point = {
+        "id": "caveat",
+        "description": "State when the pool may reopen.",
+        "attribution_required": True,
+        "attribution": "Council Gazette (origin: Council Press Office)",
+    }
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request,
+            verdict="supported",
+            reason="The cited passage states the point.",
+            point=_point_present(request, body=_body_from_request(request)),
+        )
+    )
+    corrections: list[list[dict]] = []
+
+    def write_correction(previous: Artifact, issues: list[dict]) -> Artifact:
+        corrections.append(copy.deepcopy(issues))
+        return _revise(previous)
+
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=[point],
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=1,
+        write_correction=write_correction,
+    )
+
+    assert result["status"] == "reviewed"
+    assert result["issues"] == []
+    assert corrections == []
+    assert len(result["rounds"]) == 1
+    assert result["rounds"][0]["verdict_counts"]["required_points"]["present"] == 1
+
+
+def test_per_run_required_points_from_plan_override_stage_defaults():
+    artifact = _artifact()
+    extraction = _Transport(lambda request, index: _extraction_envelope(request))
+    review = _Transport(
+        lambda request, index: _review_envelope(
+            request,
+            verdict="supported",
+            reason="The cited passage states the point.",
+            point=_point_present(request),
+        )
+    )
+    stage = ReviewStage(
+        pin=PIN,
+        required_points=POINTS,
+        extraction_transport=extraction,
+        review_transport=review,
+    )
+    plan_points = [
+        {
+            "id": "plan_point",
+            "description": "Keep the May opening month and the inspection condition.",
+        }
+    ]
+    result = stage.run(
+        artifact=artifact,
+        sources=_sources(),
+        bindings_factory=_bindings,
+        max_rounds=0,
+        write_correction=lambda previous, issues: _revise(previous),
+        required_points=plan_points,
+        target_words=6,
+        thesis="Pool reopening depends on inspection.",
+    )
+    assert result["status"] == "reviewed"
+    assert len(review.calls) == 1
+    assert review.calls[0]["required_points"] == plan_points
+    assert review.calls[0]["required_points"] != POINTS
