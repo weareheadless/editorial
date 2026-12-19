@@ -134,6 +134,10 @@ def _assemble_sse(chunks: Iterable[bytes | str], deadline: float) -> dict[str, A
     blank-line event boundaries. An error event, malformed event, or a stream
     that closes without a finish_reason/[DONE] raises _MidStreamError so the
     caller's retry path treats it exactly like a transient 5xx.
+
+    Reading continues to the end of the stream after ``[DONE]``. The gateway keeps
+    the response open for a moment past that marker; a client that closes at the
+    marker is logged as 499 (the caller hung up) instead of the 200 it served.
     """
     content: list[str] = []
     finish_reason: str | None = None
@@ -189,18 +193,25 @@ def _assemble_sse(chunks: Iterable[bytes | str], deadline: float) -> dict[str, A
                 if isinstance(value, list):
                     extra.setdefault(key, []).extend(value)
 
-    for raw in chunks:
-        if time.monotonic() > deadline:
-            raise httpx.ReadTimeout("gateway stream exceeded the read deadline")
-        piece = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
-        buffer += piece.replace("\r\n", "\n").replace("\r", "\n")
-        while "\n\n" in buffer:
-            event, buffer = buffer.split("\n\n", 1)
-            consume_event(event)
+    try:
+        for raw in chunks:
             if done:
-                break
-        if done:
-            break
+                # The answer is complete; the rest is the gateway's closing
+                # frame. Keep reading it, but a broken tail cannot fail a call
+                # that already produced a full completion.
+                continue
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout("gateway stream exceeded the read deadline")
+            piece = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+            buffer += piece.replace("\r\n", "\n").replace("\r", "\n")
+            while "\n\n" in buffer:
+                event, buffer = buffer.split("\n\n", 1)
+                consume_event(event)
+                if done:
+                    break
+    except Exception:
+        if not done:
+            raise
     if not done and buffer.strip():
         consume_event(buffer)
     if not done and finish_reason is None:

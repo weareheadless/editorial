@@ -117,6 +117,56 @@ def test_open_design_heads_the_default_gateway_chain_and_is_the_first_call(tmp_p
     assert "x-opencode-session" not in calls[0]["headers"]
 
 
+def test_the_stream_is_read_past_done_so_the_gateway_records_a_served_request(
+    tmp_path, monkeypatch
+):
+    """A client that closes at [DONE] is logged as 499, not the 200 it got."""
+    _gateway_env(monkeypatch)
+    keys = tmp_path / "llm.env"
+    keys.write_text("", encoding="utf-8")
+    monkeypatch.setenv("LLM_KEYS_FILE", str(keys))
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    tail = b'data: {"usage": {"completion_tokens": 9}}\n\n'
+    response = _FakeStreamResponse(chunks=[_sse(["ok"]), tail])
+    pulled: list[bytes] = []
+    original = response.iter_bytes
+
+    def iter_bytes():
+        for chunk in original():
+            pulled.append(chunk)
+            yield chunk
+
+    response.iter_bytes = iter_bytes
+    _patch_stream(monkeypatch, [response])
+
+    data, provider = llm.chat(system="s", user="u")
+
+    assert provider.name == "open-design"
+    assert data["choices"][0]["message"]["content"] == "ok"
+    assert pulled[-1] == tail
+
+
+def test_a_broken_tail_after_done_does_not_fail_a_complete_answer(tmp_path, monkeypatch):
+    _gateway_env(monkeypatch)
+    keys = tmp_path / "llm.env"
+    keys.write_text("", encoding="utf-8")
+    monkeypatch.setenv("LLM_KEYS_FILE", str(keys))
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    response = _FakeStreamResponse(chunks=[_sse(["ok"])])
+
+    def iter_bytes():
+        yield response._chunks[0]
+        raise httpx.ReadTimeout("the closing frame never arrived")
+
+    response.iter_bytes = iter_bytes
+    _patch_stream(monkeypatch, [response])
+
+    data, provider = llm.chat(system="s", user="u")
+
+    assert provider.name == "open-design"
+    assert data["choices"][0]["message"]["content"] == "ok"
+
+
 def test_gateway_request_headers_model_prefix_and_stream(monkeypatch):
     _gateway_env(monkeypatch)
     calls = _patch_stream(monkeypatch, [_FakeStreamResponse(chunks=[_sse(["hello ", "world"])])])
