@@ -87,7 +87,7 @@ def test_gateway_env_switches_chain_without_provider_keys(tmp_path, monkeypatch)
 
     providers = llm.chain()
 
-    assert [p.name for p in providers] == ["open-design", "opencode", "commandcode", "openrouter"]
+    assert [p.name for p in providers] == ["opencode", "open-design", "commandcode", "openrouter"]
     assert all(p.gateway for p in providers)
     assert all(p.base_url == GW_URL for p in providers)
     assert all(p.api_key == GW_TOKEN for p in providers)
@@ -99,7 +99,7 @@ def test_gateway_env_switches_chain_without_provider_keys(tmp_path, monkeypatch)
     }
 
 
-def test_open_design_heads_the_default_gateway_chain_and_is_the_first_call(tmp_path, monkeypatch):
+def test_opencode_heads_the_default_gateway_chain_and_is_the_first_call(tmp_path, monkeypatch):
     _gateway_env(monkeypatch)
     keys = tmp_path / "llm.env"
     keys.write_text("", encoding="utf-8")
@@ -109,12 +109,12 @@ def test_open_design_heads_the_default_gateway_chain_and_is_the_first_call(tmp_p
 
     data, provider = llm.chat(system="s", user="u")
 
-    assert provider.name == "open-design"
+    assert provider.name == "opencode"
     assert data["choices"][0]["message"]["content"] == "ok"
     assert len(calls) == 1
     assert calls[0]["url"] == f"{GW_URL}/compat/chat/completions"
-    assert calls[0]["json"]["model"] == "custom-open-design/deepseek-v4.1-flash"
-    assert "x-opencode-session" not in calls[0]["headers"]
+    assert calls[0]["json"]["model"] == "custom-opencode-go/deepseek-v4.1-flash"
+    assert calls[0]["headers"]["x-opencode-session"].startswith("editorial-")
 
 
 def test_the_stream_is_read_past_done_so_the_gateway_records_a_served_request(
@@ -141,7 +141,7 @@ def test_the_stream_is_read_past_done_so_the_gateway_records_a_served_request(
 
     data, provider = llm.chat(system="s", user="u")
 
-    assert provider.name == "open-design"
+    assert provider.name == "opencode"
     assert data["choices"][0]["message"]["content"] == "ok"
     assert pulled[-1] == tail
 
@@ -163,7 +163,7 @@ def test_a_broken_tail_after_done_does_not_fail_a_complete_answer(tmp_path, monk
 
     data, provider = llm.chat(system="s", user="u")
 
-    assert provider.name == "open-design"
+    assert provider.name == "opencode"
     assert data["choices"][0]["message"]["content"] == "ok"
 
 

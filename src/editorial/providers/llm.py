@@ -14,7 +14,7 @@ ask the next account.
 The chain is ordered and the model id travels with each entry, because the
 providers do not name the same model the same way. `LLM_CHAIN` in the environment
 overrides the order (for example `openrouter,commandcode`); without it the shared
-default is `open-design,opencode,commandcode,openrouter`, the platform's own order.
+default is `opencode,open-design,commandcode,openrouter`, the platform's own order.
 """
 
 from __future__ import annotations
@@ -268,7 +268,7 @@ PROVIDERS: dict[str, tuple[str, str]] = {
     "commandcode": ("https://api.commandcode.ai/provider/v1", "deepseek/deepseek-v4.1-flash"),
     "openrouter": ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash"),
 }
-DEFAULT_ORDER = ("open-design", "opencode", "commandcode", "openrouter")
+DEFAULT_ORDER = ("opencode", "open-design", "commandcode", "openrouter")
 # A provider that answers 402/429 is out of credits or quota for this process
 # window; remember it so later calls do not pay the failed round trip again.
 EXHAUSTED_COOLDOWN_SECONDS = 15 * 60
