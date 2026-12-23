@@ -313,6 +313,22 @@ class Store:
         return out
 
     # -- tenant deletion --------------------------------------------------
+    def list_tenants(self) -> list[dict[str, Any]]:
+        """Every tenant that owns a post, with its post count and last activity."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT tenant, count(*) AS posts, max(updated_at) AS last_activity"
+                " FROM posts GROUP BY tenant ORDER BY tenant"
+            ).fetchall()
+        return [
+            {
+                "tenant": str(row["tenant"]),
+                "posts": int(row["posts"]),
+                "lastActivityAt": row["last_activity"],
+            }
+            for row in rows
+        ]
+
     def tenant_post_ids(self, tenant: str) -> list[str]:
         with self._lock:
             rows = self._conn.execute(

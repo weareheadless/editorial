@@ -180,3 +180,30 @@ def test_workspace_gateway_can_never_delete_tenants(tmp_path):
     assert not gateway.allows("admin:tenants")
     with pytest.raises(PermissionDenied):
         app.state.service.delete_tenant("demo", gateway, dry_run=True)
+
+
+def test_lists_tenants_with_post_count_and_last_activity_for_admin_only(tmp_path):
+    settings = _settings(tmp_path)
+    app = create_app(settings, start_worker=False)
+    _publish(app, "demo", "demo-post")
+    _publish(app, "other", "other-post")
+    _publish(app, "other", "other-post-2")
+    with TestClient(app) as client:
+        response = client.get("/v1/tenants", headers={"authorization": "Bearer admin"})
+        assert response.status_code == 200, response.text
+        items = response.json()["items"]
+        assert [(item["tenant"], item["posts"]) for item in items] == [("demo", 1), ("other", 2)]
+        assert all(item["lastActivityAt"] for item in items)
+        assert client.get("/v1/tenants", headers={"authorization": "Bearer writer"}).status_code == 403
+        assert client.get("/v1/tenants").status_code == 401
+    gateway = Caller(
+        tenant="workspace-gateway",
+        actor="workspace-gateway",
+        scopes=frozenset({"read", "write", "admin:tenants"}),
+        tenants=frozenset({"*"}),
+        requires_assertion=True,
+        assertion_tenant="demo",
+        assertion_scopes=frozenset({"read", "write", "admin:tenants"}),
+    )
+    with pytest.raises(PermissionDenied):
+        app.state.service.list_tenants(gateway)

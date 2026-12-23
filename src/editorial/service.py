@@ -393,6 +393,17 @@ class EditorialService:
         return self.orchestrator.retry(post_id, reason)
 
     # -- tenant deletion ------------------------------------------------
+    def list_tenants(self, caller: Caller) -> list[dict[str, Any]]:
+        """The tenants Editorial holds, for the platform's reconciler.
+
+        Same credential rule as `delete_tenant`: a token-map entry carrying
+        `admin:tenants`, never the workspace gateway.
+        """
+        if caller.requires_assertion:
+            raise PermissionDenied("the workspace gateway never lists tenants")
+        self._require(caller, "admin:tenants")
+        return self.store.list_tenants()
+
     def delete_tenant(self, tenant: str, caller: Caller, *, dry_run: bool = True) -> dict[str, int]:
         """Count (and with apply, delete) everything a tenant owns.
 

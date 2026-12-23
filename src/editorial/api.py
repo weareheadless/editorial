@@ -327,6 +327,16 @@ def create_app(
         return updated.model_dump(mode="json")
 
     # -- tenant deprovisioning -------------------------------------------
+    @app.get("/v1/tenants")
+    def list_tenants(
+        request: Request,
+        caller: Caller = Depends(_require("admin:tenants")),
+    ) -> Any:
+        try:
+            return {"items": request.app.state.service.list_tenants(caller)}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
     @app.delete("/v1/tenants/{tenant}")
     def delete_tenant(
         tenant: str,

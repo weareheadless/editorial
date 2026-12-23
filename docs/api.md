@@ -18,6 +18,7 @@ All routes except `/healthz` require `Authorization: Bearer <token>`.
 | POST | `/v1/generations` | write (+publish when the brief publishes) | The same queue, returning a generation envelope. `202`, or `200` on replay. |
 | GET | `/v1/generations/{id}` | read | The generation envelope. |
 | POST | `/v1/generations/{id}/cancel` | write | Cancel and return the envelope. |
+| GET | `/v1/tenants` | admin:tenants | `{items:[{tenant, posts, lastActivityAt}]}`: every tenant that owns a post. Read by the platform's daily reconciler (report-only). Never the workspace gateway. |
 | DELETE | `/v1/tenants/{tenant}` | admin:tenants | Count a tenant's rows and artifacts; `?apply=1` deletes them, otherwise dry run. `409` while any post is planning, researching, drafting, verifying, translating or correcting. |
 
 ## Create
