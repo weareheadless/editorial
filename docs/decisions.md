@@ -70,20 +70,24 @@ not two code paths. A new tenant's persona is a file plus a token.
 
 **Decision.** `GET /v1/candidates` reads a `CandidateSource`. The first
 implementation is a local JSON file. A CrawlSEO implementation will call its
-project-scoped MCP tools behind the same method.
+project-scoped MCP tools behind the same method, and lists CrawlSEO's
+owner-accepted work in CrawlSEO's plan order (weareheadless/crawlseo
+`docs/SPEC.md`).
 
 **Consequence.** This repo can be built and tested while CrawlSEO is changing.
 The coupling is one provider class, added later.
 
-## 008 — Coverage is decided across systems, once
+## 008 — Coverage is checked across systems, once
 
 **Context.** In the week of 2026-11-09, three systems produced editorial for the
 same site: a CrawlSEO proposal, a REAI-led weekly article, and an existing Tulum
 piece eight days older.
 
-**Decision.** The service owns the coverage decision. Every publish is indexed
-by tenant, destination, locale, title, slug and keyword; a new brief is scored
-against that index and becomes `update_existing` above a threshold.
+**Decision.** The service guards coverage; it does not choose topics. Every
+publish is indexed by tenant, destination, locale, title, slug and keyword; a new
+brief is scored against that index and becomes `update_existing` above a
+threshold. What to write comes from the caller: for SEO work, CrawlSEO's
+owner-accepted plan (weareheadless/crawlseo `docs/SPEC.md`).
 
 **Consequence.** Deduplication happens where all callers meet. Callers can still
 override with `target.mode = update`, but they cannot silently create a second
