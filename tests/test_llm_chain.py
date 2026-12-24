@@ -234,7 +234,46 @@ def test_the_session_header_is_sent_only_to_opencode(monkeypatch):
     )
     assert provider.name == "commandcode"
     assert "x-opencode-session" in seen[0][1]
+    assert "commandcode-session-id" not in seen[0][1]
     assert "x-opencode-session" not in seen[1][1]
+    assert seen[1][1]["commandcode-session-id"].startswith("editorial-")
+
+
+def test_commandcode_uses_a_fresh_session_header(tmp_path, monkeypatch):
+    path = tmp_path / "llm.env"
+    path.write_text("COMMANDCODE=cc-key\n", encoding="utf-8")
+    monkeypatch.delenv("LLM_CHAIN", raising=False)
+    monkeypatch.delenv("LLM_COMMANDCODE_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_COMMANDCODE_MODEL", raising=False)
+    calls: list[dict] = []
+
+    def post(url, **kwargs):
+        calls.append(kwargs)
+        return _ok()
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    providers = llm.chain(keys_file=str(path))
+    llm.chat(system="s", user="u", providers=providers)
+    llm.chat(system="s", user="u", providers=providers)
+
+    assert len(calls) == 2
+    assert calls[0]["json"]["model"] == "deepseek/deepseek-v4.1-flash"
+    sessions = [call["headers"]["commandcode-session-id"] for call in calls]
+    assert all(s.startswith("editorial-") for s in sessions)
+    assert all(len(s) == len("editorial-") + 32 for s in sessions)
+    assert len(set(sessions)) == 2
+    assert all("cc-key" not in s for s in sessions)
+
+    llm.chat(
+        system="s", user="u",
+        providers=[llm.Provider("configured", "https://api.commandcode.ai/provider/v1", "key", "m")],
+    )
+    llm.chat(
+        system="s", user="u",
+        providers=[llm.Provider("configured", "https://openrouter.ai/api/v1", "key", "m")],
+    )
+    assert calls[2]["headers"]["commandcode-session-id"].startswith("editorial-")
+    assert "commandcode-session-id" not in calls[3]["headers"]
 
 
 def test_transient_unavailability_retries_same_provider_then_succeeds(monkeypatch):

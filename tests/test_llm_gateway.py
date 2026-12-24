@@ -220,6 +220,30 @@ def test_gateway_prefixes_each_provider(monkeypatch):
     assert all(c["url"] == f"{GW_URL}/compat/chat/completions" for c in calls)
     assert "x-opencode-session" in calls[0]["headers"]
     assert "x-opencode-session" not in calls[1]["headers"]
+    assert "commandcode-session-id" not in calls[0]["headers"]
+    assert calls[1]["headers"]["commandcode-session-id"].startswith("editorial-")
+    assert "commandcode-session-id" not in calls[2]["headers"]
+
+
+def test_commandcode_gateway_uses_a_fresh_session_header(monkeypatch):
+    _gateway_env(monkeypatch)
+    calls = _patch_stream(
+        monkeypatch,
+        [
+            _FakeStreamResponse(chunks=[_sse(["one"])]),
+            _FakeStreamResponse(chunks=[_sse(["two"])]),
+        ],
+    )
+    providers = [llm.Provider("commandcode", GW_URL, GW_TOKEN, "m", gateway=True)]
+
+    llm.chat(system="s", user="u", providers=providers)
+    llm.chat(system="s", user="u", providers=providers)
+
+    sessions = [c["headers"]["commandcode-session-id"] for c in calls]
+    assert all(s.startswith("editorial-") for s in sessions)
+    assert all(len(s) == len("editorial-") + 32 for s in sessions)
+    assert len(set(sessions)) == 2
+    assert all("x-opencode-session" not in c["headers"] for c in calls)
 
 
 def test_sse_assembly_handles_split_chunks_and_done(monkeypatch):
@@ -386,6 +410,74 @@ def test_research_deep_search_uses_gateway_compat_and_deepseek_prefix(monkeypatc
     assert call["json"]["stream"] is True
     assert call["headers"]["cf-aig-authorization"] == f"Bearer {GW_TOKEN}"
     assert call["headers"]["cf-aig-collect-log"] == "false"
+
+
+def test_social_writer_sends_commandcode_session_header(monkeypatch):
+    _gateway_env(monkeypatch)
+    from .test_social_copy import BODY
+    from editorial.social_copy import OpenAIWriter
+
+    payload = {key: value for key, value in BODY.items() if key != "tenant"}
+    copy_json = json.dumps(
+        {"kicker": "A", "headline": "H", "subline": "S", "caption": "C"}
+    )
+    calls: list[dict] = []
+
+    def fake(**kwargs):
+        calls.append(kwargs)
+        return llm._GatewayResult(
+            200, "", {"choices": [{"message": {"content": copy_json}}]}
+        )
+
+    monkeypatch.setattr(llm, "gateway_chat_completion", fake)
+    OpenAIWriter(
+        base_url="https://api.commandcode.ai/provider/v1",
+        api_key="",
+        model="custom-commandcode/deepseek/deepseek-v4.1-flash",
+    ).write(**payload)
+    OpenAIWriter(
+        base_url="https://openrouter.ai/api/v1",
+        api_key="",
+        model="deepseek/deepseek-v4.1-flash",
+    ).write(**payload)
+
+    assert calls[0]["model"] == "custom-commandcode/deepseek/deepseek-v4.1-flash"
+    assert calls[0]["commandcode"] is True
+    assert calls[1]["model"] == "openrouter/deepseek/deepseek-v4.1-flash"
+    assert calls[1]["commandcode"] is False
+
+
+def test_social_writer_direct_path_sends_commandcode_header(monkeypatch):
+    from .test_social_copy import BODY
+    from editorial.social_copy import OpenAIWriter
+
+    payload = {key: value for key, value in BODY.items() if key != "tenant"}
+    copy_json = json.dumps(
+        {"kicker": "A", "headline": "H", "subline": "S", "caption": "C"}
+    )
+    headers_seen: list[dict] = []
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": copy_json}}]}
+
+    def post(url, **kwargs):
+        headers_seen.append(kwargs["headers"])
+        return Response()
+
+    monkeypatch.setattr("editorial.social_copy.httpx.post", post)
+    OpenAIWriter(
+        base_url="https://api.commandcode.ai/provider/v1", api_key="k", model="m"
+    ).write(**payload)
+    OpenAIWriter(
+        base_url="https://openrouter.ai/api/v1", api_key="k", model="m"
+    ).write(**payload)
+
+    assert headers_seen[0]["commandcode-session-id"].startswith("editorial-")
+    assert "commandcode-session-id" not in headers_seen[1]
 
 
 def test_social_writer_builds_from_chain_on_gateway_without_provider_key(monkeypatch):

@@ -87,7 +87,9 @@ def gateway_model(name: str, model: str) -> str:
     return f"{prefix}/{model}"
 
 
-def gateway_headers(token: str, *, session: bool = False) -> dict[str, str]:
+def gateway_headers(
+    token: str, *, session: bool = False, commandcode: bool = False
+) -> dict[str, str]:
     headers = {
         "cf-aig-authorization": f"Bearer {token}",
         "Content-Type": "application/json",
@@ -97,6 +99,10 @@ def gateway_headers(token: str, *, session: bool = False) -> dict[str, str]:
     }
     if session:
         headers["x-opencode-session"] = f"editorial-{uuid.uuid4().hex}"
+    if commandcode:
+        # CommandCode refuses a request without a session id (HTTP 400
+        # session_id_required); each request is its own conversation here.
+        headers["commandcode-session-id"] = f"editorial-{uuid.uuid4().hex}"
     return headers
 
 
@@ -235,13 +241,14 @@ def gateway_chat_completion(
     body: dict[str, Any],
     timeout: float,
     session: bool = False,
+    commandcode: bool = False,
 ) -> _GatewayResult:
     """One streaming chat call through the AI Gateway, assembled to one body."""
     deadline = time.monotonic() + timeout
     payload = dict(body)
     payload["model"] = model
     payload["stream"] = True
-    headers = gateway_headers(token, session=session)
+    headers = gateway_headers(token, session=session, commandcode=commandcode)
     url = f"{base_url.rstrip('/')}/compat/chat/completions"
     try:
         with httpx.stream("POST", url, json=payload, timeout=timeout, headers=headers) as response:
@@ -640,6 +647,11 @@ def _redact(text: str, secrets: Iterable[str]) -> str:
     return cleaned
 
 
+def _is_commandcode(provider: Provider) -> bool:
+    """CommandCode is named either by the chain entry or by an explicit base URL."""
+    return provider.name.casefold() == "commandcode" or "commandcode.ai" in provider.base_url
+
+
 def is_exhausted(status: int, body: str) -> bool:
     """Is this the provider's account problem, or is the request itself wrong?"""
     text = (body or "").casefold()
@@ -729,6 +741,7 @@ def chat(
                         body=body,
                         timeout=timeout,
                         session=provider.name == "opencode",
+                        commandcode=_is_commandcode(provider),
                     )
                 except httpx.HTTPError as exc:
                     kind = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
@@ -758,6 +771,10 @@ def chat(
                     # The opencode-go gateway requires a session id; it carries no
                     # credential, only a per-request trace identity.
                     headers["x-opencode-session"] = f"editorial-{uuid.uuid4().hex}"
+                if _is_commandcode(provider):
+                    # CommandCode refuses a request without a session id (HTTP 400
+                    # session_id_required); each request is its own conversation here.
+                    headers["commandcode-session-id"] = f"editorial-{uuid.uuid4().hex}"
                 try:
                     response = httpx.post(
                         f"{provider.base_url}/chat/completions",

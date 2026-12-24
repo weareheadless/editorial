@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from dataclasses import dataclass
 
 import httpx
@@ -345,24 +346,29 @@ class OpenAIWriter:
         for _ in range(3):
             try:
                 if gateway is not None:
+                    gateway_model = _gateway_model_for(self.base_url, self.model)
                     result = llm.gateway_chat_completion(
                         base_url=gateway[0],
                         token=gateway[1],
-                        model=_gateway_model_for(self.base_url, self.model),
+                        model=gateway_model,
                         body=payload,
                         timeout=self.timeout,
+                        commandcode=gateway_model.startswith("custom-commandcode/"),
                     )
                     result.raise_for_status()
                     content = result.json()["choices"][0]["message"]["content"]
                 else:
+                    headers = {
+                        "Authorization": f"Bearer {self.api_key}",
+                        "User-Agent": "EditorialSocial/1.0",
+                    }
+                    if "commandcode.ai" in self.base_url:
+                        headers["commandcode-session-id"] = f"editorial-{uuid.uuid4().hex}"
                     response = httpx.post(
                         f"{self.base_url}/chat/completions",
                         json=payload,
                         timeout=self.timeout,
-                        headers={
-                            "Authorization": f"Bearer {self.api_key}",
-                            "User-Agent": "EditorialSocial/1.0",
-                        },
+                        headers=headers,
                     )
                     response.raise_for_status()
                     content = response.json()["choices"][0]["message"]["content"]
