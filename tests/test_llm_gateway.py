@@ -412,6 +412,27 @@ def test_research_deep_search_uses_gateway_compat_and_deepseek_prefix(monkeypatc
     assert call["headers"]["cf-aig-collect-log"] == "false"
 
 
+def test_social_gateway_model_uses_each_chain_providers_default_base_url():
+    from editorial.social_copy import _gateway_model_for
+
+    models = {
+        name: _gateway_model_for(base_url, model)
+        for name, (base_url, model) in llm.PROVIDERS.items()
+    }
+    assert models == {
+        "opencode": "custom-opencode-go/deepseek-v4.1-flash",
+        "open-design": "custom-open-design/deepseek-v4.1-flash",
+        "commandcode": "custom-commandcode/deepseek/deepseek-v4.1-flash",
+        "openrouter": "openrouter/deepseek/deepseek-v4.1-flash",
+    }
+    assert _gateway_model_for(
+        "https://api.commandcode.ai/provider/v1", "deepseek/deepseek-v4.1-flash"
+    ) == "custom-commandcode/deepseek/deepseek-v4.1-flash"
+    assert _gateway_model_for("https://api.deepseek.com", "deepseek-flash") == "deepseek/deepseek-flash"
+    assert _gateway_model_for("https://api.openai.com/v1", "m") == "openrouter/m"
+    assert _gateway_model_for("not a url", "m") == "openrouter/m"
+
+
 def test_social_writer_sends_commandcode_session_header(monkeypatch):
     _gateway_env(monkeypatch)
     from .test_social_copy import BODY
@@ -421,19 +442,18 @@ def test_social_writer_sends_commandcode_session_header(monkeypatch):
     copy_json = json.dumps(
         {"kicker": "A", "headline": "H", "subline": "S", "caption": "C"}
     )
-    calls: list[dict] = []
-
-    def fake(**kwargs):
-        calls.append(kwargs)
-        return llm._GatewayResult(
-            200, "", {"choices": [{"message": {"content": copy_json}}]}
-        )
-
-    monkeypatch.setattr(llm, "gateway_chat_completion", fake)
+    copy_event = json.dumps({"choices": [{"delta": {"content": copy_json}}]})
+    calls = _patch_stream(
+        monkeypatch,
+        [
+            _FakeStreamResponse(chunks=[_sse([copy_event])]),
+            _FakeStreamResponse(chunks=[_sse([copy_event])]),
+        ],
+    )
     OpenAIWriter(
         base_url="https://api.commandcode.ai/provider/v1",
         api_key="",
-        model="custom-commandcode/deepseek/deepseek-v4.1-flash",
+        model="deepseek/deepseek-v4.1-flash",
     ).write(**payload)
     OpenAIWriter(
         base_url="https://openrouter.ai/api/v1",
@@ -441,10 +461,12 @@ def test_social_writer_sends_commandcode_session_header(monkeypatch):
         model="deepseek/deepseek-v4.1-flash",
     ).write(**payload)
 
-    assert calls[0]["model"] == "custom-commandcode/deepseek/deepseek-v4.1-flash"
-    assert calls[0]["commandcode"] is True
-    assert calls[1]["model"] == "openrouter/deepseek/deepseek-v4.1-flash"
-    assert calls[1]["commandcode"] is False
+    assert len(calls) == 2
+    assert calls[0]["json"]["model"] == "custom-commandcode/deepseek/deepseek-v4.1-flash"
+    assert calls[0]["headers"]["commandcode-session-id"].startswith("editorial-")
+    assert "x-opencode-session" not in calls[0]["headers"]
+    assert calls[1]["json"]["model"] == "openrouter/deepseek/deepseek-v4.1-flash"
+    assert "commandcode-session-id" not in calls[1]["headers"]
 
 
 def test_social_writer_direct_path_sends_commandcode_header(monkeypatch):

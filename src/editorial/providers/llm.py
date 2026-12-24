@@ -30,6 +30,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
+from urllib.parse import urlparse
 
 import httpx
 
@@ -276,6 +277,28 @@ PROVIDERS: dict[str, tuple[str, str]] = {
     "openrouter": ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash"),
 }
 DEFAULT_ORDER = ("opencode", "open-design", "commandcode", "openrouter")
+
+
+def provider_name_for_base_url(base_url: str) -> str | None:
+    """The gateway provider a base URL belongs to, from providers/llm.py's defaults."""
+    try:
+        host = (urlparse((base_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return None
+    if not host:
+        return None
+    for name, (default_base, _model) in PROVIDERS.items():
+        default_host = (urlparse(default_base).hostname or "").lower()
+        if default_host and (
+            host == default_host
+            or host.endswith("." + default_host)
+            or default_host.endswith("." + host)
+        ):
+            return name
+    # Research uses DeepSeek directly, but its gateway prefix is shared.
+    if host == "deepseek.com" or host.endswith(".deepseek.com"):
+        return "deepseek"
+    return None
 # A provider that answers 402/429 is out of credits or quota for this process
 # window; remember it so later calls do not pay the failed round trip again.
 EXHAUSTED_COOLDOWN_SECONDS = 15 * 60

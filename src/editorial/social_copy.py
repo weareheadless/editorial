@@ -430,19 +430,14 @@ class FakeWriter:
 
 
 def _gateway_model_for(base_url: str, model: str) -> str:
-    if model.startswith(("custom-opencode-go/", "custom-commandcode/", "openrouter/")):
+    prefixes = tuple(
+        f"{prefix}/"
+        for name, prefix in llm.GATEWAY_MODEL_PREFIX.items()
+        if name != "deepseek"
+    )
+    if model.startswith(prefixes):
         return model
-    host = ""
-    try:
-        host = (base_url.split("://", 1)[-1].split("/", 1)[0]).lower()
-    except (AttributeError, IndexError):
-        host = ""
-    name = {
-        "opencode.ai": "opencode",
-        "commandcode.ai": "commandcode",
-        "openrouter.ai": "openrouter",
-        "deepseek.com": "deepseek",
-    }.get(host, "openrouter")
+    name = llm.provider_name_for_base_url(base_url) or "openrouter"
     return llm.gateway_model(name, model)
 
 
