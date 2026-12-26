@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any, Protocol
@@ -16,6 +17,8 @@ from ..social import _shape_issues
 from . import llm
 from .verify import normalize
 from .voice import Voice
+
+logger = logging.getLogger(__name__)
 
 # The reasons a piece may be refused. `accepted` is not one: a decision to run
 # is not a reason to stop. `evidence_insufficient` is the only one that another
@@ -1181,6 +1184,7 @@ class OpenAIWriter:
         # this instead of the model that was merely configured: with a chain the
         # two are different whenever the first account was out.
         self.last_model = model
+        self.sleep = time.sleep
         # The account, elapsed time and skipped providers of the last call.
         self.last_call: llm.CallInfo | None = None
 
@@ -1343,7 +1347,6 @@ class OpenAIWriter:
                 sources=sources,
                 instructions=instructions,
             )
-        data = self._call(_system_prompt(voice, locale), prompt)
         builders = {
             "article": _artifact_from_payload,
             "guide": _guide_from_payload,
@@ -1353,13 +1356,23 @@ class OpenAIWriter:
             "social_copy": _social_from_payload,
         }
         build = builders[kind]
-        artifact = build(
-            data,
-            brief=brief,
-            locale=locale,
-            sources=sources,
-            model=self.last_model,
-        )
+        system = _system_prompt(voice, locale)
+        for attempt in range(3):
+            data = self._call(system, prompt)
+            try:
+                artifact = build(
+                    data,
+                    brief=brief,
+                    locale=locale,
+                    sources=sources,
+                    model=self.last_model,
+                )
+                break
+            except WriterError as exc:
+                if attempt == 2:
+                    raise
+                logger.warning("writer build failed kind=%s locale=%s: %s", kind, locale, exc)
+                self.sleep(2 * (attempt + 1))
         # Which instruction block produced this, and its version: without it a
         # refusal cannot be traced to the wording that caused it.
         artifact.editorial["prompts"] = {part: self.prompts.version(part)}
