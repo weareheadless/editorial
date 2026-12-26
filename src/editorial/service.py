@@ -507,8 +507,10 @@ def build(
     from .providers.evidence import EvidenceClient
     from .providers.research import build_discovery_chain
     from .providers.writer import build_writer
+    from .providers import llm
 
     store = store or Store(settings.db_path)
+    llm.set_account_observer(store.record_writer_account)
     registry = registry or Registry(
         artifact_dir=settings.artifact_dir,
         enabled=settings.adapters,

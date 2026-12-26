@@ -62,6 +62,34 @@ def test_a_dead_balance_moves_to_the_next_provider(monkeypatch):
     assert seen == ["https://commandcode.invalid/v1/chat/completions", "https://openrouter.invalid/v1/chat/completions"]
 
 
+@pytest.mark.parametrize("status", [402, 429])
+def test_account_observer_reports_exhaustion_and_accepted_answer(monkeypatch, status):
+    calls = []
+    llm.set_account_observer(lambda *args: calls.append(args))
+    monkeypatch.setattr(
+        llm.httpx, "post", _fake_post([_Response(status, "quota"), _ok()], [])
+    )
+    try:
+        llm.chat(system="s", user="u", providers=_providers("alpha", "beta"))
+    finally:
+        llm.set_account_observer(None)
+    assert calls == [
+        ("alpha", "alpha-model", "exhausted", status),
+        ("beta", "beta-model", "ok", None),
+    ]
+
+
+def test_raising_account_observer_does_not_change_answer(monkeypatch):
+    llm.set_account_observer(lambda *_: (_ for _ in ()).throw(RuntimeError("oops")))
+    monkeypatch.setattr(llm.httpx, "post", _fake_post([_ok()], []))
+    try:
+        data, provider = llm.chat(system="s", user="u", providers=_providers("alpha"))
+    finally:
+        llm.set_account_observer(None)
+    assert provider.name == "alpha"
+    assert data["choices"][0]["message"]["content"] == '{"ok": true}'
+
+
 def test_a_bad_request_does_not_burn_the_whole_chain(monkeypatch):
     """A request every provider will reject is one honest error, not three."""
     seen: list[str] = []

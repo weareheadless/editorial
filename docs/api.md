@@ -19,6 +19,7 @@ All routes except `/healthz` require `Authorization: Bearer <token>`.
 | GET | `/v1/generations/{id}` | read | The generation envelope. |
 | POST | `/v1/generations/{id}/cancel` | write | Cancel and return the envelope. |
 | GET | `/v1/tenants` | admin:tenants | `{items:[{tenant, posts, lastActivityAt}]}`: every tenant that owns a post. Read by the platform's daily reconciler (report-only). Never the workspace gateway. |
+| GET | `/v1/writers` | admin:tenants | `{items:[{name, model, state, httpStatus, at}]}`: latest recorded answer for each account in the writer's resolved chain. The dashboard reconciler's operator token used for `/v1/tenants` also authorizes this route. |
 | DELETE | `/v1/tenants/{tenant}` | admin:tenants | Count a tenant's rows and artifacts; `?apply=1` deletes them, otherwise dry run. `409` while any post is planning, researching, drafting, verifying, translating or correcting. |
 
 ## Create

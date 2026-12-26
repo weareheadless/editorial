@@ -108,6 +108,14 @@ CREATE TABLE IF NOT EXISTS source_texts (
     text TEXT NOT NULL,
     at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS writer_accounts (
+    name TEXT NOT NULL,
+    model TEXT NOT NULL,
+    state TEXT NOT NULL,
+    http_status INTEGER,
+    at TEXT NOT NULL,
+    PRIMARY KEY (name, model)
+);
 """
 
 
@@ -162,6 +170,27 @@ class Store:
                     self._conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
                     )
+
+    # -- posts -----------------------------------------------------------
+    def record_writer_account(
+        self, name: str, model: str, state: str, http_status: int | None
+    ) -> None:
+        at = utcnow().isoformat().replace("+00:00", "Z")
+        with self._lock, self._conn:
+            self._conn.execute(
+                """INSERT INTO writer_accounts (name, model, state, http_status, at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(name, model) DO UPDATE SET
+                     state=excluded.state, http_status=excluded.http_status, at=excluded.at""",
+                (name, model, state, http_status, at),
+            )
+
+    def writer_accounts(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name, model, state, http_status, at FROM writer_accounts ORDER BY name, model"
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # -- posts -----------------------------------------------------------
     def create_post(

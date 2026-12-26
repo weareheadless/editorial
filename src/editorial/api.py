@@ -337,6 +337,35 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
 
+    @app.get("/v1/writers")
+    def list_writers(
+        request: Request,
+        caller: Caller = Depends(_require("admin:tenants")),
+    ) -> dict[str, Any]:
+        """Operator account status; the dashboard reconciler uses this token for /v1/tenants."""
+        from .providers.writer import FakeWriter
+
+        writer = request.app.state.orchestrator.writer
+        if isinstance(writer, FakeWriter):
+            return {"items": []}
+        records = {
+            (item["name"], item["model"]): item
+            for item in request.app.state.store.writer_accounts()
+        }
+        items = []
+        for provider in writer.providers:
+            record = records.get((provider.name, provider.model))
+            items.append(
+                {
+                    "name": provider.name,
+                    "model": provider.model,
+                    "state": record["state"] if record else "unknown",
+                    "httpStatus": record["http_status"] if record else None,
+                    "at": record["at"] if record else None,
+                }
+            )
+        return {"items": items}
+
     @app.delete("/v1/tenants/{tenant}")
     def delete_tenant(
         tenant: str,

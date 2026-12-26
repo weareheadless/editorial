@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from editorial.api import create_app
 from editorial.config import Settings, Token
+from editorial.providers import llm
 
 from .conftest import EVIDENCE
 
@@ -55,6 +56,44 @@ def test_capabilities_announce_the_collection_entry_deliverable(tmp_path):
         auth = {"authorization": "Bearer test-token"}
         body = client.get("/v1/capabilities", headers=auth).json()
         assert "collection_entry" in body["deliverables"]
+
+
+def test_writers_operator_endpoint_requires_admin_scope_and_is_empty_for_fake(tmp_path):
+    settings = _settings(tmp_path)
+    settings.tokens["operator"] = Token(
+        token="operator", tenant="demo", scopes={"admin:tenants"}
+    )
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        assert client.get("/v1/writers", headers={"authorization": "Bearer test-token"}).status_code == 403
+        assert client.get("/v1/writers", headers={"authorization": "Bearer operator"}).json() == {"items": []}
+
+
+def test_writers_lists_resolved_chain_order_and_unknown_accounts(tmp_path, monkeypatch):
+    settings = _settings(tmp_path)
+    settings.writer = "openai"
+    settings.llm_api_key = "not-returned"
+    settings.tokens["operator"] = Token(
+        token="operator", tenant="demo", scopes={"admin:tenants"}
+    )
+    providers = [
+        llm.Provider("second", "https://secret.invalid", "secret-key", "model-b"),
+        llm.Provider("first", "https://also-secret.invalid", "also-key", "model-a"),
+    ]
+    monkeypatch.setattr(llm, "resolve_providers", lambda **_: providers)
+    app = create_app(settings, start_worker=False)
+    with TestClient(app) as client:
+        body = client.get(
+            "/v1/writers", headers={"authorization": "Bearer operator"}
+        ).json()
+    assert [(item["name"], item["model"]) for item in body["items"]] == [
+        ("second", "model-b"),
+        ("first", "model-a"),
+    ]
+    assert all(item["state"] == "unknown" for item in body["items"])
+    rendered = json.dumps(body)
+    assert "https://" not in rendered
+    assert "secret-key" not in rendered
 
 
 def test_post_lifecycle_over_http(tmp_path):

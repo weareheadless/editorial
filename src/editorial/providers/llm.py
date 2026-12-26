@@ -36,6 +36,28 @@ import httpx
 
 DEFAULT_KEYS_FILE = "/SOCIAL/configs/llm.env"
 _LOGGER = logging.getLogger(__name__)
+_ACCOUNT_OBSERVER: Callable[[str, str, str, int | None], None] | None = None
+_ACCOUNT_OBSERVER_LOCK = threading.Lock()
+
+
+def set_account_observer(
+    fn: Callable[[str, str, str, int | None], None] | None,
+) -> None:
+    """Set the process-wide observer for writer-account outcomes."""
+    global _ACCOUNT_OBSERVER
+    with _ACCOUNT_OBSERVER_LOCK:
+        _ACCOUNT_OBSERVER = fn
+
+
+def _notify_account(provider: Provider, state: str, status: int | None) -> None:
+    with _ACCOUNT_OBSERVER_LOCK:
+        observer = _ACCOUNT_OBSERVER
+    if observer is None:
+        return
+    try:
+        observer(provider.name, provider.model, state, status)
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("writer account observer failed", exc_info=True)
 
 # A browser-shaped agent. Two of the three gateways sit behind Cloudflare and
 # answer the library's default `python-httpx/…` with an opaque `403 error code:
@@ -909,6 +931,7 @@ def chat(
                 observer = _OBSERVER.get()
                 if observer is not None:
                     observer(info)
+                _notify_account(provider, "ok", None)
                 return data, provider
 
             text = _redact(response.text or "", secrets)[:300]
@@ -966,6 +989,7 @@ def chat(
             )
             if status in (402, 429):
                 _mark_exhausted(provider, status)
+                _notify_account(provider, "exhausted", status)
             reasons.append(f"{provider.name}: {status} {text}")
             # The account cannot answer this request; do not ask it again.
             break
