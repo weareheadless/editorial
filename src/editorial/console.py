@@ -42,6 +42,7 @@ STATE_ORDER = [
     "held",
     "failed",
     "cancelled",
+    "expired",
 ]
 
 CSS = """
@@ -157,6 +158,7 @@ def _chip(state: str) -> str:
         "held": "s-warn",
         "failed": "s-bad",
         "cancelled": "s-bad",
+        "expired": "s-warn",
     }.get(state, "")
     return f'<span class="chip {tone}">{_e(state)}</span>'
 

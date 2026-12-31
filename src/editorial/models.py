@@ -21,6 +21,11 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# One rule for every tenant: an approved social idea that is still only `ready`
+# after this many days expires. Not configurable per tenant or per environment.
+SOCIAL_IDEA_EXPIRY_DAYS = 30
+
+
 def slugify(value: str, *, fallback: str = "post") -> str:
     value = (value or "").strip().lower()
     value = re.sub(r"[^a-z0-9]+", "-", value).strip("-")
@@ -40,6 +45,7 @@ class PostState(str, Enum):
     HELD = "held"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    EXPIRED = "expired"
 
     @property
     def terminal(self) -> bool:
@@ -48,6 +54,7 @@ class PostState(str, Enum):
             PostState.HELD,
             PostState.FAILED,
             PostState.CANCELLED,
+            PostState.EXPIRED,
         }
 
 
@@ -758,6 +765,14 @@ class Post(BaseModel):
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     approval: dict[str, Any] = Field(default_factory=dict)
+    # Expiry of an approved social idea that was never turned into a post.
+    # Additive and never destructive: the row stays, the reason and date stay,
+    # and a person can restore it to `ready`.
+    expired_at: datetime | None = None
+    expired_reason: str = ""
+    restored_at: datetime | None = None
+    restored_by: str = ""
+    restored_reason: str = ""
 
     def artifact(self, locale: str) -> Artifact | None:
         return self.artifacts.get(locale)
@@ -777,4 +792,9 @@ class Post(BaseModel):
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
             "error": self.error,
+            "expired_at": self.expired_at.isoformat() if self.expired_at else None,
+            "expired_reason": self.expired_reason,
+            "restored_at": self.restored_at.isoformat() if self.restored_at else None,
+            "restored_by": self.restored_by,
+            "restored_reason": self.restored_reason,
         }

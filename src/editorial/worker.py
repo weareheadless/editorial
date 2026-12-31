@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 
 from .config import Settings
 from .models import PostState
 from .orchestrator import Orchestrator
 from .providers import llm
 from .store import Store
+
+# How often the loop looks for approved social ideas past their window.
+EXPIRY_SWEEP_SECONDS = 3600
 
 
 class Worker:
@@ -19,6 +23,7 @@ class Worker:
         self.orchestrator = orchestrator
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
+        self._last_sweep: float | None = None
 
     def run_once(self) -> bool:
         """Claim and run one job. Returns True when a job was processed."""
@@ -57,6 +62,10 @@ class Worker:
     async def _loop(self) -> None:
         self.store.recover_leases()
         while not self._stop.is_set():
+            if self._last_sweep is None or time.monotonic() - self._last_sweep >= EXPIRY_SWEEP_SECONDS:
+                self._last_sweep = time.monotonic()
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(self.orchestrator.expire_stale_social)
             try:
                 worked = await asyncio.to_thread(self.run_once)
             except Exception:  # noqa: BLE001

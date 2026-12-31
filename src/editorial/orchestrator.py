@@ -19,7 +19,7 @@ import math
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
 
 import httpx
@@ -36,6 +36,7 @@ from .models import (
     Artifact,
     Coverage,
     Post,
+    SOCIAL_IDEA_EXPIRY_DAYS,
     PostState,
     Source,
     Topic,
@@ -73,6 +74,7 @@ SETTLED = {
     PostState.CANCELLED,
     PostState.HELD,
     PostState.FAILED,
+    PostState.EXPIRED,
 }
 
 
@@ -1925,6 +1927,55 @@ class Orchestrator:
         job_id = str(job["id"]) if job else f"job_{uuid.uuid4().hex[:12]}"
         self.store.enqueue(job_id, post.id)
         self._event(post, "requeued", reason=reason)
+        return post
+
+    def expire_stale_social(self, *, now: datetime | None = None) -> list[str]:
+        """Expire approved social ideas that sat `ready` past the window.
+
+        The same rule for every tenant. Nothing is deleted: the post keeps its
+        artifacts, gains the date and the reason, and a person can restore it.
+        Exactly the window is still in time; only an older idea expires.
+        """
+        now = now or utcnow()
+        cutoff = now - timedelta(days=SOCIAL_IDEA_EXPIRY_DAYS)
+        expired: list[str] = []
+        for post_id, ready_at in self.store.ready_social_ideas():
+            if ready_at >= cutoff:
+                continue
+            post = self.store.get_post(post_id)
+            if post is None or post.state != PostState.READY:
+                continue
+            reason = (
+                f"approved {ready_at.date().isoformat()} and not made into a post "
+                f"within {SOCIAL_IDEA_EXPIRY_DAYS} days"
+            )
+            post.expired_at = now
+            post.expired_reason = reason
+            self._move(post, PostState.EXPIRED)
+            self._event(
+                post,
+                "expired",
+                reason=reason,
+                ready_at=ready_at.isoformat(),
+                window_days=SOCIAL_IDEA_EXPIRY_DAYS,
+            )
+            expired.append(post.id)
+        return expired
+
+    def restore(self, post_id: str, *, restored_by: str, reason: str = "") -> Post:
+        """A person puts an expired idea back on offer; its window starts again."""
+        post = self.store.get_post(post_id)
+        if post is None:
+            raise KeyError(post_id)
+        if post.state != PostState.EXPIRED:
+            raise state.TransitionError(
+                f"only expired posts can be restored, not {post.state.value}"
+            )
+        post.restored_at = utcnow()
+        post.restored_by = restored_by
+        post.restored_reason = reason
+        self._move(post, PostState.READY)
+        self._event(post, "restored", by=restored_by, reason=reason)
         return post
 
     def _callback(self, post: Post) -> None:

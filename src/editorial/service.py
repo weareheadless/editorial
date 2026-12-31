@@ -200,6 +200,8 @@ def next_actions(post: Post) -> list[str]:
         return ["read_artifact", "deliver"]
     if post.state == PostState.CANCELLED:
         return []
+    if post.state == PostState.EXPIRED:
+        return ["restore"]
     return ["wait", "cancel"]
 
 
@@ -391,6 +393,14 @@ class EditorialService:
         self._require(caller, "write")
         self._actionable(post_id, caller)
         return self.orchestrator.retry(post_id, reason)
+
+    def restore(self, post_id: str, caller: Caller, reason: str = "") -> Post:
+        """Putting an idea back on offer is a person's decision, like approving it."""
+        if caller.requires_assertion:
+            raise PermissionDenied("the tenant gateway never restores")
+        self._require(caller, "approve")
+        self._actionable(post_id, caller)
+        return self.orchestrator.restore(post_id, restored_by=caller.identity, reason=reason)
 
     # -- tenant deletion ------------------------------------------------
     def list_tenants(self, caller: Caller) -> list[dict[str, Any]]:

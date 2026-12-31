@@ -29,6 +29,7 @@ ALLOWED: dict[PostState, set[PostState]] = {
         PostState.CANCELLED,
         PostState.HELD,
         PostState.FAILED,
+        PostState.EXPIRED,
     },
     PostState.AWAITING_APPROVAL: {
         PostState.PUBLISHING,
@@ -46,6 +47,9 @@ ALLOWED: dict[PostState, set[PostState]] = {
     PostState.HELD: {PostState.QUEUED},
     PostState.FAILED: {PostState.QUEUED},
     PostState.CANCELLED: set(),
+    # An expired approved social idea is not offered for production, but a
+    # person can explicitly restore it to `ready`.
+    PostState.EXPIRED: {PostState.READY},
 }
 
 

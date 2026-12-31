@@ -140,6 +140,13 @@ COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("posts", "authority", "TEXT NOT NULL DEFAULT '{}'"),
     ("posts", "sources", "TEXT NOT NULL DEFAULT '[]'"),
     ("posts", "evidence_source", "TEXT NOT NULL DEFAULT '{}'"),
+    # Expiry metadata for an approved social idea that was never turned into a
+    # post. Purely additive: the row and its reason/date are never deleted.
+    ("posts", "expired_at", "TEXT"),
+    ("posts", "expired_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("posts", "restored_at", "TEXT"),
+    ("posts", "restored_by", "TEXT NOT NULL DEFAULT ''"),
+    ("posts", "restored_reason", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
@@ -200,8 +207,9 @@ class Store:
             self._conn.execute(
                 "INSERT INTO posts (id, tenant, state, brief, error, approval,"
                 " idempotency_key, payload_hash, outcome, evidence, delivery,"
-                " authority, sources, evidence_source, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " authority, sources, evidence_source, expired_at, expired_reason,"
+                " restored_at, restored_by, restored_reason, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     post.id,
                     post.tenant,
@@ -217,6 +225,11 @@ class Store:
                     json.dumps(post.authority),
                     json.dumps([source.model_dump() for source in post.sources]),
                     json.dumps(post.evidence_source),
+                    _iso(post.expired_at) if post.expired_at else None,
+                    post.expired_reason,
+                    _iso(post.restored_at) if post.restored_at else None,
+                    post.restored_by,
+                    post.restored_reason,
                     _iso(post.created_at),
                     _iso(post.updated_at),
                 ),
@@ -282,6 +295,11 @@ class Store:
             evidence_source=json.loads(row["evidence_source"] or "{}"),
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
+            expired_at=datetime.fromisoformat(row["expired_at"]) if row["expired_at"] else None,
+            expired_reason=row["expired_reason"] or "",
+            restored_at=datetime.fromisoformat(row["restored_at"]) if row["restored_at"] else None,
+            restored_by=row["restored_by"] or "",
+            restored_reason=row["restored_reason"] or "",
         )
         for artifact in artifacts:
             post.artifacts[artifact.locale] = artifact
@@ -293,7 +311,9 @@ class Store:
             self._conn.execute(
                 "UPDATE posts SET state = ?, error = ?, refusal = ?, approval = ?,"
                 " outcome = ?, evidence = ?, delivery = ?, authority = ?, sources = ?,"
-                " evidence_source = ?, updated_at = ? WHERE id = ?",
+                " evidence_source = ?, expired_at = ?, expired_reason = ?,"
+                " restored_at = ?, restored_by = ?, restored_reason = ?,"
+                " updated_at = ? WHERE id = ?",
                 (
                     post.state.value,
                     post.error,
@@ -305,6 +325,11 @@ class Store:
                     json.dumps(post.authority),
                     json.dumps([source.model_dump() for source in post.sources]),
                     json.dumps(post.evidence_source),
+                    _iso(post.expired_at) if post.expired_at else None,
+                    post.expired_reason,
+                    _iso(post.restored_at) if post.restored_at else None,
+                    post.restored_by,
+                    post.restored_reason,
                     _iso(),
                     post.id,
                 ),
@@ -335,6 +360,11 @@ class Store:
                     "error": row["error"],
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
+                    "expired_at": row["expired_at"],
+                    "expired_reason": row["expired_reason"] or "",
+                    "restored_at": row["restored_at"],
+                    "restored_by": row["restored_by"] or "",
+                    "restored_reason": row["restored_reason"] or "",
                     "brief": json.loads(row["brief"]),
                     "artifacts": self._artifact_summaries(row["id"]),
                 }
@@ -654,6 +684,7 @@ class Store:
                 "SELECT jobs.*, posts.brief AS brief FROM jobs"
                 " JOIN posts ON posts.id = jobs.post_id"
                 " WHERE jobs.state = 'queued' AND jobs.available_at <= ?"
+                " AND posts.state <> 'expired'"
                 " ORDER BY jobs.available_at LIMIT 1",
                 (_iso(now),),
             ).fetchone()
@@ -719,6 +750,21 @@ class Store:
         return dict(row) if row else None
 
     # -- events and receipts --------------------------------------------
+    def ready_social_ideas(self) -> list[tuple[str, datetime]]:
+        """Every social post still `ready`, with the time it last became ready.
+
+        The time is the latest `state.ready` event, so a restored idea starts a
+        new window; a row with no such event falls back to its `updated_at`.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT p.id AS id, COALESCE((SELECT MAX(e.at) FROM events e"
+                " WHERE e.post_id = p.id AND e.type = 'state.ready'), p.updated_at) AS ready_at"
+                " FROM posts p WHERE p.state = 'ready'"
+                " AND json_extract(p.brief, '$.format') = 'social'"
+            ).fetchall()
+        return [(str(row["id"]), datetime.fromisoformat(row["ready_at"])) for row in rows]
+
     def add_event(self, post_id: str, event_type: str, data: dict[str, Any] | None = None) -> None:
         with self._lock, self._conn:
             self._conn.execute(

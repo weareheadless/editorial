@@ -57,6 +57,10 @@ class RetryBody(BaseModel):
     reason: str = ""
 
 
+class RestoreBody(BaseModel):
+    reason: str = ""
+
+
 class SocialCopyBody(BaseModel):
     """What the desk is given to write from: the decision and its evidence."""
 
@@ -322,6 +326,19 @@ def create_app(
     ) -> dict[str, Any]:
         try:
             updated = request.app.state.service.retry(post_id, caller, body.reason)
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+        return updated.model_dump(mode="json")
+
+    @app.post("/v1/posts/{post_id}/restore")
+    def restore(
+        post_id: str,
+        body: RestoreBody,
+        request: Request,
+        caller: Caller = Depends(_require("approve")),
+    ) -> dict[str, Any]:
+        try:
+            updated = request.app.state.service.restore(post_id, caller, body.reason)
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
         return updated.model_dump(mode="json")
