@@ -14,7 +14,8 @@ that owns the destination.
 - `POST /v1/posts/{id}/publish` — write through one destination adapter, then
   record what the destination stored.
 - `GET /v1/candidates` — what this tenant could write next, from a pluggable
-  feed. Local file today; CrawlSEO later, behind the same method.
+  feed. Local file today; CrawlSEO's owner-accepted work later, behind the same
+  method and in CrawlSEO's plan order. The service never picks topics itself.
 
 The same operations are exposed over MCP for agents (`editorial/mcp_server.py`).
 

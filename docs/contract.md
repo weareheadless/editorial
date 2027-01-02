@@ -9,7 +9,7 @@ post. No caller reads the database and no adapter decides editorial policy.
 |---|---|---|
 | `tenant` | Billing and scope owner. | The service refuses a token scoped to another tenant. A host connection may name tenants it serves (`tenants`), which is a separate grant from publish or approve: naming a tenant never conveys either. |
 | `destination` | `adapter`, `site_id`, `domain`, adapter `config`. | The adapter is chosen before work starts; unavailable adapters fail fast. |
-| `mode` | `brief` or `pick`. | `pick` takes the top candidate for the tenant and records which one. |
+| `mode` | `brief` or `pick`. | `pick` takes the top candidate for the tenant, in the feed's own order (CrawlSEO's plan order when CrawlSEO is the feed), and records which one. |
 | `format` | `article`, `page_update`, `metadata`, `social`. | `page_update` requires an existing target or a close coverage match. |
 | `deliverable` | `article`, `guide`, `translation`, `newsletter_edition`, `social_copy`, `site_copy`, `collection_entry`. | Empty means "implied by `format`", so older callers keep their meaning. A `translation` must name `parent_artifact_hash` and exactly one locale: the relationship is declared, never inferred from `locales`. A `collection_entry` is one item of a CMS collection the destination defines: the caller names its slots in the brief's own context and the document carries the schema they were read from. |
 | `locales` | One artifact per locale, published as a set. | A post is only `published` when every locale has a receipt. |
